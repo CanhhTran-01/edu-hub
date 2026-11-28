@@ -15,6 +15,7 @@ import com.eduhub.edu_hub.identity.api.dto.response.UserInfoResponse;
 import com.eduhub.edu_hub.identity.application.facade.IdentityFacade;
 import com.eduhub.edu_hub.people.api.dto.response.EnrollmentStudentResponse;
 import com.eduhub.edu_hub.people.application.facade.PeopleFacade;
+import com.eduhub.edu_hub.scheduling.api.dto.request.ModuleClassWeeklyTimetableRequest;
 import com.eduhub.edu_hub.scheduling.api.dto.request.WeeklyTimetableRequest;
 import com.eduhub.edu_hub.scheduling.api.dto.response.ClassScheduleResponse;
 import com.eduhub.edu_hub.scheduling.application.exception.TimetableException;
@@ -27,6 +28,9 @@ import java.time.*;
 import java.util.*;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.NullAndEmptySource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.springframework.data.domain.Sort;
 import org.springframework.data.jpa.domain.Specification;
@@ -94,7 +98,16 @@ class PersonalTimetableQueryServiceTest {
                                         schedule(2L, 4, "2026-11-01", "2026-12-31"),
                                         schedule(3L, 6, "2026-11-20", "2026-11-20")),
                         101L, List.of(schedule(4L, 2, "2026-11-23", "2026-11-23"))));
-        var timetable = service.findSemesterTimetable(principal, 2L, request("2026-11-16"));
+        when(studentFacade.findStudentByUserId(7L))
+                .thenReturn(new EnrollmentStudentResponse(99L, "SV99", "Sinh viên", null, null, null, null, null));
+        when(studentRecords.findLearningHistory(99L))
+                .thenReturn(new StudentLearningHistoryResponse(
+                        true,
+                        2026,
+                        "Phạm vi",
+                        Set.of(),
+                        List.of(enrollment(100L, 2L), enrollment(101L, 2L), enrollment(102L, 2L))));
+        var timetable = service.findPersonalTimetableForStudent(principal, 2L, request("2026-11-16"));
         assertThat(timetable.sessions())
                 .extracting(session -> session.date())
                 .containsExactly(LocalDate.of(2026, 11, 18), LocalDate.of(2026, 11, 20));
@@ -103,6 +116,96 @@ class PersonalTimetableQueryServiceTest {
                 .containsExactly(102L);
         assertThat(timetable.sessions()).allMatch(session -> session.lecturerName() == null);
         verify(moduleClassRepository, never()).save(any());
+    }
+
+    @Test
+    void filtersExactClassCodeAndSemesterInsideQueryBeforeLoadingSchedules() {
+        var subject = Subject.builder().subjectCode("CS1").build();
+        subject.setId(10L);
+        var matchingClass = moduleClass(100L, subject);
+        when(moduleClassRepository.findAll(any(Specification.class), any(Sort.class)))
+                .thenReturn(List.of(matchingClass));
+        when(scheduleQuery.findSchedulesByClassIds(List.of(100L)))
+                .thenReturn(Map.of(100L, List.of(schedule(1L, 6, "2026-11-20", "2026-11-20"))));
+
+        var timetable = service.findModuleClassTimetable(principal, 2L, moduleClassRequest("  mc100  ", "2026-11-16"));
+
+        assertThat(timetable.sessions()).singleElement().satisfies(session -> {
+            assertThat(session.moduleClassId()).isEqualTo(100L);
+            assertThat(session.moduleClassCode()).isEqualTo("MC100");
+            assertThat(session.date()).isEqualTo(LocalDate.of(2026, 11, 20));
+        });
+        assertThat(timetable.unscheduledClasses()).isEmpty();
+        ArgumentCaptor<Specification<ModuleClass>> scope = ArgumentCaptor.forClass(Specification.class);
+        verify(moduleClassRepository).findAll(scope.capture(), any(Sort.class));
+        Root<ModuleClass> root = mock(Root.class, RETURNS_DEEP_STUBS);
+        var builder = mock(CriteriaBuilder.class);
+        Expression<String> normalizedCode = mock(Expression.class);
+        when(builder.lower(root.get("moduleClassCode"))).thenReturn(normalizedCode);
+        scope.getValue().toPredicate(root, mock(CriteriaQuery.class), builder);
+        verify(builder).equal(normalizedCode, "mc100");
+        verify(builder).equal(root.get("semester").get("id"), 2L);
+        verify(builder).isFalse(root.get("deleted"));
+        verify(builder).isFalse(root.get("semester").get("deleted"));
+        verify(builder).notEqual(root.get("status"), ModuleClassStatus.CANCELLED);
+        verify(scheduleQuery).findSchedulesByClassIds(List.of(100L));
+        verifyNoInteractions(studentFacade, studentRecords);
+    }
+
+    @ParameterizedTest
+    @NullAndEmptySource
+    @ValueSource(strings = {" ", "\t\n"})
+    void rejectsMissingOrBlankClassCodeWhenCalledDirectly(String moduleClassCode) {
+        assertThatThrownBy(() -> service.findModuleClassTimetable(
+                        principal, 2L, moduleClassRequest(moduleClassCode, "2026-11-16")))
+                .isInstanceOfSatisfying(TimetableException.class, exception -> {
+                    assertThat(exception.getErrorCode()).isEqualTo(ErrorCode.VALIDATION_ERROR);
+                    assertThat(exception.getErrors()).singleElement().satisfies(error -> assertThat(error.getField())
+                            .isEqualTo("moduleClassCode"));
+                });
+        verifyNoInteractions(moduleClassRepository, scheduleQuery, curriculumFacade);
+    }
+
+    @Test
+    void reportsMissingClassBeforeLoadingSchedulesInsteadOfReturningEmptyTimetable() {
+        assertThatThrownBy(() ->
+                        service.findModuleClassTimetable(principal, 2L, moduleClassRequest("MC999", "2026-11-16")))
+                .isInstanceOfSatisfying(TimetableException.class, exception -> {
+                    assertThat(exception.getErrorCode()).isEqualTo(ErrorCode.MODULE_CLASS_NOT_FOUND);
+                    assertThat(exception.getErrors()).singleElement().satisfies(error -> assertThat(error.getField())
+                            .isEqualTo("moduleClassCode"));
+                });
+        verifyNoInteractions(scheduleQuery, curriculumFacade, lecturerFacade);
+    }
+
+    @Test
+    void returnsEmptyWeekForExistingClassWithSchedulesInAnotherWeek() {
+        var subject = Subject.builder().subjectCode("CS1").build();
+        subject.setId(10L);
+        when(moduleClassRepository.findAll(any(Specification.class), any(Sort.class)))
+                .thenReturn(List.of(moduleClass(100L, subject)));
+        when(scheduleQuery.findSchedulesByClassIds(List.of(100L)))
+                .thenReturn(Map.of(100L, List.of(schedule(1L, 2, "2026-11-23", "2026-11-23"))));
+
+        var timetable = service.findModuleClassTimetable(principal, 2L, moduleClassRequest("MC100", "2026-11-16"));
+
+        assertThat(timetable.sessions()).isEmpty();
+        assertThat(timetable.unscheduledClasses()).isEmpty();
+    }
+
+    @Test
+    void reportsOnlyMatchingClassAsUnscheduledWhenItHasNoOfficialSchedule() {
+        var subject = Subject.builder().subjectCode("CS1").build();
+        subject.setId(10L);
+        when(moduleClassRepository.findAll(any(Specification.class), any(Sort.class)))
+                .thenReturn(List.of(moduleClass(100L, subject)));
+
+        var timetable = service.findModuleClassTimetable(principal, 2L, moduleClassRequest("MC100", "2026-11-16"));
+
+        assertThat(timetable.sessions()).isEmpty();
+        assertThat(timetable.unscheduledClasses())
+                .extracting(summary -> summary.getModuleClassCode())
+                .containsExactly("MC100");
     }
 
     @Test
@@ -160,7 +263,7 @@ class PersonalTimetableQueryServiceTest {
 
     @Test
     void rejectsMissingPrincipalTemporaryTokenNonMondayAndWeekOutsideSemester() {
-        assertThatThrownBy(() -> service.findSemesterTimetable(null, 2L, request("2026-11-16")))
+        assertThatThrownBy(() -> service.findModuleClassTimetable(null, 2L, moduleClassRequest("MC100", "2026-11-16")))
                 .isInstanceOfSatisfying(TimetableException.class, exception -> assertThat(exception.getErrorCode())
                         .isEqualTo(ErrorCode.UNAUTHENTICATED));
         var temporary = Jwt.withTokenValue("token")
@@ -168,13 +271,19 @@ class PersonalTimetableQueryServiceTest {
                 .subject("student")
                 .claim("token_use", "PASSWORD_CHANGE")
                 .build();
-        assertThatThrownBy(() -> service.findSemesterTimetable(temporary, 2L, request("2026-11-16")))
+        assertThatThrownBy(() ->
+                        service.findModuleClassTimetable(temporary, 2L, moduleClassRequest("MC100", "2026-11-16")))
                 .isInstanceOfSatisfying(TimetableException.class, exception -> assertThat(exception.getErrorCode())
                         .isEqualTo(ErrorCode.FIRST_LOGIN_REQUIRED));
-        assertThatThrownBy(() -> service.findSemesterTimetable(principal, 2L, request("2026-11-17")))
+        assertThatThrownBy(() ->
+                        service.findModuleClassTimetable(principal, 2L, moduleClassRequest("MC100", "2026-11-17")))
                 .isInstanceOf(TimetableException.class);
-        assertThatThrownBy(() -> service.findSemesterTimetable(principal, 2L, request("2026-11-09")))
+        assertThatThrownBy(() ->
+                        service.findModuleClassTimetable(principal, 2L, moduleClassRequest("MC100", "2026-11-09")))
                 .isInstanceOf(TimetableException.class);
+        assertThatThrownBy(() -> service.findModuleClassTimetable(principal, 2L, null))
+                .isInstanceOfSatisfying(TimetableException.class, exception -> assertThat(exception.getErrorCode())
+                        .isEqualTo(ErrorCode.VALIDATION_ERROR));
         verifyNoInteractions(moduleClassRepository);
     }
 
@@ -204,6 +313,13 @@ class PersonalTimetableQueryServiceTest {
 
     private WeeklyTimetableRequest request(String weekStartDate) {
         var request = new WeeklyTimetableRequest();
+        request.setWeekStartDate(LocalDate.parse(weekStartDate));
+        return request;
+    }
+
+    private ModuleClassWeeklyTimetableRequest moduleClassRequest(String moduleClassCode, String weekStartDate) {
+        var request = new ModuleClassWeeklyTimetableRequest();
+        request.setModuleClassCode(moduleClassCode);
         request.setWeekStartDate(LocalDate.parse(weekStartDate));
         return request;
     }

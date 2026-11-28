@@ -14,6 +14,13 @@ import org.springframework.util.StringUtils;
 @NoArgsConstructor
 public final class ModuleClassSpecification {
 
+    public static Specification<ModuleClass> matchesModuleClassTimetable(Long semesterId, String moduleClassCode) {
+        return matchesRosterCriteria(semesterId, null, null, Set.of())
+                .and((root, query, builder) -> builder.equal(
+                        builder.lower(root.get("moduleClassCode")),
+                        moduleClassCode.trim().toLowerCase(Locale.ROOT)));
+    }
+
     public static Specification<ModuleClass> matchesStudentTimetable(Long semesterId, Set<Long> enrolledClassIds) {
         return matchesRosterCriteria(semesterId, null, null, Set.of())
                 .and((root, query, builder) -> enrolledClassIds.isEmpty()

@@ -8,6 +8,7 @@ import com.eduhub.edu_hub.identity.application.facade.IdentityFacade;
 import com.eduhub.edu_hub.identity.domain.enums.AccessTokenPurpose;
 import com.eduhub.edu_hub.people.api.dto.response.LecturerResponse;
 import com.eduhub.edu_hub.people.application.facade.PeopleFacade;
+import com.eduhub.edu_hub.scheduling.api.dto.request.ModuleClassWeeklyTimetableRequest;
 import com.eduhub.edu_hub.scheduling.api.dto.request.WeeklyTimetableRequest;
 import com.eduhub.edu_hub.scheduling.api.dto.response.*;
 import com.eduhub.edu_hub.scheduling.api.dto.response.WeeklyTimetableResponse.WeeklySessionResponse;
@@ -19,6 +20,7 @@ import com.eduhub.edu_hub.scheduling.domain.model.*;
 import com.eduhub.edu_hub.scheduling.domain.model.TimetableProblem.ExistingSession;
 import com.eduhub.edu_hub.scheduling.domain.policy.TimetablePolicy;
 import com.eduhub.edu_hub.scheduling.domain.repository.*;
+import com.eduhub.edu_hub.shared.common.FieldErrorDetail;
 import com.eduhub.edu_hub.shared.exception.ErrorCode;
 import java.time.*;
 import java.util.*;
@@ -72,20 +74,35 @@ public class PersonalTimetableQueryService {
                 ModuleClassSpecification.matchesRosterCriteria(semesterId, lecturerId, null, Set.of()));
     }
 
-    public WeeklyTimetableResponse findSemesterTimetable(
-            Jwt principal, Long semesterId, WeeklyTimetableRequest request) {
+    public WeeklyTimetableResponse findModuleClassTimetable(
+            Jwt principal, Long semesterId, ModuleClassWeeklyTimetableRequest request) {
         requireCurrentUser(principal);
         var semester = requireSemesterAndWeek(semesterId, request);
-        return loadTimetable(
-                semester,
-                request.getWeekStartDate(),
-                ModuleClassSpecification.matchesRosterCriteria(semesterId, null, null, Set.of()));
+        if (request.getModuleClassCode() == null || request.getModuleClassCode().isBlank())
+            throw new TimetableException(
+                    ErrorCode.VALIDATION_ERROR,
+                    List.of(new FieldErrorDetail("moduleClassCode", "Cần nhập mã lớp học phần")));
+
+        // Lọc kỳ và mã ngay tại truy vấn; chỉ xét tuần trống sau khi đã tìm thấy đúng lớp.
+        var matchingClasses = moduleClassRepository.findAll(
+                ModuleClassSpecification.matchesModuleClassTimetable(semesterId, request.getModuleClassCode()),
+                Sort.by("id"));
+        if (matchingClasses.isEmpty())
+            throw new TimetableException(
+                    ErrorCode.MODULE_CLASS_NOT_FOUND,
+                    List.of(new FieldErrorDetail("moduleClassCode", "Không tìm thấy lớp học phần trong kỳ đã chọn")));
+        return buildWeeklyTimetable(semester, request.getWeekStartDate(), matchingClasses);
     }
 
     private WeeklyTimetableResponse loadTimetable(
             Semester semester, LocalDate weekStartDate, Specification<ModuleClass> scope) {
         // Phạm vi được áp dụng ngay tại query; tập đăng ký rỗng không được biến thành toàn kỳ.
         var classes = moduleClassRepository.findAll(scope, Sort.by("id"));
+        return buildWeeklyTimetable(semester, weekStartDate, classes);
+    }
+
+    private WeeklyTimetableResponse buildWeeklyTimetable(
+            Semester semester, LocalDate weekStartDate, List<ModuleClass> classes) {
         var subjectsById = loadSubjectsById(classes);
         var lecturerNamesById = loadLecturerNamesById(classes);
         var schedulesByClassId = classScheduleQueryService.findSchedulesByClassIds(

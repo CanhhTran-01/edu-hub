@@ -1,5 +1,6 @@
 package com.eduhub.edu_hub.scheduling.api.controller;
 
+import com.eduhub.edu_hub.scheduling.api.dto.request.ModuleClassWeeklyTimetableRequest;
 import com.eduhub.edu_hub.scheduling.api.dto.request.WeeklyTimetableRequest;
 import com.eduhub.edu_hub.scheduling.api.dto.response.WeeklyTimetableResponse;
 import com.eduhub.edu_hub.scheduling.application.service.PersonalTimetableQueryService;
@@ -36,11 +37,11 @@ public class PersonalTimetableController {
     }
 
     @GetMapping("/semesters/{semesterId}/weekly-timetable")
-    public ResponseEntity<ApiResponse<WeeklyTimetableResponse>> findSemesterTimetable(
+    public ResponseEntity<ApiResponse<WeeklyTimetableResponse>> findModuleClassTimetable(
             @AuthenticationPrincipal Jwt principal,
             @PathVariable Long semesterId,
-            @Valid @ModelAttribute WeeklyTimetableRequest request) {
-        return respond(personalTimetableQueryService.findSemesterTimetable(principal, semesterId, request));
+            @Valid @ModelAttribute ModuleClassWeeklyTimetableRequest request) {
+        return respond(personalTimetableQueryService.findModuleClassTimetable(principal, semesterId, request));
     }
 
     // Thời khóa biểu là dữ liệu cá nhân và thay đổi thường xuyên (đăng ký/hủy lớp, đổi phòng, đổi lịch),
