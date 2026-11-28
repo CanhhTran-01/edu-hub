@@ -5,7 +5,9 @@ import com.eduhub.edu_hub.admission.domain.model.ClassDivisionScenario;
 import com.eduhub.edu_hub.shared.common.TextsNormalizer;
 import com.eduhub.edu_hub.shared.exception.ErrorCode;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import org.springframework.stereotype.Component;
 
 @Component
@@ -23,38 +25,51 @@ public class AdmissionCapacityPolicy {
 
     public List<ClassDivisionScenario> generateScenarios(
             int totalStudents, int minCapacity, int maxCapacity, int reserveCapacity, long suitableRoomCount) {
+        return generateScenarios(
+                totalStudents, List.of(), minCapacity, maxCapacity, reserveCapacity, suitableRoomCount);
+    }
 
-        validateCapacityLimits(minCapacity, maxCapacity, reserveCapacity);
-        if (totalStudents < 0) throw new AdmissionPlanException(ErrorCode.VALIDATION_ERROR);
-
+    /** Sinh các lựa chọn theo số lớp; khuyến nghị chỉ là nhãn, không tự chọn hoặc ghi dữ liệu. */
+    public List<ClassDivisionScenario> generateScenarios(
+            int totalStudents,
+            List<Integer> enrolledClassSizes,
+            int minCapacity,
+            int maxCapacity,
+            int reserveCapacity,
+            long suitableRoomCount) {
+        validateScenarioPopulation(totalStudents, enrolledClassSizes, minCapacity, maxCapacity, reserveCapacity);
         if (totalStudents == 0) return List.of();
-        if (divideRoundUp(totalStudents, maxCapacity + reserveCapacity) > 99) return List.of();
 
+        // Case 2: Cho phép sử dụng suất dự phòng, ví dụ 140 / (40+15) = 2.54 --> 3 lớp tối thiểu
+        int minimumClassCount =
+                Math.max(enrolledClassSizes.size(), divideRoundUp(totalStudents, maxCapacity + reserveCapacity));
+        int maximumClassCount = findMaximumScenarioClassCount(totalStudents, enrolledClassSizes, minCapacity);
         List<ClassDivisionScenario> scenarios = new ArrayList<>();
-        int maxClassesAtMinimumCapacity = Math.min(99, totalStudents / minCapacity);
-
-        // Case 1: Không cần suất dự phòng, ví dụ 140 / 40 = 3.5 --> 4 lớp tối thiểu
-        int minClassesWithoutReserve = divideRoundUp(totalStudents, maxCapacity);
-        if (minClassesWithoutReserve <= maxClassesAtMinimumCapacity) {
-            scenarios.addAll(buildClassCountScenarios(
-                    totalStudents,
-                    minClassesWithoutReserve,
-                    maxClassesAtMinimumCapacity,
-                    minCapacity,
-                    maxCapacity,
-                    reserveCapacity,
-                    suitableRoomCount));
-            return List.copyOf(scenarios);
+        Set<Integer> describedClassCounts = new HashSet<>();
+        // Mỗi số lớp có một bộ chỉ tiêu xác định, ưu tiên không dùng thêm dự phòng rồi mới nới ngoại lệ.
+        for (int scenarioPriority = 0; scenarioPriority < 3; scenarioPriority++) {
+            for (int classCount = minimumClassCount; classCount <= maximumClassCount; classCount++) {
+                if (describedClassCounts.contains(classCount)) continue;
+                var targetSizes = calculateClassSizesAtPriority(
+                        totalStudents,
+                        enrolledClassSizes,
+                        classCount,
+                        minCapacity,
+                        maxCapacity,
+                        reserveCapacity,
+                        scenarioPriority);
+                if (targetSizes.isEmpty()) continue;
+                scenarios.add(describeClassSizes(
+                        targetSizes,
+                        minCapacity,
+                        maxCapacity,
+                        reserveCapacity,
+                        suitableRoomCount,
+                        scenarios.isEmpty()));
+                describedClassCounts.add(classCount);
+            }
         }
-
-        return buildReserveScenarios(
-                totalStudents,
-                minClassesWithoutReserve,
-                maxClassesAtMinimumCapacity,
-                minCapacity,
-                maxCapacity,
-                reserveCapacity,
-                suitableRoomCount);
+        return List.copyOf(scenarios);
     }
 
     public ClassDivisionScenario buildScenario(
@@ -143,11 +158,37 @@ public class AdmissionCapacityPolicy {
     }
 
     /**
-     * Chọn ít lớp nhất theo thứ tự: không dùng thêm dự phòng, dùng dự phòng, rồi dưới tối thiểu.
+     * Tính chỉ tiêu cho đúng số lớp được chọn; trả rỗng nếu lựa chọn không thuộc các kịch bản hiện hành.
      * Sĩ số ENROLLED là cận dưới bất biến; phần tử đầu tương ứng các lớp đã có người nhập học.
      * Lớp đã dùng dự phòng từ trước được giữ nguyên, không buộc chuyển người để chia đều tuyệt đối.
      */
-    public List<Integer> selectAutomaticClassSizes(
+    public List<Integer> calculateScenarioClassSizes(
+            int totalStudents,
+            List<Integer> enrolledClassSizes,
+            int classCount,
+            int minCapacity,
+            int maxCapacity,
+            int reserveCapacity) {
+        validateScenarioPopulation(totalStudents, enrolledClassSizes, minCapacity, maxCapacity, reserveCapacity);
+        if (totalStudents == 0
+                || classCount < Math.max(1, enrolledClassSizes.size())
+                || classCount > findMaximumScenarioClassCount(totalStudents, enrolledClassSizes, minCapacity))
+            return List.of();
+        for (int scenarioPriority = 0; scenarioPriority < 3; scenarioPriority++) {
+            var targetSizes = calculateClassSizesAtPriority(
+                    totalStudents,
+                    enrolledClassSizes,
+                    classCount,
+                    minCapacity,
+                    maxCapacity,
+                    reserveCapacity,
+                    scenarioPriority);
+            if (!targetSizes.isEmpty()) return targetSizes;
+        }
+        return List.of();
+    }
+
+    private void validateScenarioPopulation(
             int totalStudents,
             List<Integer> enrolledClassSizes,
             int minCapacity,
@@ -155,53 +196,45 @@ public class AdmissionCapacityPolicy {
             int reserveCapacity) {
         validateCapacityLimits(minCapacity, maxCapacity, reserveCapacity);
         if (totalStudents < 0
-                || enrolledClassSizes.stream().anyMatch(size -> size < 1 || size > maxCapacity + reserveCapacity)
-                || enrolledClassSizes.stream().mapToInt(Integer::intValue).sum() > totalStudents) {
+                || enrolledClassSizes.stream()
+                        .anyMatch(size -> size == null || size < 1 || size > maxCapacity + reserveCapacity)
+                || enrolledClassSizes.stream().mapToLong(Integer::longValue).sum() > totalStudents) {
             throw new AdmissionPlanException(ErrorCode.ADMISSION_INVALID_CAPACITY);
         }
-        if (totalStudents == 0) return List.of();
-        for (int scenarioPriority = 0; scenarioPriority < 3; scenarioPriority++) {
-            boolean allowsReserve = scenarioPriority > 0;
-            boolean allowsUnderfilledClasses = scenarioPriority == 2;
-            for (int classCount = Math.max(1, enrolledClassSizes.size()); classCount <= 99; classCount++) {
-                List<Integer> lowerSizes = new ArrayList<>();
-                List<Integer> upperSizes = new ArrayList<>();
-                for (int classIndex = 0; classIndex < classCount; classIndex++) {
-                    int enrolledCount = classIndex < enrolledClassSizes.size() ? enrolledClassSizes.get(classIndex) : 0;
-                    lowerSizes.add(Math.max(enrolledCount, allowsUnderfilledClasses ? 1 : minCapacity));
-                    upperSizes.add(Math.max(enrolledCount, maxCapacity + (allowsReserve ? reserveCapacity : 0)));
-                }
-                int minimumPopulation =
-                        lowerSizes.stream().mapToInt(Integer::intValue).sum();
-                int maximumPopulation =
-                        upperSizes.stream().mapToInt(Integer::intValue).sum();
-                if (totalStudents < minimumPopulation || totalStudents > maximumPopulation) continue;
-                return fillRemainingSeats(totalStudents, minimumPopulation, lowerSizes, upperSizes);
-            }
-        }
-        return List.of();
     }
 
-    private List<ClassDivisionScenario> buildClassCountScenarios(
+    private int findMaximumScenarioClassCount(int totalStudents, List<Integer> enrolledClassSizes, int minCapacity) {
+        // Case 1: Không cần suất dự phòng, ví dụ 140 / 40 = 3.5 --> 4 lớp tối thiểu
+        long requiredPopulationInExistingClasses = enrolledClassSizes.stream()
+                .mapToLong(size -> Math.max(size, minCapacity))
+                .sum();
+        int remainingStudents = (int) Math.max(0, totalStudents - requiredPopulationInExistingClasses);
+        // phương án tham khảo ngoài giới hạn upper
+        // Chỉ thêm lớp cuối chưa đủ tối thiểu khi còn phần dư, tránh sinh hàng loạt lớp rất ít người.
+        return Math.min(99, enrolledClassSizes.size() + divideRoundUp(remainingStudents, minCapacity));
+    }
+
+    private List<Integer> calculateClassSizesAtPriority(
             int totalStudents,
-            int minimumClassCount,
-            int maximumClassCount,
+            List<Integer> enrolledClassSizes,
+            int classCount,
             int minCapacity,
             int maxCapacity,
             int reserveCapacity,
-            long suitableRoomCount) {
-        List<ClassDivisionScenario> scenarios = new ArrayList<>();
-        for (int classCount = minimumClassCount; classCount <= maximumClassCount; classCount++) {
-            scenarios.add(buildScenario(
-                    totalStudents,
-                    classCount,
-                    minCapacity,
-                    maxCapacity,
-                    reserveCapacity,
-                    suitableRoomCount,
-                    classCount == minimumClassCount));
+            int scenarioPriority) {
+        boolean allowsReserve = scenarioPriority > 0;
+        boolean allowsUnderfilledClasses = scenarioPriority == 2;
+        List<Integer> lowerSizes = new ArrayList<>();
+        List<Integer> upperSizes = new ArrayList<>();
+        for (int classIndex = 0; classIndex < classCount; classIndex++) {
+            int enrolledCount = classIndex < enrolledClassSizes.size() ? enrolledClassSizes.get(classIndex) : 0;
+            lowerSizes.add(Math.max(enrolledCount, allowsUnderfilledClasses ? 1 : minCapacity));
+            upperSizes.add(Math.max(enrolledCount, maxCapacity + (allowsReserve ? reserveCapacity : 0)));
         }
-        return scenarios;
+        int minimumPopulation = lowerSizes.stream().mapToInt(Integer::intValue).sum();
+        int maximumPopulation = upperSizes.stream().mapToInt(Integer::intValue).sum();
+        if (totalStudents < minimumPopulation || totalStudents > maximumPopulation) return List.of();
+        return fillRemainingSeats(totalStudents, minimumPopulation, lowerSizes, upperSizes);
     }
 
     private List<Integer> fillRemainingSeats(
@@ -220,48 +253,5 @@ public class AdmissionCapacityPolicy {
             targetSizes.set(selectedClassIndex, targetSizes.get(selectedClassIndex) + 1);
         }
         return List.copyOf(targetSizes);
-    }
-
-    private List<ClassDivisionScenario> buildReserveScenarios(
-            int totalStudents,
-            int minClassesWithoutReserve,
-            int maxClassesAtMinimumCapacity,
-            int minCapacity,
-            int maxCapacity,
-            int reserveCapacity,
-            long suitableRoomCount) {
-        List<ClassDivisionScenario> scenarios = new ArrayList<>();
-        // Case 2: Cho phép sử dụng suất dự phòng, ví dụ 140 / (40+15) = 2.54 --> 3 lớp tối thiểu
-        int minClassesWithReserve = divideRoundUp(totalStudents, maxCapacity + reserveCapacity);
-        if (minClassesWithReserve <= maxClassesAtMinimumCapacity) {
-            scenarios.addAll(buildClassCountScenarios(
-                    totalStudents,
-                    minClassesWithReserve,
-                    maxClassesAtMinimumCapacity,
-                    minCapacity,
-                    maxCapacity,
-                    reserveCapacity,
-                    suitableRoomCount));
-            // phương án tham khảo ngoài giới hạn upper
-            if (minClassesWithoutReserve <= 99)
-                scenarios.add(buildScenario(
-                        totalStudents,
-                        minClassesWithoutReserve,
-                        minCapacity,
-                        maxCapacity,
-                        reserveCapacity,
-                        suitableRoomCount,
-                        false));
-        } else {
-            scenarios.add(buildScenario(
-                    totalStudents,
-                    minClassesWithReserve,
-                    minCapacity,
-                    maxCapacity,
-                    reserveCapacity,
-                    suitableRoomCount,
-                    true));
-        }
-        return List.copyOf(scenarios);
     }
 }

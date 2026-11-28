@@ -51,10 +51,13 @@ class AdmissionCapacityPolicyTest {
     }
 
     @Test
-    void neverRecommendsReserveToReduceAnAlreadyFeasibleNormalClassCount() {
+    void offersReserveAsAnExplicitAlternativeWhileRecommendingTheNormalScenario() {
         var scenarios = policy.generateScenarios(120, 40, 50, 15, 10);
-        assertThat(scenarios).hasSize(1);
+        assertThat(scenarios).hasSize(2);
         assertThat(scenarios.getFirst().classCount()).isEqualTo(3);
+        assertThat(scenarios.getFirst().recommended()).isTrue();
+        assertThat(scenarios.getLast().targetSizes()).containsExactly(60, 60);
+        assertThat(scenarios.getLast().recommended()).isFalse();
     }
 
     @Test
@@ -94,50 +97,81 @@ class AdmissionCapacityPolicyTest {
                 assertThat(sizes.getFirst() - sizes.getLast()).isBetween(0, 1);
                 assertThat(sizes).isSortedAccordingTo(java.util.Comparator.reverseOrder());
                 assertThat(sizes.getFirst()).isLessThanOrEqualTo(35);
+                assertThat(policy.calculateScenarioClassSizes(total, List.of(), scenario.classCount(), 20, 30, 5))
+                        .isEqualTo(sizes);
             }
         }
         assertThat(policy.generateScenarios(Integer.MAX_VALUE, 1, 50, 15, 1)).isEmpty();
     }
 
     @Test
-    void automaticallySelectsTheFewestNormalClasses() {
-        assertThat(new AdmissionCapacityPolicy().selectAutomaticClassSizes(83, List.of(), 40, 50, 15))
+    void calculatesTheRequestedNormalClassCount() {
+        assertThat(policy.calculateScenarioClassSizes(83, List.of(), 2, 40, 50, 15))
                 .containsExactly(42, 41);
     }
 
     @Test
     void opensANormalClassBeforeUsingAdditionalReserveSeats() {
-        assertThat(new AdmissionCapacityPolicy().selectAutomaticClassSizes(140, List.of(50, 50), 40, 50, 15))
+        assertThat(policy.generateScenarios(140, List.of(50, 50), 40, 50, 15, 3)
+                        .getFirst()
+                        .targetSizes())
                 .containsExactly(50, 50, 40);
     }
 
     @Test
     void keepsEnrolledStudentsWhileUsingReserveWhenNoNormalAllocationExists() {
-        assertThat(new AdmissionCapacityPolicy().selectAutomaticClassSizes(110, List.of(50, 50), 40, 50, 15))
+        assertThat(policy.calculateScenarioClassSizes(110, List.of(50, 50), 2, 40, 50, 15))
                 .containsExactly(55, 55);
     }
 
     @Test
     void permitsAnUnderfilledNewClassWhenExistingReserveCannotFitTheSupplement() {
-        assertThat(new AdmissionCapacityPolicy().selectAutomaticClassSizes(135, List.of(50, 50), 40, 50, 15))
+        assertThat(policy.calculateScenarioClassSizes(135, List.of(50, 50), 3, 40, 50, 15))
                 .containsExactly(50, 50, 35);
     }
 
     @Test
     void considersTheWholePendingPopulationInsteadOfFillingOldClassesFirst() {
-        assertThat(new AdmissionCapacityPolicy().selectAutomaticClassSizes(130, List.of(45, 45), 40, 50, 15))
+        assertThat(policy.generateScenarios(130, List.of(45, 45), 40, 50, 15, 3)
+                        .getFirst()
+                        .targetSizes())
                 .containsExactly(45, 45, 40);
     }
 
     @Test
     void doesNotRequireMovingPreviouslyEnrolledReserveStudents() {
-        assertThat(new AdmissionCapacityPolicy().selectAutomaticClassSizes(160, List.of(60, 60), 40, 50, 15))
+        assertThat(policy.generateScenarios(160, List.of(60, 60), 40, 50, 15, 3)
+                        .getFirst()
+                        .targetSizes())
                 .containsExactly(60, 60, 40);
     }
 
     @Test
-    void returnsNoAutomaticAllocationBeyondTheClassIdentifierLimit() {
-        assertThat(new AdmissionCapacityPolicy().selectAutomaticClassSizes(9901, List.of(), 40, 50, 15))
+    void returnsNoScenariosBeyondTheClassIdentifierLimit() {
+        assertThat(policy.generateScenarios(9901, List.of(), 40, 50, 15, 99)).isEmpty();
+    }
+
+    @Test
+    void offersBothReserveAndUnderfilledChoicesWithoutMovingEnrolledStudents() {
+        var scenarios = policy.generateScenarios(110, List.of(50, 50), 40, 50, 15, 3);
+        assertThat(scenarios).extracting(ClassDivisionScenario::classCount).containsExactly(2, 3);
+        assertThat(scenarios.getLast().targetSizes()).containsExactly(50, 50, 10);
+        assertThat(scenarios.getLast().belowMinimum()).isTrue();
+        for (var scenario : scenarios) {
+            assertThat(policy.calculateScenarioClassSizes(110, List.of(50, 50), scenario.classCount(), 40, 50, 15))
+                    .isEqualTo(scenario.targetSizes());
+        }
+    }
+
+    @Test
+    void rejectsCountsThatCannotAccommodateEnrolledClassesOrCreateUnnecessaryTinyClasses() {
+        assertThat(policy.calculateScenarioClassSizes(110, List.of(50, 50), 1, 40, 50, 15))
+                .isEmpty();
+        assertThat(policy.calculateScenarioClassSizes(110, List.of(50, 50), 4, 40, 50, 15))
+                .isEmpty();
+        assertThat(policy.calculateScenarioClassSizes(120, List.of(), 4, 40, 50, 15))
+                .isEmpty();
+        assertThat(policy.calculateScenarioClassSizes(120, List.of(), 100, 40, 50, 15))
                 .isEmpty();
     }
 }

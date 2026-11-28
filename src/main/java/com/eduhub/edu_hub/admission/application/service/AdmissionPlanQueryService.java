@@ -68,7 +68,7 @@ public class AdmissionPlanQueryService {
 
         long suitableRoomCount =
                 roomCapacityFacade.countSuitableRooms(plan.getMaxCapacity() + plan.getReserveCapacity());
-        var scenarios = buildPlanScenarios(plan, planApplicants, classPreviews.classResponses(), suitableRoomCount);
+        var scenarios = buildPlanScenarios(plan, planApplicants, plannedClasses, suitableRoomCount);
         appendPlanWarnings(plan, scenarios, suitableRoomCount, warnings);
 
         return planResponseMapper.toPlanResponse(
@@ -147,7 +147,9 @@ public class AdmissionPlanQueryService {
             appendDuplicateNameWarnings(administrativeClass, assignedApplicants, maximumSameName, warnings);
             int projectedClassSize =
                     plan.getState() == AdmissionPlanStatus.DRAFT || plan.getState() == AdmissionPlanStatus.CLASSES_READY
-                            ? plannedClass.getTargetSize()
+                            ? (int) assignedApplicants.stream()
+                                    .filter(applicant -> applicant.getState() == AdmissionApplicantStatus.ENROLLED)
+                                    .count()
                             : assignedApplicants.size();
             if (projectedClassSize < plan.getMinCapacity())
                 warnings.add("Lớp " + administrativeClass.getClassName() + " dưới tối thiểu");
@@ -184,35 +186,27 @@ public class AdmissionPlanQueryService {
     private List<ClassDivisionScenario> buildPlanScenarios(
             AdmissionPlan plan,
             List<AdmissionApplicant> planApplicants,
-            List<AdmissionClassPreviewResponse> classResponses,
+            List<AdmissionPlanClass> plannedClasses,
             long suitableRoomCount) {
-        var scenarios = capacityPolicy.generateScenarios(
+        var enrolledCountsByClassId = planApplicants.stream()
+                .filter(applicant -> applicant.getState() == AdmissionApplicantStatus.ENROLLED)
+                .collect(Collectors.groupingBy(AdmissionApplicant::getAdministrativeClassId, Collectors.counting()));
+        var enrolledClassSizes = plannedClasses.stream()
+                .filter(plannedClass -> enrolledCountsByClassId.containsKey(plannedClass.getAdministrativeClassId()))
+                .map(plannedClass -> enrolledCountsByClassId
+                        .get(plannedClass.getAdministrativeClassId())
+                        .intValue())
+                .toList();
+        if (enrolledClassSizes.size() != enrolledCountsByClassId.size())
+            throw new AdmissionPlanException(ErrorCode.ADMISSION_DATA_CHANGED);
+        // Tính các lựa chọn theo cận dưới ENROLLED, không dùng chỉ tiêu hoặc phân bổ cũ thay đầu vào hiện hành.
+        return capacityPolicy.generateScenarios(
                 plan.getTotalStudents(),
+                enrolledClassSizes,
                 plan.getMinCapacity(),
                 plan.getMaxCapacity(),
                 plan.getReserveCapacity(),
                 suitableRoomCount);
-        if (planApplicants.stream().anyMatch(applicant -> applicant.getState() == AdmissionApplicantStatus.ENROLLED)
-                && !classResponses.isEmpty()) {
-            // Sau ENROLLED, chia đều lại theo tổng có thể tạo kịch bản không thực hiện được nếu phải chuyển người cũ.
-            var actualSizes = classResponses.stream()
-                    .map(classResponse -> plan.getState() == AdmissionPlanStatus.DRAFT
-                                    || plan.getState() == AdmissionPlanStatus.CLASSES_READY
-                            ? classResponse.targetSize()
-                            : classResponse.assignedSize())
-                    .toList();
-            // DRAFT có thể còn chỉ tiêu lớp cũ sau lần bổ sung vượt giới hạn; không coi đó là kịch bản đủ chỗ.
-            scenarios = actualSizes.stream().mapToInt(Integer::intValue).sum() == plan.getTotalStudents()
-                    ? List.of(capacityPolicy.describeClassSizes(
-                            actualSizes,
-                            plan.getMinCapacity(),
-                            plan.getMaxCapacity(),
-                            plan.getReserveCapacity(),
-                            suitableRoomCount,
-                            true))
-                    : List.of();
-        }
-        return scenarios;
     }
 
     private void appendPlanWarnings(

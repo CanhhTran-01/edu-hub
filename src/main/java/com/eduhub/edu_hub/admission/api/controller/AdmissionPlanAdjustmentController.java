@@ -29,7 +29,7 @@ public class AdmissionPlanAdjustmentController {
     }
 
     // 2. Sửa đúng dòng INVALID/CONFLICT theo applicantId, kể cả khi mã hồ sơ/CCCD của dòng đang thiếu hoặc trùng.
-    // Sau sửa, BE đối chiếu lại nhóm liên quan và tự phân bổ phần chờ; không cập nhật Student/User chính thức.
+    // Sau sửa, BE đối chiếu lại nhóm liên quan và chờ chọn lại kịch bản; không cập nhật Student/User chính thức.
     @PatchMapping("/{planId}/applicants/{applicantId}")
     public ApiResponse<AdmissionPlanResponse> updateApplicant(
             @PathVariable Long planId,
@@ -38,7 +38,7 @@ public class AdmissionPlanAdjustmentController {
         return apiResponseFactory.success(correctionService.updateApplicant(planId, applicantId, request));
     }
 
-    // Bỏ dòng INVALID/CONFLICT bằng xóa mềm; BE đối chiếu lại các dòng còn lại và phân bổ phần chờ.
+    // Bỏ dòng INVALID/CONFLICT bằng xóa mềm; BE đối chiếu lại các dòng còn lại và chờ chọn lại kịch bản.
     // expectedRevision gửi trên query; dòng đã bỏ không còn xuất hiện trong response của plan.
     @DeleteMapping("/{planId}/applicants/{applicantId}")
     public ApiResponse<AdmissionPlanResponse> deleteApplicant(

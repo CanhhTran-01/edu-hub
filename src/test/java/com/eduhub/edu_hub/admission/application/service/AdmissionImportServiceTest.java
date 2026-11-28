@@ -182,7 +182,7 @@ class AdmissionImportServiceTest {
         var persistenceOrder = inOrder(applicantRepository, allocationService, planQueryService);
         persistenceOrder.verify(applicantRepository).saveAll(anyList());
         persistenceOrder.verify(applicantRepository).flush();
-        persistenceOrder.verify(allocationService).prepareAndAllocateApplicants(eq(plan), anyList());
+        persistenceOrder.verify(allocationService).invalidateScenarioSelection(eq(plan), anyList());
         persistenceOrder.verify(planQueryService).buildPlanResponse(plan);
         verify(applicantRepository, never()).deleteByPlan_Id(anyLong());
     }
@@ -400,7 +400,7 @@ class AdmissionImportServiceTest {
         assertThat(failedApplicant.getRowNumber()).isEqualTo(7);
         assertThat(failedApplicant.getFullName()).isEqualTo("Nguyễn Văn An");
         assertThat(failedApplicant.getState()).isEqualTo(AdmissionApplicantStatus.FAILED);
-        verify(allocationService).prepareAndAllocateApplicants(eq(plan), anyList());
+        verify(allocationService).invalidateScenarioSelection(eq(plan), anyList());
         verify(applicantRepository, never()).deleteByPlan_Id(anyLong());
     }
 
@@ -426,14 +426,14 @@ class AdmissionImportServiceTest {
     }
 
     @Test
-    void reallocatesAfterAppendingApplicants() {
+    void invalidatesTheScenarioAfterAppendingApplicants() {
         plan.setState(AdmissionPlanStatus.PREVIEWED);
         plan.setSelectedClassCount(2);
         parseApplicants(spreadsheetApplicant("HS01", "012345678901", 6));
 
         importApplicants();
 
-        verify(allocationService).prepareAndAllocateApplicants(eq(plan), anyList());
+        verify(allocationService).invalidateScenarioSelection(eq(plan), anyList());
         verify(applicantRepository, never()).deleteByPlan_Id(7L);
     }
 
@@ -467,7 +467,7 @@ class AdmissionImportServiceTest {
         });
         verify(applicantRepository).findByPlan_IdAndDeletedFalseOrderByRowNumber(7L);
         verify(applicantRepository).findMaximumRowNumberByPlanIdIncludingDeleted(7L);
-        verify(allocationService).prepareAndAllocateApplicants(eq(plan), eq(savedApplicants));
+        verify(allocationService).invalidateScenarioSelection(eq(plan), eq(savedApplicants));
     }
 
     private AdmissionPlanResponse importApplicants() {

@@ -82,7 +82,7 @@ class AdmissionApplicantCorrectionServiceTest {
         assertThat(target.getPlan()).isSameAs(plan);
         assertThat(duplicate.getState()).isEqualTo(AdmissionApplicantStatus.EXISTING);
         assertThat(plan.getRevision()).isEqualTo(6);
-        verify(allocationService).prepareAndAllocateApplicants(plan, applicants);
+        verify(allocationService).invalidateScenarioSelection(plan, applicants);
     }
 
     @Test
@@ -162,7 +162,7 @@ class AdmissionApplicantCorrectionServiceTest {
         assertThat(enrolled.getStudentId()).isEqualTo(31L);
         assertThat(enrolled.getAdministrativeClassId()).isEqualTo(41L);
         assertThat(plan.getRevision()).isEqualTo(6);
-        verify(allocationService).prepareAndAllocateApplicants(plan, List.of(otherInvalid, failed, enrolled));
+        verify(allocationService).invalidateScenarioSelection(plan, List.of(otherInvalid, failed, enrolled));
         verify(repository).flush();
         verify(repository, never()).delete(any(AdmissionApplicant.class));
     }
@@ -182,16 +182,16 @@ class AdmissionApplicantCorrectionServiceTest {
         assertThat(target.getFullName()).isEqualTo("Nguyễn Văn An");
         assertThat(remaining.getState()).isEqualTo(AdmissionApplicantStatus.VALID);
         assertThat(remaining.getErrorMessage()).isNull();
-        verify(allocationService).prepareAndAllocateApplicants(plan, List.of(remaining));
+        verify(allocationService).invalidateScenarioSelection(plan, List.of(remaining));
     }
 
     @Test
-    void canRemoveTheOnlyRowAndReallocateAnEmptyPlan() {
+    void canRemoveTheOnlyRowAndInvalidateTheEmptyPlan() {
         service.deleteApplicant(7L, 11L, new DeleteAdmissionApplicantRequest(5L));
 
         assertThat(target.isDeleted()).isTrue();
         assertThat(plan.getRevision()).isEqualTo(6);
-        verify(allocationService).prepareAndAllocateApplicants(plan, List.of());
+        verify(allocationService).invalidateScenarioSelection(plan, List.of());
     }
 
     @ParameterizedTest

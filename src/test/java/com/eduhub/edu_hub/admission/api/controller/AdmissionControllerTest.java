@@ -57,7 +57,11 @@ class AdmissionControllerTest {
     void setup() {
         when(planning.getDefaultCapacityConfiguration()).thenReturn(new AdmissionCapacityResponse(40, 50, 15));
         mvc = MockMvcBuilders.standaloneSetup(
-                        new AdmissionController(apiResponseFactory, planning, mock(AdmissionConfirmationService.class)),
+                        new AdmissionController(
+                                apiResponseFactory,
+                                planning,
+                                allocationService,
+                                mock(AdmissionConfirmationService.class)),
                         new AdmissionPlanAdjustmentController(
                                 apiResponseFactory, admissionImportService, correctionService, allocationService),
                         new AdmissionNotificationController(apiResponseFactory, notificationQueryService))
@@ -182,6 +186,83 @@ class AdmissionControllerTest {
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.errors[0].field").value("minCapacity"));
         verifyNoInteractions(planning);
+    }
+
+    @Test
+    void appliesTheSelectedScenarioAndReturnsTheNewPreviewRevision() throws Exception {
+        when(allocationService.applyScenario(eq(7L), any()))
+                .thenReturn(AdmissionPlanResponse.builder()
+                        .id(7L)
+                        .revision(4)
+                        .state("PREVIEWED")
+                        .selectedClassCount(2)
+                        .canSelectScenario(true)
+                        .canConfirm(true)
+                        .build());
+        mvc.perform(post("/api/v1/student-admissions/plans/7/scenario")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"expectedRevision\":3,\"classCount\":2}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.state").value("PREVIEWED"))
+                .andExpect(jsonPath("$.data.revision").value(4))
+                .andExpect(jsonPath("$.data.selectedClassCount").value(2))
+                .andExpect(jsonPath("$.data.canSelectScenario").value(true));
+        verify(allocationService)
+                .applyScenario(
+                        eq(7L),
+                        argThat(request -> request.getExpectedRevision() == 3L && request.getClassCount() == 2));
+    }
+
+    @ParameterizedTest
+    @ValueSource(
+            strings = {
+                "{}",
+                "{\"classCount\":2}",
+                "{\"expectedRevision\":3}",
+                "{\"expectedRevision\":null,\"classCount\":2}",
+                "{\"expectedRevision\":3,\"classCount\":null}",
+                "{\"expectedRevision\":-1,\"classCount\":2}",
+                "{\"expectedRevision\":3,\"classCount\":0}",
+                "{\"expectedRevision\":3,\"classCount\":100}",
+                "{\"expectedRevision\":3,\"classCount\":2.5}",
+                "{\"expectedRevision\":3,\"classCount\":\"2\"}",
+                "{\"expectedRevision\":3,\"classCount\":true}",
+                "{\"expectedRevision\":3.0,\"classCount\":2}",
+                "{\"expectedRevision\":\"3\",\"classCount\":2}",
+                "{\"expectedRevision\":true,\"classCount\":2}",
+                "{\"expectedRevision\":3,\"classCount\":2147483648}",
+                "{\"expectedRevision\":3,\"classCount\":2,\"targetSizes\":null}",
+                "{\"expectedRevision\":9223372036854775808,\"classCount\":2}",
+                "{\"expectedRevision\":3,\"classCount\":2,\"minCapacity\":40}"
+            })
+    void rejectsMissingInvalidOrUnsupportedScenarioSelectionFields(String body) throws Exception {
+        mvc.perform(post("/api/v1/student-admissions/plans/7/scenario")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(body))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value(1001));
+        verifyNoInteractions(allocationService);
+    }
+
+    @Test
+    void acceptsARevisionBeyondTheIntegerRangeWithoutLosingPrecision() throws Exception {
+        mvc.perform(post("/api/v1/student-admissions/plans/7/scenario")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"expectedRevision\":2147483648,\"classCount\":2}"))
+                .andExpect(status().isOk());
+        verify(allocationService)
+                .applyScenario(eq(7L), argThat(request -> request.getExpectedRevision() == 2147483648L));
+    }
+
+    @Test
+    void returnsTheStaleRevisionErrorForScenarioSelection() throws Exception {
+        when(allocationService.applyScenario(eq(7L), any()))
+                .thenThrow(new AdmissionPlanException(ErrorCode.ADMISSION_STALE_PLAN));
+        mvc.perform(post("/api/v1/student-admissions/plans/7/scenario")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"expectedRevision\":3,\"classCount\":2}"))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value(4132));
     }
 
     @Test

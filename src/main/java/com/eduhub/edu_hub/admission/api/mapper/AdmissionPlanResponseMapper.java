@@ -66,6 +66,15 @@ public class AdmissionPlanResponseMapper {
                 .warnings(List.copyOf(warnings))
                 .canConfirm(confirmationBlockReasons.isEmpty())
                 .confirmationBlockReasons(confirmationBlockReasons)
+                .canSelectScenario(plan.getState() != AdmissionPlanStatus.CONFIRMING
+                        && plan.getState() != AdmissionPlanStatus.CONFIRMED
+                        && !scenarioResponses.isEmpty()
+                        && applicantResponses.stream()
+                                .anyMatch(applicant ->
+                                        AdmissionApplicantStatus.VALID.name().equals(applicant.state())
+                                                || AdmissionApplicantStatus.FAILED
+                                                        .name()
+                                                        .equals(applicant.state())))
                 .canImportApplicants(plan.getState() != AdmissionPlanStatus.CONFIRMING)
                 .canViewEmailProgress(applicantResponses.stream()
                         .anyMatch(applicant ->

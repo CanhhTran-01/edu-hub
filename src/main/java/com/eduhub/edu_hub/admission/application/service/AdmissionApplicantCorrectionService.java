@@ -64,7 +64,7 @@ public class AdmissionApplicantCorrectionService {
         // Chỉ thao tác sửa tường minh mới gỡ lỗi parse của dòng đích. Các dòng INVALID khác giữ nguyên.
         applicant.setState(AdmissionApplicantStatus.VALID);
         reclassifyApplicants(applicants);
-        allocationService.prepareAndAllocateApplicants(plan, applicants);
+        allocationService.invalidateScenarioSelection(plan, applicants);
         AdmissionPlanPolicy.incrementRevision(plan);
         applicantRepository.flush();
         // TODO(AUDIT_LOG): Ghi các trường được sửa và kết quả phân loại lại sau commit; không ghi CCCD đầy đủ.
@@ -83,7 +83,7 @@ public class AdmissionApplicantCorrectionService {
                 applicants.stream().filter(candidate -> !candidate.isDeleted()).toList();
         // INVALID/CONFLICT vốn không tính sĩ số; bỏ một dòng có thể gỡ xung đột và làm dòng khác đủ điều kiện.
         reclassifyApplicants(remainingApplicants);
-        allocationService.prepareAndAllocateApplicants(plan, remainingApplicants);
+        allocationService.invalidateScenarioSelection(plan, remainingApplicants);
         AdmissionPlanPolicy.incrementRevision(plan);
         applicantRepository.flush();
         // TODO(AUDIT_LOG): Ghi người bỏ hồ sơ, applicantId và kết quả đối chiếu sau commit; không ghi CCCD đầy đủ.

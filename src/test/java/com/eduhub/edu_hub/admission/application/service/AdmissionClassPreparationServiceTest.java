@@ -9,6 +9,7 @@ import com.eduhub.edu_hub.admission.domain.enums.AdmissionApplicantStatus;
 import com.eduhub.edu_hub.admission.domain.model.*;
 import com.eduhub.edu_hub.admission.domain.policy.AdmissionCapacityPolicy;
 import com.eduhub.edu_hub.admission.domain.repository.AdmissionPlanClassRepository;
+import com.eduhub.edu_hub.curriculum.domain.enums.TrainingType;
 import com.eduhub.edu_hub.people.application.facade.PeopleFacade;
 import com.eduhub.edu_hub.people.application.facade.dto.AdmissionClassInfo;
 import com.eduhub.edu_hub.shared.exception.ErrorCode;
@@ -55,7 +56,7 @@ class AdmissionClassPreparationServiceTest {
     void addsANormalClassWithoutReconfiguringOrMovingEnrolledStudents() {
         plan.setTotalStudents(140);
         when(people.createClass(any())).thenReturn(classInfo(30L, 3, 0));
-        var prepared = service.prepareClassesAutomatically(plan, applicants);
+        var prepared = service.prepareClassesForScenario(plan, applicants, 3);
         assertThat(prepared).extracting(AdmissionPlanClass::getTargetSize).containsExactly(50, 50, 40);
         assertThat(prepared.getFirst()).isSameAs(firstClass);
         assertThat(prepared.get(1)).isSameAs(secondClass);
@@ -71,7 +72,7 @@ class AdmissionClassPreparationServiceTest {
     @Test
     void proposesReserveTargetsWhenSupplementCannotFormANormalClass() {
         plan.setTotalStudents(110);
-        assertThat(service.prepareClassesAutomatically(plan, applicants))
+        assertThat(service.prepareClassesForScenario(plan, applicants, 2))
                 .extracting(AdmissionPlanClass::getTargetSize)
                 .containsExactly(55, 55);
         verify(people, never()).createClass(any());
@@ -82,11 +83,72 @@ class AdmissionClassPreparationServiceTest {
     void rejectsClassPopulationChangedOutsideThePlan() {
         plan.setTotalStudents(110);
         when(people.lockClass(10L)).thenReturn(classInfo(10L, 1, 49));
-        assertThatThrownBy(() -> service.prepareClassesAutomatically(plan, applicants))
+        assertThatThrownBy(() -> service.prepareClassesForScenario(plan, applicants, 2))
                 .isInstanceOfSatisfying(AdmissionPlanException.class, exception -> assertThat(exception.getErrorCode())
                         .isEqualTo(ErrorCode.ADMISSION_DATA_CHANGED));
         verify(people, never()).createClass(any());
         verify(classRepository, never()).saveAll(anyList());
+    }
+
+    @Test
+    void usesTheChosenUnderfilledAlternativeInsteadOfTheRecommendedReserveScenario() {
+        plan.setTotalStudents(110);
+        when(people.createClass(any())).thenReturn(classInfo(30L, 3, 0));
+        assertThat(service.prepareClassesForScenario(plan, applicants, 3))
+                .extracting(AdmissionPlanClass::getTargetSize)
+                .containsExactly(50, 50, 10);
+        assertThat(plan.getSelectedClassCount()).isEqualTo(3);
+        verify(people).createClass(any());
+    }
+
+    @Test
+    void rejectsAnUnavailableScenarioBeforeCreatingOrLockingPeopleClasses() {
+        plan.setTotalStudents(110);
+        assertThatThrownBy(() -> service.prepareClassesForScenario(plan, applicants, 1))
+                .isInstanceOf(com.eduhub.edu_hub.admission.application.exception.AdmissionApplicantException.class);
+        verifyNoInteractions(people);
+        verify(classRepository, never()).deleteAll(any());
+        verify(classRepository, never()).saveAll(any());
+    }
+
+    @Test
+    void createsNewClassesForTheFirstSelectionEvenWhenAnUnlinkedEmptyClassExists() {
+        plan.setTotalStudents(83);
+        applicants.clear();
+        IntStream.range(0, 83)
+                .forEach(index -> applicants.add(AdmissionApplicant.builder().build()));
+        when(classRepository.findByPlan_IdOrderByPosition(7L)).thenReturn(List.of());
+        var emptyClassOutsidePlan = classInfo(10L, 1, 0);
+        when(people.findClasses(1L, 8L)).thenReturn(List.of(emptyClassOutsidePlan, classInfo(20L, 2, 50)));
+        when(people.lockClass(10L)).thenReturn(emptyClassOutsidePlan);
+        when(people.createClass(any())).thenReturn(classInfo(30L, 3, 0), classInfo(40L, 4, 0));
+
+        var prepared = service.prepareClassesForScenario(plan, applicants, 2);
+
+        assertThat(prepared)
+                .extracting(AdmissionPlanClass::getAdministrativeClassId)
+                .containsExactly(30L, 40L);
+        assertThat(prepared).extracting(AdmissionPlanClass::getTargetSize).containsExactly(42, 41);
+        assertThat(plan.getSelectedClassCount()).isEqualTo(2);
+        verify(people).createClass(argThat(request -> request.sequence() == 3));
+        verify(people).createClass(argThat(request -> request.sequence() == 4));
+        verify(people, never()).lockClass(10L);
+    }
+
+    @Test
+    void retainsClassesAlreadyLinkedToTheSamePreviewWhenTheScenarioIsSelectedAgain() {
+        plan.setTotalStudents(100);
+        applicants.clear();
+        IntStream.range(0, 100)
+                .forEach(index -> applicants.add(AdmissionApplicant.builder().build()));
+        when(people.lockClass(10L)).thenReturn(classInfo(10L, 1, 0));
+        when(people.lockClass(20L)).thenReturn(classInfo(20L, 2, 0));
+
+        var prepared = service.prepareClassesForScenario(plan, applicants, 2);
+
+        assertThat(prepared).containsExactly(firstClass, secondClass);
+        assertThat(prepared).extracting(AdmissionPlanClass::getTargetSize).containsExactly(50, 50);
+        verify(people, never()).createClass(any());
     }
 
     private AdmissionPlanClass plannedClass(Long classId, int position) {
@@ -103,6 +165,7 @@ class AdmissionClassPreparationServiceTest {
                 .classSequence(sequence)
                 .majorId(1L)
                 .cohortId(8L)
+                .trainingType(TrainingType.CHINH_QUY)
                 .maxCapacity(50)
                 .minCapacity(40)
                 .reserveCapacity(15)

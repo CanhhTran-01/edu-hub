@@ -6,6 +6,4 @@ import org.springframework.data.jpa.repository.JpaRepository;
 
 public interface AdmissionPlanClassRepository extends JpaRepository<AdmissionPlanClass, Long> {
     List<AdmissionPlanClass> findByPlan_IdOrderByPosition(Long planId);
-
-    boolean existsByAdministrativeClassId(Long classId);
 }

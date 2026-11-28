@@ -68,7 +68,7 @@ public class AdmissionImportService {
                 applicantMergePolicy.appendApplicants(existingApplicants, importedApplicants, maximumStoredRowNumber);
         applicantRepository.saveAll(importedApplicants);
         applicantRepository.flush();
-        allocationService.prepareAndAllocateApplicants(plan, importedApplicants);
+        allocationService.invalidateScenarioSelection(plan, importedApplicants);
 
         // đánh dấu kế hoạch thay đổi
         AdmissionPlanPolicy.incrementRevision(plan);

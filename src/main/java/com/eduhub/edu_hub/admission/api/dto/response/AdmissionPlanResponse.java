@@ -21,5 +21,6 @@ public record AdmissionPlanResponse(
         List<String> warnings,
         boolean canConfirm,
         List<String> confirmationBlockReasons,
+        boolean canSelectScenario,
         boolean canImportApplicants,
         boolean canViewEmailProgress) {}

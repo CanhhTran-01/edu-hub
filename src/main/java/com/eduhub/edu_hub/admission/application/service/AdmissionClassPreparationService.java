@@ -1,13 +1,14 @@
 package com.eduhub.edu_hub.admission.application.service;
 
+import com.eduhub.edu_hub.admission.application.exception.AdmissionApplicantException;
 import com.eduhub.edu_hub.admission.application.exception.AdmissionPlanException;
 import com.eduhub.edu_hub.admission.domain.enums.AdmissionApplicantStatus;
 import com.eduhub.edu_hub.admission.domain.model.*;
 import com.eduhub.edu_hub.admission.domain.policy.AdmissionCapacityPolicy;
 import com.eduhub.edu_hub.admission.domain.repository.AdmissionPlanClassRepository;
-import com.eduhub.edu_hub.curriculum.domain.enums.TrainingType;
 import com.eduhub.edu_hub.people.application.facade.PeopleFacade;
 import com.eduhub.edu_hub.people.application.facade.dto.*;
+import com.eduhub.edu_hub.shared.common.FieldErrorDetail;
 import com.eduhub.edu_hub.shared.exception.ErrorCode;
 import java.util.*;
 import java.util.stream.Collectors;
@@ -15,7 +16,7 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.*;
 
-/** Chuẩn bị lớp tự động trong transaction upload/sửa hồ sơ; không nhận lựa chọn sĩ số hoặc lớp từ FE. */
+/** Chuẩn bị lớp trong transaction áp dụng kịch bản; chỉ tiêu được tính lại theo số lớp đã chọn. */
 @Service
 @RequiredArgsConstructor
 @Transactional(propagation = Propagation.MANDATORY)
@@ -24,8 +25,8 @@ public class AdmissionClassPreparationService {
     private final PeopleFacade.Admission peopleAdmissionFacade;
     private final AdmissionCapacityPolicy capacityPolicy;
 
-    public List<AdmissionPlanClass> prepareClassesAutomatically(
-            AdmissionPlan plan, List<AdmissionApplicant> applicants) {
+    public List<AdmissionPlanClass> prepareClassesForScenario(
+            AdmissionPlan plan, List<AdmissionApplicant> applicants, int classCount) {
         var plannedClasses = planClassRepository.findByPlan_IdOrderByPosition(plan.getId());
         Map<Long, Long> enrolledCountsByClassId = applicants.stream()
                 .filter(applicant -> applicant.getState() == AdmissionApplicantStatus.ENROLLED)
@@ -36,19 +37,24 @@ public class AdmissionClassPreparationService {
         if (occupiedClasses.size() != enrolledCountsByClassId.size()) {
             throw new AdmissionPlanException(ErrorCode.ADMISSION_DATA_CHANGED);
         }
-        List<Integer> targetSizes = capacityPolicy.selectAutomaticClassSizes(
+        List<Integer> targetSizes = capacityPolicy.calculateScenarioClassSizes(
                 plan.getTotalStudents(),
                 occupiedClasses.stream()
                         .map(plannedClass -> enrolledCountsByClassId
                                 .get(plannedClass.getAdministrativeClassId())
                                 .intValue())
                         .toList(),
+                classCount,
                 plan.getMinCapacity(),
                 plan.getMaxCapacity(),
                 plan.getReserveCapacity());
-        if (targetSizes.isEmpty()) return List.of();
+        if (targetSizes.isEmpty())
+            throw new AdmissionApplicantException(
+                    ErrorCode.VALIDATION_ERROR,
+                    List.of(new FieldErrorDetail(
+                            "classCount", "Số lớp không thuộc các kịch bản hiện hành của phương án")));
 
-        // Khóa khóa học để tuần tự hóa cấp tên lớp giữa các plan và các lần upload cùng phạm vi.
+        // Khóa khóa học để tuần tự hóa cấp tên lớp giữa các plan và các lần áp dụng kịch bản cùng phạm vi.
         peopleAdmissionFacade.lockCohort(plan.getCohortId());
         var classesInScope = peopleAdmissionFacade.findClasses(plan.getMajorId(), plan.getCohortId());
         // Giữ nguyên lớp đã có người nhập học; chỉ điều chỉnh phần liên kết của các lớp trống.
@@ -61,23 +67,15 @@ public class AdmissionClassPreparationService {
                 + 1;
 
         int nextClassSequence = calculateNextClassSequence(classesInScope);
-        nextPosition = reuseAvailableClasses(plan, classesInScope, selectedClasses, targetSizes.size(), nextPosition);
+        // Phần lớp cần mở luôn được tạo mới; danh sách lớp trong scope chỉ dùng để cấp STT không trùng lịch sử.
         createMissingClasses(plan, selectedClasses, targetSizes.size(), nextPosition, nextClassSequence);
         configureSelectedClasses(plan, selectedClasses, enrolledCountsByClassId, targetSizes);
         planClassRepository.saveAll(selectedClasses);
         planClassRepository.flush();
         plan.setSelectedClassCount(selectedClasses.size());
-        // TODO(AUDIT_LOG): Ghi kịch bản tự chọn và lớp tạo/dùng lại sau commit; ngoại lệ được chấp nhận lúc xác nhận.
+        // TODO(AUDIT_LOG): Ghi kịch bản người dùng chọn, lớp tạo mới và lớp giữ trong plan sau commit;
+        // ngoại lệ được chấp nhận lúc xác nhận.
         return selectedClasses;
-    }
-
-    private boolean isAvailableForAdmission(AdmissionClassInfo administrativeClass) {
-        return !administrativeClass.isDeleted()
-                && administrativeClass.getTrainingType() == TrainingType.CHINH_QUY
-                && administrativeClass.getClassSequence() != null
-                && administrativeClass.getLastStudentSequence() == 0
-                && administrativeClass.getCurrentSize() == 0
-                && !planClassRepository.existsByAdministrativeClassId(administrativeClass.getId());
     }
 
     private List<AdmissionPlanClass> retainRequiredPlanClasses(
@@ -118,29 +116,6 @@ public class AdmissionClassPreparationService {
                         .orElse(0)
                 + 1;
         return nextClassSequence;
-    }
-
-    private int reuseAvailableClasses(
-            AdmissionPlan plan,
-            List<AdmissionClassInfo> classesInScope,
-            List<AdmissionPlanClass> selectedClasses,
-            int targetClassCount,
-            int nextPosition) {
-        for (AdmissionClassInfo candidateClass : classesInScope) {
-            if (selectedClasses.size() == targetClassCount) break;
-            if (!isAvailableForAdmission(candidateClass)) continue;
-            var lockedClass = peopleAdmissionFacade.lockClass(candidateClass.getId());
-            if (lockedClass.getCurrentSize() == 0
-                    && lockedClass.getLastStudentSequence() == 0
-                    && !lockedClass.isDeleted()) {
-                selectedClasses.add(AdmissionPlanClass.builder()
-                        .plan(plan)
-                        .administrativeClassId(lockedClass.getId())
-                        .position(nextPosition++)
-                        .build());
-            }
-        }
-        return nextPosition;
     }
 
     private void createMissingClasses(

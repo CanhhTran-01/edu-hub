@@ -27,6 +27,89 @@ import org.junit.jupiter.params.provider.CsvSource;
 class AdmissionPlanQueryServiceTest {
 
     @Test
+    void returnsSelectableScenariosWithoutClassesOrAssignmentsForAnImportedDraft() {
+        var plan = prepare(java.util.stream.IntStream.range(0, 120)
+                .mapToObj(index -> "Thí sinh " + index)
+                .toList());
+        plan.setMinCapacity(40);
+        plan.setMaxCapacity(50);
+        plan.setReserveCapacity(15);
+        plan.setState(AdmissionPlanStatus.DRAFT);
+        plan.setSelectedClassCount(null);
+        applicants
+                .findByPlan_IdAndDeletedFalseOrderByRowNumber(1L)
+                .forEach(applicant -> applicant.setAdministrativeClassId(null));
+        when(planClasses.findByPlan_IdOrderByPosition(1L)).thenReturn(List.of());
+        when(rooms.countSuitableRooms(65)).thenReturn(3L);
+
+        var response = view.buildPlanResponse(plan);
+
+        assertThat(response.state()).isEqualTo("DRAFT");
+        assertThat(response.selectedClassCount()).isNull();
+        assertThat(response.classes()).isEmpty();
+        assertThat(response.applicants()).allMatch(applicant -> applicant.assignedClassId() == null);
+        assertThat(response.scenarios())
+                .extracting(scenario -> scenario.classCount())
+                .containsExactly(3, 2);
+        assertThat(response.canConfirm()).isFalse();
+        assertThat(response.canSelectScenario()).isTrue();
+        verify(people, never()).createClass(any());
+    }
+
+    @Test
+    void offersAlternativesUsingFrozenEnrolledClassesAfterASupplement() {
+        var plan = prepare(java.util.stream.IntStream.range(0, 110)
+                .mapToObj(index -> "Thí sinh " + index)
+                .toList());
+        plan.setMinCapacity(40);
+        plan.setMaxCapacity(50);
+        plan.setReserveCapacity(15);
+        plan.setState(AdmissionPlanStatus.DRAFT);
+        plan.setSelectedClassCount(null);
+        var population = applicants.findByPlan_IdAndDeletedFalseOrderByRowNumber(1L);
+        for (int applicantIndex = 0; applicantIndex < population.size(); applicantIndex++) {
+            var applicant = population.get(applicantIndex);
+            if (applicantIndex < 100) {
+                applicant.setAdministrativeClassId(applicantIndex < 50 ? 10L : 20L);
+                applicant.setState(AdmissionApplicantStatus.ENROLLED);
+            } else {
+                applicant.setAdministrativeClassId(null);
+            }
+        }
+        when(planClasses.findByPlan_IdOrderByPosition(1L))
+                .thenReturn(List.of(
+                        AdmissionPlanClass.builder()
+                                .administrativeClassId(10L)
+                                .targetSize(50)
+                                .build(),
+                        AdmissionPlanClass.builder()
+                                .administrativeClassId(20L)
+                                .targetSize(50)
+                                .build()));
+        when(people.findClassesByIds(java.util.Set.of(10L, 20L)))
+                .thenReturn(List.of(
+                        AdmissionClassInfo.builder()
+                                .id(10L)
+                                .className("CT8A")
+                                .currentSize(50)
+                                .build(),
+                        AdmissionClassInfo.builder()
+                                .id(20L)
+                                .className("CT8B")
+                                .currentSize(50)
+                                .build()));
+        when(rooms.countSuitableRooms(65)).thenReturn(3L);
+
+        var response = view.buildPlanResponse(plan);
+
+        assertThat(response.scenarios()).hasSize(2);
+        assertThat(response.scenarios().getFirst().targetSizes()).containsExactly(55, 55);
+        assertThat(response.scenarios().getLast().targetSizes()).containsExactly(50, 50, 10);
+        assertThat(response.canSelectScenario()).isTrue();
+        assertThat(response.canConfirm()).isFalse();
+    }
+
+    @Test
     void doesNotRecommendOldTargetsWhenSupplementExceedsAvailableClassIdentifiers() {
         var names = java.util.stream.IntStream.range(0, 991)
                 .mapToObj(index -> "Thí sinh " + index)
