@@ -10,6 +10,8 @@ import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.List;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 class CourseGradePolicyTest {
     // Thang đầu vào của unit test, không được dùng làm mặc định quy chế trong ứng dụng.
@@ -19,7 +21,19 @@ class CourseGradePolicyTest {
             band("5.5", "C", "2"),
             band("7", "B", "3"),
             band("8", "B+", "3.5"),
+            band("8.5", "A", "3.8"),
             band("9", "A+", "4"));
+
+    @ParameterizedTest
+    @CsvSource({"8.428,8.4,B+,3.5", "8.429,8.5,A,3.8", "9.142,8.9,A,3.8", "9.143,9.0,A+,4"})
+    void separatesTopGradesAfterRoundingAtTheirBoundaries(
+            String examScore, String expectedScore10, String expectedLetter, String expectedScore4) {
+        var grade = CourseGradePolicy.calculateGrade(new BigDecimal("8.5"), new BigDecimal(examScore), gradeScale);
+        assertThat(grade.score10()).isEqualByComparingTo(expectedScore10);
+        assertThat(grade.letter()).isEqualTo(expectedLetter);
+        assertThat(grade.score4()).isEqualByComparingTo(expectedScore4);
+        assertThat(grade.passed()).isTrue();
+    }
 
     @Test
     void roundsTheWeightedScoreBeforeSelectingTheInclusiveGradeBoundary() {

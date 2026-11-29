@@ -25,7 +25,7 @@ class MinimumExamScoreServiceTest {
                 band("0", "F", "0"),
                 band("4", "D", "1"),
                 band("7", "B", "3"),
-                band("8.5", "A", "4"),
+                band("8.5", "A", "3.8"),
                 band("9", "A+", "4")));
     }
 
@@ -38,6 +38,8 @@ class MinimumExamScoreServiceTest {
         assertThat(response.targetGradeLetter()).isEqualTo("A");
         assertThat(response.calculatedAt()).isEqualTo(LocalDateTime.of(2026, 11, 27, 7, 0));
         assertThat(response.gradeScale().bands()).hasSize(5);
+        assertThat(response.gradeScale().bands().get(3).grade4()).isEqualByComparingTo("3.8");
+        assertThat(response.gradeScale().bands().getLast().grade4()).isEqualByComparingTo("4");
     }
 
     @Test

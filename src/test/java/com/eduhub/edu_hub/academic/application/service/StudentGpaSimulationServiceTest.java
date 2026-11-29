@@ -86,6 +86,34 @@ class StudentGpaSimulationServiceTest {
     }
 
     @Test
+    void changingAPointsSeparatesTopOptionsInvalidatesTheOldSnapshotAndChangesPreview() {
+        String previousReference = service.findMySnapshot(principal).snapshotRef();
+        var distinctBands = scale.findCurrentGradeScale().bands().stream()
+                .map(gradeBand -> gradeBand.letter().equals("A")
+                        ? new GradeBandResponse(gradeBand.minimumScore(), "A", new BigDecimal("3.8"))
+                        : gradeBand)
+                .toList();
+        when(scale.findCurrentGradeScale()).thenReturn(new CourseGradeScaleResponse(distinctBands));
+        assertThatThrownBy(() -> service.previewMyGpa(principal, request(previousReference, "3")))
+                .isInstanceOfSatisfying(GpaSimulationException.class, exception -> assertThat(exception.getErrorCode())
+                        .isEqualTo(ErrorCode.GPA_SIMULATION_SNAPSHOT_CHANGED));
+
+        var snapshot = service.findMySnapshot(principal);
+        assertThat(snapshot.gradeOptions()).hasSize(6);
+        assertThat(snapshot.gradeOptions().get(4).grade4()).isEqualByComparingTo("3.8");
+        assertThat(snapshot.gradeOptions().get(4).letters()).containsExactly("A");
+        assertThat(snapshot.gradeOptions().getLast().grade4()).isEqualByComparingTo("4");
+        assertThat(snapshot.gradeOptions().getLast().letters()).containsExactly("A+");
+        var previewA = service.previewMyGpa(principal, request(snapshot.snapshotRef(), "3.8"));
+        var previewAPlus = service.previewMyGpa(principal, request(snapshot.snapshotRef(), "4"));
+        assertThat(previewA.semesterGpa()).isEqualByComparingTo("3.40");
+        assertThat(previewA.cumulativeGpa()).isEqualByComparingTo("3.40");
+        assertThat(previewA.courses().getFirst().gradeLetters()).containsExactly("A");
+        assertThat(previewAPlus.semesterGpa()).isEqualByComparingTo("3.50");
+        assertThat(previewAPlus.courses().getFirst().gradeLetters()).containsExactly("A+");
+    }
+
+    @Test
     void snapshotIdentityDoesNotChangeOnlyBecauseTheReadTimeChanges() {
         assertThat(createService(Clock.offset(clock, Duration.ofHours(1)))
                         .findMySnapshot(principal)

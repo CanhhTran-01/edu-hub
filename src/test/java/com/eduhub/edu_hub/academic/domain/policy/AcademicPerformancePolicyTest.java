@@ -10,6 +10,14 @@ import org.junit.jupiter.api.Test;
 
 class AcademicPerformancePolicyTest {
     @Test
+    void weightsDistinctTopGradesWithoutRoundingTheirPointsToWholeNumbers() {
+        var attempts = List.of(attempt(1, 10, 3, 2026, 1, "3.8", true), attempt(2, 20, 2, 2026, 1, "4", true));
+        assertThat(AcademicPerformancePolicy.calculateGpa(attempts)).isEqualByComparingTo("3.88");
+        assertThat(AcademicPerformancePolicy.calculateAccumulatedCredits(attempts))
+                .isEqualTo(5);
+    }
+
+    @Test
     void weightsCreditsIncludesFailureAndRoundsOnlyFinalGpa() {
         var attempts = List.of(
                 attempt(1, 10, 3, 2025, 1, "4", true),

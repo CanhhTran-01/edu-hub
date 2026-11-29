@@ -3,6 +3,9 @@ package com.eduhub.edu_hub.enrollment.infrastructure.config;
 import static org.assertj.core.api.Assertions.*;
 
 import com.eduhub.edu_hub.enrollment.domain.policy.CourseGradePolicy;
+import com.eduhub.edu_hub.enrollment.domain.policy.CourseGradePolicy.GradeBand;
+import java.io.IOException;
+import java.math.BigDecimal;
 import java.time.Duration;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
@@ -10,9 +13,27 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.boot.context.properties.bind.Bindable;
 import org.springframework.boot.context.properties.bind.Binder;
+import org.springframework.boot.context.properties.source.ConfigurationPropertySources;
 import org.springframework.boot.context.properties.source.MapConfigurationPropertySource;
+import org.springframework.boot.env.YamlPropertySourceLoader;
+import org.springframework.core.io.ClassPathResource;
 
 class CourseGradeSettingsTest {
+    @Test
+    void applicationYamlSeparatesAFromAPlusWithoutStartingASpringContext() throws IOException {
+        var propertySources =
+                new YamlPropertySourceLoader().load("application", new ClassPathResource("application.yaml"));
+        var gradeScale = new Binder(ConfigurationPropertySources.from(propertySources))
+                .bind("enrollment.grading.grade-scale", Bindable.listOf(GradeBand.class))
+                .get();
+        var gradeA = CourseGradePolicy.calculateGrade(new BigDecimal("8.5"), new BigDecimal("8.5"), gradeScale);
+        var gradeAPlus = CourseGradePolicy.calculateGrade(new BigDecimal("9"), new BigDecimal("9"), gradeScale);
+        assertThat(gradeA.letter()).isEqualTo("A");
+        assertThat(gradeA.score4()).isEqualByComparingTo("3.8");
+        assertThat(gradeAPlus.letter()).isEqualTo("A+");
+        assertThat(gradeAPlus.score4()).isEqualByComparingTo("4");
+    }
+
     @Test
     void bindsExplicitGradeBandsWithoutStartingASpringContext() {
         var configuration = new MapConfigurationPropertySource(Map.of(

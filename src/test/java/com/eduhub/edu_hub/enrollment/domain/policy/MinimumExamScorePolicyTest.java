@@ -41,6 +41,21 @@ class MinimumExamScorePolicyTest {
     }
 
     @Test
+    void distinctTopGradePointsPreserveTheExamThresholdsAndUseTheCurrentConversion() {
+        var distinctScale = scale.stream()
+                .map(gradeBand -> gradeBand.letter().equals("A") ? band("8.5", "A", "3.8") : gradeBand)
+                .toList();
+        var gradeA = MinimumExamScorePolicy.solve(decimal("8"), decimal("7"), "A", distinctScale);
+        var gradeAPlus = MinimumExamScorePolicy.solve(decimal("8"), decimal("7"), "A+", distinctScale);
+        assertThat(gradeA.minimumExamScore()).isEqualByComparingTo("8.943");
+        assertThat(gradeA.achievedGrade().letter()).isEqualTo("A");
+        assertThat(gradeA.achievedGrade().score4()).isEqualByComparingTo("3.8");
+        assertThat(gradeAPlus.minimumExamScore()).isEqualByComparingTo("9.658");
+        assertThat(gradeAPlus.achievedGrade().letter()).isEqualTo("A+");
+        assertThat(gradeAPlus.achievedGrade().score4()).isEqualByComparingTo("4");
+    }
+
+    @Test
     void zeroIsARealInputAndMaximumExamGradeProvesAnUnreachableTarget() {
         var calculation = MinimumExamScorePolicy.solve(BigDecimal.ZERO, BigDecimal.ZERO, "A", scale);
         assertThat(calculation.reachable()).isFalse();

@@ -235,11 +235,14 @@ public class StudentGpaGoalService {
 
     private boolean allowsPublishedGrade(
             CourseGradeConditionRequest condition, CourseResponse course, Map<String, BigDecimal> pointsByLetter) {
-        if (!allowsGrade(condition, course.actualGrade4(), pointsByLetter)) return false;
+        String publishedLetter = TextsNormalizer.normalizeKey(course.actualGradeLetter());
+        // Ưu tiên nhãn đã công bố khi thang đổi hệ 4; không quy đổi lại điểm lịch sử dùng tính GPA.
+        BigDecimal gradeForCondition = pointsByLetter.getOrDefault(publishedLetter, course.actualGrade4());
+        if (!allowsGrade(condition, gradeForCondition, pointsByLetter)) return false;
         // Hai nhãn có thể cùng hệ 4; điều kiện đúng điểm chữ không được sửa nhãn đã công bố.
         return condition.comparison() != CourseGradeComparison.EXACT
                 || course.actualGradeLetter() == null
-                || condition.gradeLetter().equals(TextsNormalizer.normalizeKey(course.actualGradeLetter()));
+                || condition.gradeLetter().equals(publishedLetter);
     }
 
     private List<CourseGradeConditionRequest> flattenConditions(

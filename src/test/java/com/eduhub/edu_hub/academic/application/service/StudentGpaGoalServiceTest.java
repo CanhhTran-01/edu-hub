@@ -21,6 +21,8 @@ import java.util.*;
 import java.util.stream.Collectors;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.security.oauth2.jwt.Jwt;
 
 class StudentGpaGoalServiceTest {
@@ -74,6 +76,56 @@ class StudentGpaGoalServiceTest {
                 principal, request(List.of(), List.of(condition("X", CourseGradeComparison.EXACT, "C"))));
         assertThat(maximum.preview().courses().getFirst().grade4()).isEqualByComparingTo("1");
         assertThat(exact.preview().courses().getFirst().grade4()).isEqualByComparingTo("2");
+    }
+
+    @ParameterizedTest
+    @CsvSource({"EXACT,A,3.8", "AT_MOST,A,3.8", "AT_LEAST,A,3.8", "EXACT,A+,4", "AT_LEAST,A+,4"})
+    void appliesDistinctTopGradeConditions(CourseGradeComparison comparison, String gradeLetter, String expectedGrade) {
+        snapshot = snapshot(decimal("3.8"), List.of(course(1L, "X", "Môn X", null)));
+        var solution =
+                service.solveMyGpaGoal(principal, request(List.of(), List.of(condition("X", comparison, gradeLetter))));
+        assertThat(solution.status()).isEqualTo(GpaGoalStatus.SOLVED);
+        assertThat(solution.preview().courses().getFirst().grade4()).isEqualByComparingTo(expectedGrade);
+    }
+
+    @Test
+    void anACapCannotReachATargetAboveThreePointEightButAPlusCan() {
+        snapshot = snapshot(decimal("3.9"), List.of(course(1L, "X", "Môn X", null)));
+        var cappedAtA = service.solveMyGpaGoal(
+                principal, request(List.of(), List.of(condition("X", CourseGradeComparison.AT_MOST, "A"))));
+        assertThat(cappedAtA.status()).isEqualTo(GpaGoalStatus.INFEASIBLE);
+        assertThat(cappedAtA.maximumPossibleSemesterGpa()).isEqualByComparingTo("3.8");
+        var requiringAPlus = service.solveMyGpaGoal(
+                principal, request(List.of(), List.of(condition("X", CourseGradeComparison.AT_LEAST, "A+"))));
+        assertThat(requiringAPlus.status()).isEqualTo(GpaGoalStatus.SOLVED);
+        assertThat(requiringAPlus.preview().semesterGpa()).isEqualByComparingTo("4");
+    }
+
+    @ParameterizedTest
+    @CsvSource({"EXACT,A", "AT_MOST,A", "AT_LEAST,A", "AT_MOST,A+"})
+    void historicalAKeepsItsStoredPointsWhenItsPublishedLetterMeetsTheCondition(
+            CourseGradeComparison comparison, String gradeLetter) {
+        var historicalA =
+                new GpaSimulationSnapshotResponse.CourseResponse(1L, 1L, "X", "Môn X", 3, false, decimal("4"), "A");
+        snapshot = snapshot(decimal("4"), List.of(historicalA));
+        var solution =
+                service.solveMyGpaGoal(principal, request(List.of(), List.of(condition("X", comparison, gradeLetter))));
+        assertThat(solution.status()).isEqualTo(GpaGoalStatus.SOLVED);
+        assertThat(solution.preview().courses().getFirst().grade4()).isEqualByComparingTo("4");
+        assertThat(solution.preview().semesterGpa()).isEqualByComparingTo("4");
+    }
+
+    @ParameterizedTest
+    @CsvSource({"EXACT,A+", "AT_LEAST,A+", "AT_MOST,B"})
+    void historicalAIsNotAnAPlusEvenWhenItsStoredPointsAreFour(CourseGradeComparison comparison, String gradeLetter) {
+        var historicalA =
+                new GpaSimulationSnapshotResponse.CourseResponse(1L, 1L, "X", "Môn X", 3, false, decimal("4"), "A");
+        snapshot = snapshot(decimal("4"), List.of(historicalA));
+        var solution =
+                service.solveMyGpaGoal(principal, request(List.of(), List.of(condition("X", comparison, gradeLetter))));
+        assertThat(solution.status()).isEqualTo(GpaGoalStatus.NEEDS_CLARIFICATION);
+        assertThat(solution.message()).contains("Điểm đã công bố");
+        verify(simulation, never()).previewMyGpa(any(), any());
     }
 
     @Test
@@ -213,7 +265,12 @@ class StudentGpaGoalServiceTest {
                 .semesterTargetGpa(target)
                 .courses(courses)
                 .gradeOptions(List.of(
-                        option("0", "F"), option("1", "D"), option("2", "C"), option("3", "B"), option("4", "A")))
+                        option("0", "F"),
+                        option("1", "D"),
+                        option("2", "C"),
+                        option("3", "B"),
+                        option("3.8", "A"),
+                        option("4", "A+")))
                 .build();
     }
 

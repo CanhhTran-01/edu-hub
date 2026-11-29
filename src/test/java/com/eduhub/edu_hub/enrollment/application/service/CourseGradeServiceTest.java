@@ -77,8 +77,12 @@ class CourseGradeServiceTest {
                     .toList();
         });
         // Thang thử nghiệm được truyền tường minh; ứng dụng không có thang mặc định ngầm.
-        settings.setGradeScale(
-                List.of(band("0", "F", "0"), band("4", "D", "1"), band("7", "B", "3"), band("9", "A", "4")));
+        settings.setGradeScale(List.of(
+                band("0", "F", "0"),
+                band("4", "D", "1"),
+                band("7", "B", "3"),
+                band("8.5", "A", "3.8"),
+                band("9", "A+", "4")));
     }
 
     @Test
@@ -117,6 +121,28 @@ class CourseGradeServiceTest {
         var response = service.updateCourseGrade(principal, 10L, request("0"));
         assertThat(response.status()).isEqualTo(EnrollmentStatus.FAILED);
         assertThat(response.courseScore4()).isZero();
+        assertThat(response.gradePublishedAt()).isEqualTo(publishedAt);
+        assertThat(response.gradeLockAt()).isEqualTo(publishedAt.plusDays(14));
+    }
+
+    @Test
+    void reenteringTheSameExamScoreUsesTheCurrentScaleWithoutExtendingTheDeadline() {
+        var publishedAt = currentBusinessTime.minusDays(2);
+        firstEnrollment.updateCourseGrade(
+                new BigDecimal("9.2"),
+                new BigDecimal("8.5"),
+                "A",
+                new BigDecimal("4"),
+                EnrollmentStatus.COMPLETED,
+                publishedAt,
+                publishedAt.plusDays(14),
+                publishedAt);
+        var response = service.updateCourseGrade(principal, 10L, request("9.2"));
+        assertThat(response.finalExamScore()).isEqualByComparingTo("9.2");
+        assertThat(response.courseScore10()).isEqualByComparingTo("8.5");
+        assertThat(response.courseScoreLetter()).isEqualTo("A");
+        assertThat(response.courseScore4()).isEqualByComparingTo("3.8");
+        assertThat(response.status()).isEqualTo(EnrollmentStatus.COMPLETED);
         assertThat(response.gradePublishedAt()).isEqualTo(publishedAt);
         assertThat(response.gradeLockAt()).isEqualTo(publishedAt.plusDays(14));
     }
@@ -204,6 +230,22 @@ class CourseGradeServiceTest {
         assertThat(response).extracting(grade -> grade.enrollmentId()).containsExactly(11L);
         assertThat(secondEnrollment.getStatus()).isEqualTo(EnrollmentStatus.FAILED);
         assertThat(firstEnrollment.getFinalExamScore()).isNull();
+    }
+
+    @Test
+    void importsDistinctTopGradesUsingTheCurrentScale() {
+        when(spreadsheet.read(null, moduleClass))
+                .thenReturn(new ImportedCourseGrades(
+                        List.of(
+                                new ImportedCourseGrade(6, "00001", new BigDecimal("9.2")),
+                                new ImportedCourseGrade(7, "00002", new BigDecimal("9.8"))),
+                        List.of()));
+        var importedGrades = service.importCourseGrades(principal, 100L, new ImportCourseGradesRequest(null));
+        assertThat(importedGrades).hasSize(2);
+        assertThat(importedGrades.getFirst().courseScoreLetter()).isEqualTo("A");
+        assertThat(importedGrades.getFirst().courseScore4()).isEqualByComparingTo("3.8");
+        assertThat(importedGrades.getLast().courseScoreLetter()).isEqualTo("A+");
+        assertThat(importedGrades.getLast().courseScore4()).isEqualByComparingTo("4");
     }
 
     @Test

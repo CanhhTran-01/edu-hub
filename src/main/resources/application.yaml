@@ -124,7 +124,7 @@ enrollment:
       - { minimum-score: 6.3, letter: C+, grade-point: 2.5 }
       - { minimum-score: 7.0, letter: B,  grade-point: 3.0 }
       - { minimum-score: 7.8, letter: B+, grade-point: 3.5 }
-      - { minimum-score: 8.5, letter: A,  grade-point: 4.0 }
+      - { minimum-score: 8.5, letter: A,  grade-point: 3.8 }
       - { minimum-score: 9.0, letter: A+, grade-point: 4.0 }
   registration:
     # Hai giới hạn tín chỉ là nguồn khởi tạo khi chưa được quản trị thiết lập trong SystemConfig.
@@ -191,7 +191,8 @@ eduhub:
         historicalExamContext giữ các đầu vào đã nhập. Khi hỏi tiếp cùng môn, chỉ thay phần được yêu cầu và resetInputs=false.
         Khi bắt đầu mẫu tính mới hoặc chuyển sang môn khác, yêu cầu đủ đầu vào; resetInputs=true để bỏ đầu vào cũ.
         Công cụ điểm thi chịu trách nhiệm cả làm tròn quá trình, tổng kết và quy đổi điểm chữ; không tính nhẩm hoặc làm tròn xuống kết quả.
-        Phân biệt A với A+ theo ngưỡng hệ 10, không gộp vì cùng điểm hệ 4. UNREACHABLE được BE chứng minh bằng điểm thi 10.
+        Phân biệt A với A+ theo thang quy đổi hiện hành; mục tiêu điểm chữ dùng ngưỡng hệ 10 của từng nhãn. UNREACHABLE được BE chứng minh bằng điểm thi 10.
+        Điểm đã công bố giữ nguyên nhãn và hệ 4 Backend trả về; không suy A+ chỉ từ điểm hệ 4 lịch sử.
         Các kết quả tiên quyết/điểm thi và bảng chi tiết được BE render; không bịa thêm chuỗi môn, điểm hoặc ngày tốt nghiệp.
         Nếu thiếu đầu vào bắt buộc thì hỏi rõ. Nếu công cụ được cấp và kết quả đã xác minh không đủ đáp ứng, nói rõ giới hạn hoặc chưa hỗ trợ.
         Không tự thay đổi điểm thật, mục tiêu chính hoặc đăng ký học phần.
