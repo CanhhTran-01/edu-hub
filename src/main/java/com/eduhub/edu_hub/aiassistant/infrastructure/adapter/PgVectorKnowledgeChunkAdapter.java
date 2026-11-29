@@ -45,38 +45,55 @@ public class PgVectorKnowledgeChunkAdapter implements KnowledgeChunkPort {
         for (int batchStart = 0; batchStart < chunks.size(); batchStart += properties.getEmbeddingBatchSize()) {
             if (Thread.currentThread().isInterrupted()) throw new IllegalStateException("Tác vụ đã bị hủy");
             int batchEnd = Math.min(chunks.size(), batchStart + properties.getEmbeddingBatchSize());
-            var batch = chunks.subList(batchStart, batchEnd);
-            List<float[]> embeddings;
-            try {
-                embeddings =
-                        embedTexts(batch.stream().map(ChunkContent::content).toList(), TaskType.RETRIEVAL_DOCUMENT);
-            } catch (RuntimeException exception) {
-                logChunkBatchFailure(sourceId, "EMBEDDING", batchStart, batch.size(), exception);
-                throw exception;
-            }
-            List<Object[]> parameters = new ArrayList<>();
-            var auditTimestamp = Timestamp.valueOf(LocalDateTime.ofInstant(clock.instant(), ZoneOffset.UTC));
-            for (int index = 0; index < batch.size(); index++) {
-                var chunk = batch.get(index);
-                parameters.add(new Object[] {
-                    sourceId,
-                    batchStart + index,
-                    chunk.content(),
-                    vectorLiteral(embeddings.get(index)),
-                    properties.getEmbeddingModel(),
-                    properties.getEmbeddingModelVersion(),
-                    chunk.tokenCount(),
-                    chunk.pageNumber(),
-                    auditTimestamp,
-                    auditTimestamp,
-                    sourceId,
-                    processingToken
-                });
-            }
-            // Nguồn PROCESSING chưa thể truy xuất; token ngăn worker cũ ghi sau khi nguồn bị xóa hoặc xử lý lại.
-            try {
-                jdbcTemplate.batchUpdate(
-                        """
+            var chunkBatch = chunks.subList(batchStart, batchEnd);
+            var embeddings = embedChunkBatch(sourceId, batchStart, chunkBatch);
+            var parameters = buildChunkBatchParameters(sourceId, processingToken, batchStart, chunkBatch, embeddings);
+            saveChunkBatch(sourceId, batchStart, parameters);
+        }
+    }
+
+    private List<float[]> embedChunkBatch(Long sourceId, int chunkOffset, List<ChunkContent> chunkBatch) {
+        try {
+            return embedTexts(chunkBatch.stream().map(ChunkContent::content).toList(), TaskType.RETRIEVAL_DOCUMENT);
+        } catch (RuntimeException exception) {
+            logChunkBatchFailure(sourceId, "EMBEDDING", chunkOffset, chunkBatch.size(), exception);
+            throw exception;
+        }
+    }
+
+    private List<Object[]> buildChunkBatchParameters(
+            Long sourceId,
+            String processingToken,
+            int chunkOffset,
+            List<ChunkContent> chunkBatch,
+            List<float[]> embeddings) {
+        List<Object[]> parameters = new ArrayList<>();
+        var auditTimestamp = Timestamp.valueOf(LocalDateTime.ofInstant(clock.instant(), ZoneOffset.UTC));
+        for (int index = 0; index < chunkBatch.size(); index++) {
+            var chunk = chunkBatch.get(index);
+            parameters.add(new Object[] {
+                sourceId,
+                chunkOffset + index,
+                chunk.content(),
+                vectorLiteral(embeddings.get(index)),
+                properties.getEmbeddingModel(),
+                properties.getEmbeddingModelVersion(),
+                chunk.tokenCount(),
+                chunk.pageNumber(),
+                auditTimestamp,
+                auditTimestamp,
+                sourceId,
+                processingToken
+            });
+        }
+        return parameters;
+    }
+
+    private void saveChunkBatch(Long sourceId, int chunkOffset, List<Object[]> parameters) {
+        // Nguồn PROCESSING chưa thể truy xuất; token ngăn worker cũ ghi sau khi nguồn bị xóa hoặc xử lý lại.
+        try {
+            jdbcTemplate.batchUpdate(
+                    """
                         insert into knowledge_chunks(source_id, chunk_index, content, embedding, embedding_model,
                             embedding_model_version, token_count, page_number, created_at, updated_at, is_deleted)
                         select ?, ?, ?, ?::vector, ?, ?, ?, ?, ?, ?, false
@@ -85,11 +102,10 @@ public class PgVectorKnowledgeChunkAdapter implements KnowledgeChunkPort {
                           and source.processing_token = ?
                         for share of source
                         """,
-                        parameters);
-            } catch (RuntimeException exception) {
-                logChunkBatchFailure(sourceId, "SAVE_INDEX", batchStart, batch.size(), exception);
-                throw exception;
-            }
+                    parameters);
+        } catch (RuntimeException exception) {
+            logChunkBatchFailure(sourceId, "SAVE_INDEX", chunkOffset, parameters.size(), exception);
+            throw exception;
         }
     }
 

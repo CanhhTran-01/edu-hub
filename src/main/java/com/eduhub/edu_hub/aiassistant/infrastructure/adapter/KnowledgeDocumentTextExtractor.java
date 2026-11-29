@@ -21,32 +21,37 @@ public class KnowledgeDocumentTextExtractor {
     private static final int MAXIMUM_PDF_PAGES = 1000;
     private final AiRagProperties properties;
 
+    public record DocumentPage(Integer pageNumber, String content) {}
+
     public List<DocumentPage> extractPages(String filename, byte[] originalFile) {
         try {
             String extension = filename.substring(filename.lastIndexOf('.') + 1).toLowerCase(Locale.ROOT);
             List<DocumentPage> pages;
-            if ("pdf".equals(extension)) {
-                if (originalFile.length < 5
-                        || !new String(originalFile, 0, 5, StandardCharsets.US_ASCII).equals("%PDF-")) {
-                    throw invalidDocument();
+            switch (extension) {
+                case "pdf" -> {
+                    if (originalFile.length < 5
+                            || !new String(originalFile, 0, 5, StandardCharsets.US_ASCII).equals("%PDF-")) {
+                        throw invalidDocument();
+                    }
+                    pages = extractPdfPages(originalFile);
                 }
-                pages = extractPdfPages(originalFile);
-            } else if ("docx".equals(extension)) {
-                try (var document = new XWPFDocument(new ByteArrayInputStream(originalFile));
-                        var extractor = new XWPFWordExtractor(document)) {
-                    pages = List.of(new DocumentPage(null, cleanText(extractor.getText())));
+                case "docx" -> {
+                    try (var document = new XWPFDocument(new ByteArrayInputStream(originalFile));
+                            var extractor = new XWPFWordExtractor(document)) {
+                        pages = List.of(new DocumentPage(null, cleanText(extractor.getText())));
+                    }
                 }
-            } else if ("txt".equals(extension)) {
-                String text = StandardCharsets.UTF_8
-                        .newDecoder()
-                        .onMalformedInput(CodingErrorAction.REPORT)
-                        .onUnmappableCharacter(CodingErrorAction.REPORT)
-                        .decode(ByteBuffer.wrap(originalFile))
-                        .toString();
-                if (text.indexOf('\0') >= 0) throw invalidDocument();
-                pages = List.of(new DocumentPage(null, cleanText(text)));
-            } else {
-                throw invalidDocument();
+                case "txt" -> {
+                    String text = StandardCharsets.UTF_8
+                            .newDecoder()
+                            .onMalformedInput(CodingErrorAction.REPORT)
+                            .onUnmappableCharacter(CodingErrorAction.REPORT)
+                            .decode(ByteBuffer.wrap(originalFile))
+                            .toString();
+                    if (text.indexOf('\0') >= 0) throw invalidDocument();
+                    pages = List.of(new DocumentPage(null, cleanText(text)));
+                }
+                default -> throw invalidDocument();
             }
             long totalCharacters =
                     pages.stream().mapToLong(page -> page.content().length()).sum();
@@ -91,6 +96,4 @@ public class KnowledgeDocumentTextExtractor {
     private AiAssistantException invalidDocument() {
         return new AiAssistantException(ErrorCode.INVALID_AI_DOCUMENT);
     }
-
-    public record DocumentPage(Integer pageNumber, String content) {}
 }

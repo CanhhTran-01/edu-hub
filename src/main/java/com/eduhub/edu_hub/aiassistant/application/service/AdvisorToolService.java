@@ -5,6 +5,7 @@ import com.eduhub.edu_hub.academic.api.dto.request.GpaGoalRequest.CourseGradeCon
 import com.eduhub.edu_hub.academic.api.dto.request.PrerequisiteImpactRequest;
 import com.eduhub.edu_hub.academic.api.dto.response.AdvisorAcademicProfileResponse;
 import com.eduhub.edu_hub.academic.api.dto.response.GpaGoalResponse;
+import com.eduhub.edu_hub.academic.api.dto.response.GpaSimulationSnapshotResponse;
 import com.eduhub.edu_hub.academic.api.dto.response.PrerequisiteImpactResponse;
 import com.eduhub.edu_hub.academic.application.facade.AcademicFacade;
 import com.eduhub.edu_hub.academic.domain.enums.GpaGoalStatus;
@@ -89,18 +90,7 @@ public class AdvisorToolService {
                 && !snapshot.semester()
                         .getId()
                         .equals(previousGoal.snapshot().semester().getId())) {
-            goal = GpaGoalResponse.builder()
-                    .status(GpaGoalStatus.NEEDS_CLARIFICATION)
-                    .snapshot(snapshot)
-                    .conditions(List.of())
-                    .pendingConditions(conditionChanges)
-                    .calculatedAt(snapshot.observedAt())
-                    .message("Kết quả trước thuộc kỳ "
-                            + previousGoal.snapshot().semester().getSemesterName()
-                            + "; phép tính mới chỉ chạy ở kỳ "
-                            + snapshot.semester().getSemesterName()
-                            + ". Bạn muốn bắt đầu phương án cho kỳ hiện tại với các điều kiện nào?")
-                    .build();
+            goal = buildSemesterChangeClarification(snapshot, previousGoal, conditionChanges);
         } else {
             var existingConditions = resetConditions || previousGoal == null
                     ? List.<CourseGradeConditionRequest>of()
@@ -115,6 +105,24 @@ public class AdvisorToolService {
         }
         execution.recordGpaGoal(goal);
         return goal;
+    }
+
+    private GpaGoalResponse buildSemesterChangeClarification(
+            GpaSimulationSnapshotResponse snapshot,
+            GpaGoalResponse previousGoal,
+            List<CourseGradeConditionRequest> conditionChanges) {
+        return GpaGoalResponse.builder()
+                .status(GpaGoalStatus.NEEDS_CLARIFICATION)
+                .snapshot(snapshot)
+                .conditions(List.of())
+                .pendingConditions(conditionChanges)
+                .calculatedAt(snapshot.observedAt())
+                .message("Kết quả trước thuộc kỳ "
+                        + previousGoal.snapshot().semester().getSemesterName()
+                        + "; phép tính mới chỉ chạy ở kỳ "
+                        + snapshot.semester().getSemesterName()
+                        + ". Bạn muốn bắt đầu phương án cho kỳ hiện tại với các điều kiện nào?")
+                .build();
     }
 
     public List<KnowledgePassage> searchAcademicKnowledge(AdvisorChatExecution execution, String query) {

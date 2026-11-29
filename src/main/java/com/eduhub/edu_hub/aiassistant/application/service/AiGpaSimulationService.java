@@ -80,7 +80,15 @@ public class AiGpaSimulationService {
         // Xác minh và kết thúc snapshot transaction trước khi chi quota hoặc gọi model.
         var preview = academicFacade.previewMyGpa(principal, request);
         String prompt = properties.requireSimulationCommentPrompt();
-        String verifiedJson = objectMapper.writeValueAsString(new CommentContext(
+        String verifiedJson = serializeSimulationContext(preview);
+        validateCommentBudget(prompt, verifiedJson, deadline);
+        var task = submitCommentTask(userId, verifiedJson, deadline);
+        String comment = awaitComment(task, deadline);
+        return new GpaSimulationCommentResponse(preview, renderVerifiedSummary(preview) + comment);
+    }
+
+    private String serializeSimulationContext(GpaSimulationPreviewResponse preview) {
+        return objectMapper.writeValueAsString(new CommentContext(
                 preview.semesterGpa(),
                 preview.cumulativeGpa(),
                 preview.semesterTargetGpa(),
@@ -90,10 +98,16 @@ public class AiGpaSimulationService {
                         .map(course -> new CourseCommentContext(
                                 course.subjectName(), course.credits(), course.hasPublishedGrade(), course.grade4()))
                         .toList()));
+    }
+
+    private void validateCommentBudget(String prompt, String verifiedJson, long deadline) {
         long inputTokens = (long) tokenCounter.countTokens(prompt + verifiedJson) + INPUT_TOKEN_MARGIN;
         if (inputTokens > properties.getMaximumContextTokens()
                 || inputTokens + properties.getMaximumOutputTokens() > properties.getMaximumTotalTokens()
                 || System.nanoTime() >= deadline) throw unavailable();
+    }
+
+    private FutureTask<String> submitCommentTask(Long userId, String verifiedJson, long deadline) {
         if (!capacity.tryAcquire()) throw new AiAssistantException(ErrorCode.AI_ADVISOR_CAPACITY_EXCEEDED);
         var task = new FutureTask<>(() -> {
             if (System.nanoTime() >= deadline) throw unavailable();
@@ -113,9 +127,12 @@ public class AiGpaSimulationService {
             capacity.release();
             throw new AiAssistantException(ErrorCode.AI_ADVISOR_CAPACITY_EXCEEDED);
         }
+        return task;
+    }
+
+    private String awaitComment(FutureTask<String> task, long deadline) {
         try {
-            String comment = task.get(Math.max(0, deadline - System.nanoTime()), TimeUnit.NANOSECONDS);
-            return new GpaSimulationCommentResponse(preview, renderVerifiedSummary(preview) + comment);
+            return task.get(Math.max(0, deadline - System.nanoTime()), TimeUnit.NANOSECONDS);
         } catch (TimeoutException exception) {
             task.cancel(true);
             throw unavailable();

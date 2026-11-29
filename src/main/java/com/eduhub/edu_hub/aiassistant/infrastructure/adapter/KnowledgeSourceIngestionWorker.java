@@ -5,8 +5,10 @@ import com.eduhub.edu_hub.aiassistant.application.port.*;
 import com.eduhub.edu_hub.aiassistant.application.service.KnowledgeSourceIngestionService;
 import com.eduhub.edu_hub.aiassistant.application.service.KnowledgeSourceIngestionService.IngestionTask;
 import com.eduhub.edu_hub.aiassistant.domain.policy.AiContentPolicy;
+import com.eduhub.edu_hub.aiassistant.infrastructure.adapter.KnowledgeDocumentTextExtractor.DocumentPage;
 import com.eduhub.edu_hub.aiassistant.infrastructure.config.AiRagProperties;
 import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.*;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Qualifier;
@@ -76,25 +78,8 @@ public class KnowledgeSourceIngestionWorker {
         try {
             var pages = textExtractor.extractPages(task.filename(), task.originalFile());
             processingStage = "SPLIT_CHUNKS";
-            var chunks = new ArrayList<KnowledgeChunkPort.ChunkContent>();
-            for (var page : pages) {
-                if (AiContentPolicy.containsSensitiveDocumentContent(page.content())) {
-                    ingestionService.failSource(
-                            task,
-                            "Phát hiện mẫu định danh cá nhân hoặc thông tin xác thực. Chỉ nạp tài liệu quy chế phù hợp.");
-                    return;
-                }
-                chunks.addAll(chunkingPort.chunk(page.content(), page.pageNumber()));
-                if (chunks.size() > properties.getMaximumChunks()) {
-                    ingestionService.failSource(task, "Tài liệu vượt giới hạn số đoạn xử lý. Vui lòng tách tài liệu.");
-                    return;
-                }
-            }
-            if (chunks.isEmpty()) {
-                ingestionService.failSource(
-                        task, "Không trích xuất được văn bản. PDF dạng ảnh scan chưa được hỗ trợ OCR.");
-                return;
-            }
+            var chunks = splitDocumentChunks(task, pages);
+            if (chunks == null) return;
             processingStage = "INDEX_CHUNKS";
             chunkPort.storeChunks(task.sourceId(), task.processingToken(), chunks);
             processingStage = "ACTIVATE_SOURCE";
@@ -117,5 +102,27 @@ public class KnowledgeSourceIngestionWorker {
             ingestionService.failSource(
                     task, "Dịch vụ embedding hoặc lưu chỉ mục thất bại. Vui lòng yêu cầu xử lý lại.");
         }
+    }
+
+    private List<KnowledgeChunkPort.ChunkContent> splitDocumentChunks(IngestionTask task, List<DocumentPage> pages) {
+        var chunks = new ArrayList<KnowledgeChunkPort.ChunkContent>();
+        for (var page : pages) {
+            if (AiContentPolicy.containsSensitiveDocumentContent(page.content())) {
+                ingestionService.failSource(
+                        task,
+                        "Phát hiện mẫu định danh cá nhân hoặc thông tin xác thực. Chỉ nạp tài liệu quy chế phù hợp.");
+                return null;
+            }
+            chunks.addAll(chunkingPort.chunk(page.content(), page.pageNumber()));
+            if (chunks.size() > properties.getMaximumChunks()) {
+                ingestionService.failSource(task, "Tài liệu vượt giới hạn số đoạn xử lý. Vui lòng tách tài liệu.");
+                return null;
+            }
+        }
+        if (chunks.isEmpty()) {
+            ingestionService.failSource(task, "Không trích xuất được văn bản. PDF dạng ảnh scan chưa được hỗ trợ OCR.");
+            return null;
+        }
+        return chunks;
     }
 }

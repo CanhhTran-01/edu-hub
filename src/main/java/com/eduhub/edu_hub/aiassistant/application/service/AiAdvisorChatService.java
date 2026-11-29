@@ -2,6 +2,7 @@ package com.eduhub.edu_hub.aiassistant.application.service;
 
 import com.eduhub.edu_hub.academic.api.dto.response.AdvisorAcademicProfileResponse;
 import com.eduhub.edu_hub.academic.api.dto.response.GpaGoalResponse;
+import com.eduhub.edu_hub.academic.api.dto.response.GpaSimulationPreviewResponse;
 import com.eduhub.edu_hub.academic.api.dto.response.PrerequisiteImpactResponse;
 import com.eduhub.edu_hub.academic.domain.enums.AcademicRequirementStatus;
 import com.eduhub.edu_hub.academic.domain.enums.GpaGoalStatus;
@@ -12,6 +13,7 @@ import com.eduhub.edu_hub.aiassistant.api.dto.response.AdvisorRequestStatusRespo
 import com.eduhub.edu_hub.aiassistant.application.exception.AiAssistantException;
 import com.eduhub.edu_hub.aiassistant.application.port.*;
 import com.eduhub.edu_hub.aiassistant.application.port.AiAdvisorModelPort.*;
+import com.eduhub.edu_hub.aiassistant.application.port.KnowledgeChunkPort.RetrievedChunk;
 import com.eduhub.edu_hub.aiassistant.application.service.AdvisorChatExecution.AdvisorExecutionStoppedException;
 import com.eduhub.edu_hub.aiassistant.domain.policy.AiContentPolicy;
 import com.eduhub.edu_hub.aiassistant.infrastructure.adapter.AiTokenCounter;
@@ -82,27 +84,13 @@ public class AiAdvisorChatService {
 
     public AdvisorChatExecution prepareChat(Jwt principal, AdvisorChatRequest request) {
         Long userId = accessService.requireStudent(principal).getId();
-        if (request == null
-                || request.getClientRequestId() == null
-                || request.getMessage() == null
-                || request.getMessage().isBlank()
-                || request.getMessage().length() > 2000
-                || (request.getSessionId() != null && request.getSessionId().length() > 20))
-            throw new AiAssistantException(ErrorCode.VALIDATION_ERROR);
+        validateChatRequest(request);
         String question = AiContentPolicy.redactPromptText(AiContentPolicy.normalizeQuestion(request.getMessage()));
         // Ownership được kiểm tra trước khi mở SSE; model không có tham số User ID/Student ID.
         var conversation = historyService.loadConversation(userId, request.getSessionId());
         synchronized (this) {
-            removeExpiredRequests();
             var identity = new RequestIdentity(userId, request.getClientRequestId());
-            UUID previousRequestId = requestIdsByClientIdentity.get(identity);
-            if (previousRequestId != null) throw conflictingRequest(previousRequestId);
-            var active = activeRequestsByUserId.get(userId);
-            if (active != null) throw conflictingRequest(active.getRequestId());
-            if (activeRequestsByUserId.size() >= properties.getMaximumConcurrentRequests()
-                    || requestsById.size() >= properties.getMaximumTrackedRequests())
-                throw new AiAssistantException(ErrorCode.AI_ADVISOR_CAPACITY_EXCEEDED);
-            if (!capacity.tryAcquire()) throw new AiAssistantException(ErrorCode.AI_ADVISOR_CAPACITY_EXCEEDED);
+            acquireRequestCapacity(userId, identity);
             try {
                 rateLimiter.consumeQuestionAllowance(userId);
                 var execution = new AdvisorChatExecution(
@@ -123,6 +111,29 @@ public class AiAdvisorChatService {
                 throw exception;
             }
         }
+    }
+
+    private void validateChatRequest(AdvisorChatRequest request) {
+        if (request == null
+                || request.getClientRequestId() == null
+                || request.getMessage() == null
+                || request.getMessage().isBlank()
+                || request.getMessage().length() > 2000
+                || (request.getSessionId() != null && request.getSessionId().length() > 20))
+            throw new AiAssistantException(ErrorCode.VALIDATION_ERROR);
+    }
+
+    private void acquireRequestCapacity(Long userId, RequestIdentity identity) {
+        // Kiểm tra registry và nhận suất trong cùng khóa của prepareChat để giữ giới hạn đồng thời.
+        removeExpiredRequests();
+        UUID previousRequestId = requestIdsByClientIdentity.get(identity);
+        if (previousRequestId != null) throw conflictingRequest(previousRequestId);
+        var active = activeRequestsByUserId.get(userId);
+        if (active != null) throw conflictingRequest(active.getRequestId());
+        if (activeRequestsByUserId.size() >= properties.getMaximumConcurrentRequests()
+                || requestsById.size() >= properties.getMaximumTrackedRequests())
+            throw new AiAssistantException(ErrorCode.AI_ADVISOR_CAPACITY_EXCEEDED);
+        if (!capacity.tryAcquire()) throw new AiAssistantException(ErrorCode.AI_ADVISOR_CAPACITY_EXCEEDED);
     }
 
     public void startChat(AdvisorChatExecution execution) {
@@ -146,126 +157,7 @@ public class AiAdvisorChatService {
                     execution, selectHistory(execution.getConversation().messages()));
             execution.checkCanContinue();
 
-            // 2. Thu thập các tài liệu học vụ đã được cung cấp cho AI.
-            var suppliedChunks = execution.getRetrievedChunks();
-            var suppliedChunkIds = suppliedChunks.stream()
-                    .map(KnowledgeChunkPort.RetrievedChunk::chunkId)
-                    .collect(Collectors.toSet());
-
-            // 3. Kiểm tra tính hợp lệ của câu trả lời và các nguồn trích dẫn.
-            boolean hasValidKnowledgeAnswer = modelAnswer != null
-                    && modelAnswer.content() != null
-                    && modelAnswer.content().length() <= 20000
-                    && AiContentPolicy.hasValidCitations(
-                            modelAnswer.content(), modelAnswer.citationIds(), suppliedChunkIds);
-
-            // 4. Lọc các tài liệu thực sự được AI trích dẫn hợp lệ.
-            var citedChunkIds = hasValidKnowledgeAnswer ? new HashSet<>(modelAnswer.citationIds()) : Set.<Long>of();
-            var citedChunks = suppliedChunks.stream()
-                    .filter(chunk -> citedChunkIds.contains(chunk.chunkId()))
-                    .toList();
-
-            // 5. Xác định nội dung câu trả lời cuối cùng dựa trên dữ liệu đã xác minh.
-            String content;
-            boolean isClarification = isSafeClarification(modelAnswer);
-            if (execution.getGpaGoal() != null) {
-                content = renderGpaGoal(execution.getGpaGoal());
-                isClarification = execution.getGpaGoal().status() == GpaGoalStatus.NEEDS_CLARIFICATION;
-            } else if (execution.hasAttemptedGpaGoalSearch()) {
-                content = "Chưa thể xác minh phương án GPA kỳ hiện tại. "
-                        + "Hãy kiểm tra kỳ học/dữ liệu khả dụng rồi yêu cầu tính lại; chưa có căn cứ kết luận không thể đạt.";
-                isClarification = false;
-            } else if (isClarification) {
-                content = AiContentPolicy.redactPromptText(modelAnswer.content());
-            } else if (execution.getAcademicProfile() != null) {
-                // Chỉ template BE phát số liệu cá nhân; text model không được tự thêm GPA/tín chỉ.
-                content = renderAcademicProfile(execution.getAcademicProfile());
-
-                // Sử dụng câu trả lời của AI nếu nội dung và trích dẫn hợp lệ.
-            } else if (hasValidKnowledgeAnswer) {
-                content = AiContentPolicy.redactPromptText(modelAnswer.content());
-
-                // Xử lý trường hợp AI chưa thực thi bất kỳ Tool nào.
-            } else if (execution.getStatus().toolCalls() == 0) {
-                // Chỉ nhận câu hỏi làm rõ không chứa số khi chưa có bằng chứng; còn lại giới thiệu capability thật.
-                content = CAPABILITIES_MESSAGE;
-
-                // Sử dụng câu trả lời fallback khi không có đủ bằng chứng hợp lệ.
-            } else {
-                content = ragProperties.getFallbackMessage();
-            }
-
-            boolean hasPrerequisiteAnswer =
-                    execution.getPrerequisiteImpact() != null || execution.hasAttemptedPrerequisiteAnalysis();
-            boolean hasExamAnswer = execution.getExamScore() != null || execution.hasAttemptedExamScoreCalculation();
-            if (hasPrerequisiteAnswer || hasExamAnswer) {
-                var academicSections = new ArrayList<String>();
-                boolean hasGpaAnswer = execution.getGpaGoal() != null || execution.hasAttemptedGpaGoalSearch();
-                if (hasGpaAnswer) academicSections.add(content);
-                isClarification = hasGpaAnswer && isClarification;
-                if (hasPrerequisiteAnswer) {
-                    var prerequisiteImpact = execution.getPrerequisiteImpact();
-                    academicSections.add(
-                            prerequisiteImpact == null
-                                    ? "Chưa thể xác minh phân tích tiên quyết từ dữ liệu hiện hành."
-                                    : renderPrerequisiteImpact(prerequisiteImpact));
-                    isClarification |= prerequisiteImpact != null
-                            && prerequisiteImpact.status() == PrerequisiteAnalysisStatus.NEEDS_CLARIFICATION;
-                }
-                if (hasExamAnswer) {
-                    var examScore = execution.getExamScore();
-                    academicSections.add(
-                            examScore == null
-                                    ? "Chưa thể xác minh điểm thi tối thiểu theo thang điểm hiện hành."
-                                    : renderExamScore(examScore));
-                    isClarification |=
-                            examScore != null && examScore.status() == MinimumExamScoreStatus.NEEDS_CLARIFICATION;
-                }
-                content = String.join("\n\n", academicSections);
-                if (content.length() > MAXIMUM_ACADEMIC_TEXT_CHARACTERS) {
-                    int end = content.offsetByCodePoints(
-                            0, Math.min(MAXIMUM_ACADEMIC_TEXT_CHARACTERS, content.codePointCount(0, content.length())));
-                    content = content.substring(0, end) + "\nXem đầy đủ các hàng và chuỗi môn trong bảng kết quả.";
-                }
-            }
-
-            // 6. Hoàn tất execution và lưu câu trả lời đã xác minh vào lịch sử hội thoại.
-            var payload = execution.getGpaGoal() != null
-                            || execution.getAcademicProfile() != null
-                            || isClarification
-                            || hasPrerequisiteAnswer
-                            || hasExamAnswer
-                    ? new AdvisorMessagePayloadResponse(
-                            AdvisorMessagePayloadResponse.SCHEMA_VERSION,
-                            AdvisorMessagePayloadResponse.TYPE,
-                            content,
-                            isClarification,
-                            execution.getAcademicProfile(),
-                            execution.getGpaGoal(),
-                            execution.getPrerequisiteImpact(),
-                            execution.getExamScore())
-                    : null;
-            if (payload != null && !citedChunks.isEmpty())
-                content += "\nTài liệu liên quan: "
-                        + citedChunks.stream()
-                                .map(chunk -> "[K" + chunk.chunkId() + "]")
-                                .collect(Collectors.joining(", "))
-                        + ".";
-            String verifiedContent = content;
-            execution.complete(() -> payload == null
-                    ? historyService.recordExchange(
-                            execution.getPrincipal(),
-                            execution.getConversation(),
-                            execution.getQuestion(),
-                            verifiedContent,
-                            citedChunks)
-                    : historyService.recordExchange(
-                            execution.getPrincipal(),
-                            execution.getConversation(),
-                            execution.getQuestion(),
-                            verifiedContent,
-                            citedChunks,
-                            payload));
+            completeVerifiedAnswer(execution, modelAnswer);
 
             // 7. Xử lý trường hợp execution bị hủy hoặc vượt giới hạn.
         } catch (AdvisorExecutionStoppedException exception) {
@@ -280,18 +172,156 @@ public class AiAdvisorChatService {
 
             // 9. Giải phóng suất thực thi và ghi log tổng kết request.
         } finally {
-            // Giữ suất đến khi worker thực sự dừng; cancel SDK có thể chưa giải phóng I/O ngay.
-            releaseActiveRequest(execution);
-            var status = execution.getStatus();
-            log.info(
-                    "Lượt Advisor kết thúc: requestId={}, actorId={}, state={}, modelCalls={}, toolCalls={}, reservedTokens={}",
-                    status.requestId(),
-                    execution.getUserId(),
-                    status.state(),
-                    status.modelCalls(),
-                    status.toolCalls(),
-                    status.reservedTokens());
+            finishWorkerExecution(execution);
         }
+    }
+
+    private void completeVerifiedAnswer(AdvisorChatExecution execution, Answer modelAnswer) {
+        var citedChunks = selectVerifiedCitations(execution, modelAnswer);
+        // 5. Xác định nội dung câu trả lời cuối cùng dựa trên dữ liệu đã xác minh.
+        var answer = selectAnswerContent(execution, modelAnswer, !citedChunks.isEmpty());
+        answer = combineAcademicAnswers(execution, answer);
+        var payload = buildMessagePayload(execution, answer);
+        String content = answer.content();
+        if (payload != null && !citedChunks.isEmpty())
+            content += "\nTài liệu liên quan: "
+                    + citedChunks.stream()
+                            .map(chunk -> "[K" + chunk.chunkId() + "]")
+                            .collect(Collectors.joining(", "))
+                    + ".";
+        String verifiedContent = content;
+        // 6. Hoàn tất execution và lưu câu trả lời đã xác minh vào lịch sử hội thoại.
+        execution.complete(() -> payload == null
+                ? historyService.recordExchange(
+                        execution.getPrincipal(),
+                        execution.getConversation(),
+                        execution.getQuestion(),
+                        verifiedContent,
+                        citedChunks)
+                : historyService.recordExchange(
+                        execution.getPrincipal(),
+                        execution.getConversation(),
+                        execution.getQuestion(),
+                        verifiedContent,
+                        citedChunks,
+                        payload));
+    }
+
+    private List<RetrievedChunk> selectVerifiedCitations(AdvisorChatExecution execution, Answer modelAnswer) {
+        // 2. Thu thập các tài liệu học vụ đã được cung cấp cho AI.
+        var suppliedChunks = execution.getRetrievedChunks();
+        var suppliedChunkIds =
+                suppliedChunks.stream().map(RetrievedChunk::chunkId).collect(Collectors.toSet());
+        // 3. Kiểm tra tính hợp lệ của câu trả lời và các nguồn trích dẫn.
+        boolean hasValidKnowledgeAnswer = modelAnswer != null
+                && modelAnswer.content() != null
+                && modelAnswer.content().length() <= 20000
+                && AiContentPolicy.hasValidCitations(
+                        modelAnswer.content(), modelAnswer.citationIds(), suppliedChunkIds);
+        // 4. Lọc các tài liệu thực sự được AI trích dẫn hợp lệ.
+        var citedChunkIds = hasValidKnowledgeAnswer ? new HashSet<>(modelAnswer.citationIds()) : Set.<Long>of();
+        return suppliedChunks.stream()
+                .filter(chunk -> citedChunkIds.contains(chunk.chunkId()))
+                .toList();
+    }
+
+    private AnswerContent selectAnswerContent(
+            AdvisorChatExecution execution, Answer modelAnswer, boolean hasValidKnowledgeAnswer) {
+        boolean isClarification = isSafeClarification(modelAnswer);
+        if (execution.getGpaGoal() != null)
+            return new AnswerContent(
+                    renderGpaGoal(execution.getGpaGoal()),
+                    execution.getGpaGoal().status() == GpaGoalStatus.NEEDS_CLARIFICATION);
+        if (execution.hasAttemptedGpaGoalSearch())
+            return new AnswerContent(
+                    "Chưa thể xác minh phương án GPA kỳ hiện tại. "
+                            + "Hãy kiểm tra kỳ học/dữ liệu khả dụng rồi yêu cầu tính lại; chưa có căn cứ kết luận không thể đạt.",
+                    false);
+        if (isClarification) return new AnswerContent(AiContentPolicy.redactPromptText(modelAnswer.content()), true);
+        if (execution.getAcademicProfile() != null) {
+            // Chỉ template BE phát số liệu cá nhân; text model không được tự thêm GPA/tín chỉ.
+            return new AnswerContent(renderAcademicProfile(execution.getAcademicProfile()), false);
+        }
+        // Sử dụng câu trả lời của AI nếu nội dung và trích dẫn hợp lệ.
+        if (hasValidKnowledgeAnswer)
+            return new AnswerContent(AiContentPolicy.redactPromptText(modelAnswer.content()), false);
+        // Xử lý trường hợp AI chưa thực thi bất kỳ Tool nào.
+        if (execution.getStatus().toolCalls() == 0) {
+            // Chỉ nhận câu hỏi làm rõ không chứa số khi chưa có bằng chứng; còn lại giới thiệu capability thật.
+            return new AnswerContent(CAPABILITIES_MESSAGE, false);
+        }
+        // Sử dụng câu trả lời fallback khi không có đủ bằng chứng hợp lệ.
+        return new AnswerContent(ragProperties.getFallbackMessage(), false);
+    }
+
+    private AnswerContent combineAcademicAnswers(AdvisorChatExecution execution, AnswerContent answer) {
+        boolean hasPrerequisiteAnswer =
+                execution.getPrerequisiteImpact() != null || execution.hasAttemptedPrerequisiteAnalysis();
+        boolean hasExamAnswer = execution.getExamScore() != null || execution.hasAttemptedExamScoreCalculation();
+        if (!hasPrerequisiteAnswer && !hasExamAnswer) return answer;
+        var academicSections = new ArrayList<String>();
+        boolean hasGpaAnswer = execution.getGpaGoal() != null || execution.hasAttemptedGpaGoalSearch();
+        if (hasGpaAnswer) academicSections.add(answer.content());
+        boolean isClarification = hasGpaAnswer && answer.clarification();
+        if (hasPrerequisiteAnswer) {
+            var prerequisiteImpact = execution.getPrerequisiteImpact();
+            academicSections.add(
+                    prerequisiteImpact == null
+                            ? "Chưa thể xác minh phân tích tiên quyết từ dữ liệu hiện hành."
+                            : renderPrerequisiteImpact(prerequisiteImpact));
+            isClarification |= prerequisiteImpact != null
+                    && prerequisiteImpact.status() == PrerequisiteAnalysisStatus.NEEDS_CLARIFICATION;
+        }
+        if (hasExamAnswer) {
+            var examScore = execution.getExamScore();
+            academicSections.add(
+                    examScore == null
+                            ? "Chưa thể xác minh điểm thi tối thiểu theo thang điểm hiện hành."
+                            : renderExamScore(examScore));
+            isClarification |= examScore != null && examScore.status() == MinimumExamScoreStatus.NEEDS_CLARIFICATION;
+        }
+        return new AnswerContent(limitAcademicText(String.join("\n\n", academicSections)), isClarification);
+    }
+
+    private String limitAcademicText(String content) {
+        if (content.length() <= MAXIMUM_ACADEMIC_TEXT_CHARACTERS) return content;
+        int end = content.offsetByCodePoints(
+                0, Math.min(MAXIMUM_ACADEMIC_TEXT_CHARACTERS, content.codePointCount(0, content.length())));
+        return content.substring(0, end) + "\nXem đầy đủ các hàng và chuỗi môn trong bảng kết quả.";
+    }
+
+    private AdvisorMessagePayloadResponse buildMessagePayload(AdvisorChatExecution execution, AnswerContent answer) {
+        boolean hasPrerequisiteAnswer =
+                execution.getPrerequisiteImpact() != null || execution.hasAttemptedPrerequisiteAnalysis();
+        boolean hasExamAnswer = execution.getExamScore() != null || execution.hasAttemptedExamScoreCalculation();
+        if (execution.getGpaGoal() == null
+                && execution.getAcademicProfile() == null
+                && !answer.clarification()
+                && !hasPrerequisiteAnswer
+                && !hasExamAnswer) return null;
+        return new AdvisorMessagePayloadResponse(
+                AdvisorMessagePayloadResponse.SCHEMA_VERSION,
+                AdvisorMessagePayloadResponse.TYPE,
+                answer.content(),
+                answer.clarification(),
+                execution.getAcademicProfile(),
+                execution.getGpaGoal(),
+                execution.getPrerequisiteImpact(),
+                execution.getExamScore());
+    }
+
+    private void finishWorkerExecution(AdvisorChatExecution execution) {
+        // Giữ suất đến khi worker thực sự dừng; cancel SDK có thể chưa giải phóng I/O ngay.
+        releaseActiveRequest(execution);
+        var status = execution.getStatus();
+        log.info(
+                "Lượt Advisor kết thúc: requestId={}, actorId={}, state={}, modelCalls={}, toolCalls={}, reservedTokens={}",
+                status.requestId(),
+                execution.getUserId(),
+                status.state(),
+                status.modelCalls(),
+                status.toolCalls(),
+                status.reservedTokens());
     }
 
     public AdvisorRequestStatusResponse findRequestStatus(Jwt principal, UUID requestId) {
@@ -379,6 +409,15 @@ public class AiAdvisorChatService {
         if (goal.snapshot().semesterTargetGpa() != null)
             text.append("\nMục tiêu GPA kỳ đã dùng: ")
                     .append(displayNumber(goal.snapshot().semesterTargetGpa()));
+        appendGpaConditions(text, goal);
+        if (goal.preview() != null) appendGpaPreview(text, goal);
+        if (goal.status() == GpaGoalStatus.INFEASIBLE)
+            text.append("\nGPA kỳ tối đa theo các điều kiện: ")
+                    .append(displayNumber(goal.maximumPossibleSemesterGpa()));
+        return text.toString();
+    }
+
+    private void appendGpaConditions(StringBuilder text, GpaGoalResponse goal) {
         if (!goal.conditions().isEmpty()) {
             text.append("\nĐiều kiện đang áp dụng:");
             for (var condition : goal.conditions()) {
@@ -397,43 +436,45 @@ public class AiAdvisorChatService {
                         .append(condition.gradeLetter());
             }
         }
-        if (goal.preview() != null) {
-            var preview = goal.preview();
-            text.append("\nGPA kỳ theo phương án: ").append(displayNumber(preview.semesterGpa()));
-            for (var course : preview.courses().stream().limit(50).toList()) {
-                String letters = String.join("/", course.gradeLetters());
-                var exact = goal.conditions().stream()
-                        .filter(condition -> condition.enrollmentId().equals(course.enrollmentId())
-                                && condition.comparison()
-                                        == com.eduhub.edu_hub.academic.domain.enums.CourseGradeComparison.EXACT)
-                        .findFirst();
-                if (exact.isPresent() && !course.hasPublishedGrade())
-                    letters = exact.get().gradeLetter();
-                text.append("\n- ")
-                        .append(course.subjectCode())
-                        .append(" — ")
-                        .append(course.subjectName())
-                        .append(": ")
-                        .append(letters.isBlank() ? displayNumber(course.grade4()) : letters)
-                        .append(" (")
-                        .append(displayNumber(course.grade4()))
-                        .append(", ")
-                        .append(course.hasPublishedGrade() ? "điểm đã công bố" : "giả định")
-                        .append(')');
-            }
-            if (preview.courses().size() > 50) text.append("\nXem đầy đủ các môn trong bảng phương án.");
-            if (preview.courses().stream().anyMatch(course -> course.grade4().signum() == 0))
-                text.append(
-                        "\nPhương án vẫn có F do điểm đã công bố hoặc điều kiện bắt buộc; không đồng nghĩa mọi môn đều đạt.");
-            if (preview.cumulativeGpa() != null)
-                text.append("\nGPA tích lũy dự kiến đến cuối kỳ: ").append(displayNumber(preview.cumulativeGpa()));
-            if (!preview.historyComplete()) text.append('\n').append(preview.scopeNotice());
-            text.append("\nĐây là phương án giả định, chưa phải điểm thực và chưa chứng minh mục tiêu tốt nghiệp.");
+    }
+
+    private void appendGpaPreview(StringBuilder text, GpaGoalResponse goal) {
+        var preview = goal.preview();
+        text.append("\nGPA kỳ theo phương án: ").append(displayNumber(preview.semesterGpa()));
+        for (var course : preview.courses().stream().limit(50).toList()) {
+            appendGpaCourse(text, goal, course);
         }
-        if (goal.status() == GpaGoalStatus.INFEASIBLE)
-            text.append("\nGPA kỳ tối đa theo các điều kiện: ")
-                    .append(displayNumber(goal.maximumPossibleSemesterGpa()));
-        return text.toString();
+        if (preview.courses().size() > 50) text.append("\nXem đầy đủ các môn trong bảng phương án.");
+        if (preview.courses().stream().anyMatch(course -> course.grade4().signum() == 0))
+            text.append(
+                    "\nPhương án vẫn có F do điểm đã công bố hoặc điều kiện bắt buộc; không đồng nghĩa mọi môn đều đạt.");
+        if (preview.cumulativeGpa() != null)
+            text.append("\nGPA tích lũy dự kiến đến cuối kỳ: ").append(displayNumber(preview.cumulativeGpa()));
+        if (!preview.historyComplete()) text.append('\n').append(preview.scopeNotice());
+        text.append("\nĐây là phương án giả định, chưa phải điểm thực và chưa chứng minh mục tiêu tốt nghiệp.");
+    }
+
+    private void appendGpaCourse(
+            StringBuilder text, GpaGoalResponse goal, GpaSimulationPreviewResponse.CourseResponse course) {
+        String letters = String.join("/", course.gradeLetters());
+        var exact = goal.conditions().stream()
+                .filter(condition -> condition.enrollmentId().equals(course.enrollmentId())
+                        && condition.comparison()
+                                == com.eduhub.edu_hub.academic.domain.enums.CourseGradeComparison.EXACT)
+                .findFirst();
+        if (exact.isPresent() && !course.hasPublishedGrade())
+            letters = exact.get().gradeLetter();
+        text.append("\n- ")
+                .append(course.subjectCode())
+                .append(" — ")
+                .append(course.subjectName())
+                .append(": ")
+                .append(letters.isBlank() ? displayNumber(course.grade4()) : letters)
+                .append(" (")
+                .append(displayNumber(course.grade4()))
+                .append(", ")
+                .append(course.hasPublishedGrade() ? "điểm đã công bố" : "giả định")
+                .append(')');
     }
 
     private String renderPrerequisiteImpact(PrerequisiteImpactResponse response) {
@@ -442,48 +483,54 @@ public class AiAdvisorChatService {
             text.append(" — ").append(response.semester().getSemesterName());
         text.append('\n').append(response.message());
         for (var course : response.courses().stream().limit(50).toList()) {
-            text.append("\n\n")
-                    .append(Objects.requireNonNullElse(course.subject().subjectCode(), "Môn chưa rõ mã"))
-                    .append(" — ")
-                    .append(course.subject().subjectName())
-                    .append(
-                            course.registeredInCurrentSemester()
-                                    ? " (đăng ký kỳ hiện tại)"
-                                    : " (môn CTĐT, không phải lượt đăng ký kỳ này)")
-                    .append("\nTiên quyết trước kỳ: ")
-                    .append(requirementStatusLabel(course.prerequisiteStatus()));
-            if (course.prerequisites().isEmpty())
-                text.append("\nKhông có cạnh tiên quyết được cung cấp trong phạm vi dữ liệu.");
-            else
-                for (var requirement : course.prerequisites())
-                    text.append("\n- ")
-                            .append(Objects.requireNonNullElse(
-                                    requirement.subject().subjectCode(),
-                                    requirement.subject().subjectName()))
-                            .append(": ")
-                            .append(
-                                    requirement.passedBeforeSemester() == null
-                                            ? "chưa đủ lịch sử"
-                                            : requirement.passedBeforeSemester()
-                                                    ? "đã đạt trước kỳ"
-                                                    : "chưa đạt trước kỳ");
-            if (!course.failureAssumptionApplicable()) {
-                text.append("\nĐã có kết quả đạt; giả định trượt không làm mất môn tiên quyết đã hoàn thành.");
-            } else {
-                text.append("\nẢnh hưởng khi không đạt: ").append(requirementStatusLabel(course.impactStatus()));
-                appendDependencyPaths(text, "Trực tiếp", course.directImpacts());
-                appendDependencyPaths(text, "Gián tiếp", course.indirectImpacts());
-                if (course.impactStatus() == AcademicRequirementStatus.SATISFIED
-                        && course.directImpacts().isEmpty()
-                        && course.indirectImpacts().isEmpty())
-                    text.append("\nKhông thấy môn chưa đạt nào bị ảnh hưởng trong phạm vi đã xác minh.");
-            }
+            appendPrerequisiteCourse(text, course);
         }
         if (!response.historyComplete() || !response.graphComplete())
             text.append('\n').append(response.scopeNotice());
         if (response.status() == PrerequisiteAnalysisStatus.SEARCH_LIMIT_REACHED)
             text.append("\nĐã chạm giới hạn số môn/chuỗi cần duyệt; phần chưa xét không được coi là thỏa mãn.");
         return text.toString();
+    }
+
+    private void appendPrerequisiteCourse(StringBuilder text, PrerequisiteImpactResponse.CourseImpactResponse course) {
+        text.append("\n\n")
+                .append(Objects.requireNonNullElse(course.subject().subjectCode(), "Môn chưa rõ mã"))
+                .append(" — ")
+                .append(course.subject().subjectName())
+                .append(
+                        course.registeredInCurrentSemester()
+                                ? " (đăng ký kỳ hiện tại)"
+                                : " (môn CTĐT, không phải lượt đăng ký kỳ này)")
+                .append("\nTiên quyết trước kỳ: ")
+                .append(requirementStatusLabel(course.prerequisiteStatus()));
+        appendCoursePrerequisites(text, course);
+        if (!course.failureAssumptionApplicable()) {
+            text.append("\nĐã có kết quả đạt; giả định trượt không làm mất môn tiên quyết đã hoàn thành.");
+        } else {
+            text.append("\nẢnh hưởng khi không đạt: ").append(requirementStatusLabel(course.impactStatus()));
+            appendDependencyPaths(text, "Trực tiếp", course.directImpacts());
+            appendDependencyPaths(text, "Gián tiếp", course.indirectImpacts());
+            if (course.impactStatus() == AcademicRequirementStatus.SATISFIED
+                    && course.directImpacts().isEmpty()
+                    && course.indirectImpacts().isEmpty())
+                text.append("\nKhông thấy môn chưa đạt nào bị ảnh hưởng trong phạm vi đã xác minh.");
+        }
+    }
+
+    private void appendCoursePrerequisites(StringBuilder text, PrerequisiteImpactResponse.CourseImpactResponse course) {
+        if (course.prerequisites().isEmpty())
+            text.append("\nKhông có cạnh tiên quyết được cung cấp trong phạm vi dữ liệu.");
+        else
+            for (var requirement : course.prerequisites())
+                text.append("\n- ")
+                        .append(Objects.requireNonNullElse(
+                                requirement.subject().subjectCode(),
+                                requirement.subject().subjectName()))
+                        .append(": ")
+                        .append(
+                                requirement.passedBeforeSemester() == null
+                                        ? "chưa đủ lịch sử"
+                                        : requirement.passedBeforeSemester() ? "đã đạt trước kỳ" : "chưa đạt trước kỳ");
     }
 
     private void appendDependencyPaths(
@@ -564,4 +611,6 @@ public class AiAdvisorChatService {
     }
 
     private record RequestIdentity(Long userId, UUID clientRequestId) {}
+
+    private record AnswerContent(String content, boolean clarification) {}
 }

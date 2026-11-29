@@ -64,15 +64,7 @@ public class ChatHistoryService {
 
     public PageResponse<ChatSessionSummaryResponse> getAllSessions(Jwt principal, SearchChatSessionsRequest request) {
         Long userId = accessService.requireStudent(principal).getId();
-        if (request.getPage() < 0
-                || request.getSize() < 1
-                || request.getSize() > 100
-                || (request.getFromDate() != null
-                        && request.getToDate() != null
-                        && request.getFromDate().isAfter(request.getToDate()))
-                || (request.getToDate() != null && request.getToDate().getYear() >= 9999)) {
-            throw new AiAssistantException(ErrorCode.VALIDATION_ERROR);
-        }
+        validateSessionSearchRequest(request);
         var sessions = sessionRepository.findAll(
                 ChatSessionSpecification.ownedSessions(
                         userId, request.getKeyword(), request.getFromDate(), request.getToDate()),
@@ -98,6 +90,18 @@ public class ChatHistoryService {
                 .totalPages(sessions.getTotalPages())
                 .isLast(sessions.isLast())
                 .build();
+    }
+
+    private void validateSessionSearchRequest(SearchChatSessionsRequest request) {
+        if (request.getPage() < 0
+                || request.getSize() < 1
+                || request.getSize() > 100
+                || (request.getFromDate() != null
+                        && request.getToDate() != null
+                        && request.getFromDate().isAfter(request.getToDate()))
+                || (request.getToDate() != null && request.getToDate().getYear() >= 9999)) {
+            throw new AiAssistantException(ErrorCode.VALIDATION_ERROR);
+        }
     }
 
     public ChatSessionDetailResponse getSessionById(Jwt principal, String sessionId) {
@@ -193,6 +197,33 @@ public class ChatHistoryService {
         var references = loadReferences(userId, newestMessages);
         List<ChatMessage> messages = new ArrayList<>(newestMessages);
         Collections.reverse(messages);
+        var memory = collectConversationMemory(messages, references);
+        // Đọc trạng thái từng capability riêng với sliding window để không làm mất đầu vào ở hội thoại dài.
+        var latestGpaGoal = memory.latestGpaGoal() != null
+                ? memory.latestGpaGoal()
+                : loadLatestAcademicContext(session.getId(), userId, "gpaGoal", AdvisorMessagePayloadResponse::gpaGoal);
+        var latestPrerequisiteImpact = memory.latestPrerequisiteImpact() != null
+                ? memory.latestPrerequisiteImpact()
+                : loadLatestAcademicContext(
+                        session.getId(),
+                        userId,
+                        "prerequisiteImpact",
+                        AdvisorMessagePayloadResponse::prerequisiteImpact);
+        var latestExamScore = memory.latestExamScore() != null
+                ? memory.latestExamScore()
+                : loadLatestAcademicContext(
+                        session.getId(), userId, "examScore", AdvisorMessagePayloadResponse::examScore);
+        return new ConversationContext(
+                session.getId(),
+                lastMessageId,
+                memory.messages(),
+                latestGpaGoal,
+                latestPrerequisiteImpact,
+                latestExamScore);
+    }
+
+    private ConversationMemory collectConversationMemory(
+            List<ChatMessage> messages, Map<Long, List<ReferenceProjection>> references) {
         List<ConversationMessage> conversation = new ArrayList<>();
         GpaGoalResponse latestGpaGoal = null;
         PrerequisiteImpactResponse latestPrerequisiteImpact = null;
@@ -207,48 +238,41 @@ public class ChatHistoryService {
                 latestPrerequisiteImpact = decoded.payload().prerequisiteImpact();
             if (decoded.payload() != null && decoded.payload().examScore() != null)
                 latestExamScore = decoded.payload().examScore();
-            var messageReferences = references.getOrDefault(message.getId(), List.of());
-            // Memory RAG chỉ dùng lại câu trả lời còn đủ nguồn; lời đáp không có nguồn vẫn giữ trong lịch sử hiển thị.
-
-            // Payload học vụ chỉ giữ ngữ cảnh lịch sử, không được dùng thay nguồn điểm/mục tiêu hiện hành.
-            boolean hasAcademicContext = decoded.payload() != null
-                    && (decoded.payload().gpaGoal() != null
-                            || decoded.payload().prerequisiteImpact() != null
-                            || decoded.payload().examScore() != null
-                            || decoded.payload().academicProfile() != null
-                            || decoded.payload().clarification());
-            if (message.getRole() == ChatMessageRole.ASSISTANT
-                    && !hasAcademicContext
-                    && (messageReferences.isEmpty()
-                            || messageReferences.stream()
-                                    .anyMatch(reference -> !Boolean.TRUE.equals(reference.getSourceAvailable()))))
-                continue;
-            // Không nạp lại phần RAG đã mất nguồn chỉ vì cùng message có kết quả học vụ hợp lệ.
-            String memoryText = hasAcademicContext
-                            && !messageReferences.isEmpty()
-                            && messageReferences.stream()
-                                    .anyMatch(reference -> !Boolean.TRUE.equals(reference.getSourceAvailable()))
-                    ? "Kết quả học vụ lịch sử; chỉ dùng điều kiện từ payload, phải đọc lại dữ liệu khi tính tiếp."
-                    : decoded.text();
-            conversation.add(new ConversationMessage(message.getRole().name(), memoryText));
+            var memoryMessage =
+                    buildMemoryMessage(message, decoded, references.getOrDefault(message.getId(), List.of()));
+            if (memoryMessage != null) conversation.add(memoryMessage);
         }
-        // Đọc trạng thái từng capability riêng với sliding window để không làm mất đầu vào ở hội thoại dài.
-        if (latestGpaGoal == null)
-            latestGpaGoal = loadLatestAcademicContext(
-                    session.getId(), userId, "gpaGoal", AdvisorMessagePayloadResponse::gpaGoal);
-        if (latestPrerequisiteImpact == null)
-            latestPrerequisiteImpact = loadLatestAcademicContext(
-                    session.getId(), userId, "prerequisiteImpact", AdvisorMessagePayloadResponse::prerequisiteImpact);
-        if (latestExamScore == null)
-            latestExamScore = loadLatestAcademicContext(
-                    session.getId(), userId, "examScore", AdvisorMessagePayloadResponse::examScore);
-        return new ConversationContext(
-                session.getId(),
-                lastMessageId,
-                List.copyOf(conversation),
-                latestGpaGoal,
-                latestPrerequisiteImpact,
-                latestExamScore);
+        return new ConversationMemory(
+                List.copyOf(conversation), latestGpaGoal, latestPrerequisiteImpact, latestExamScore);
+    }
+
+    private ConversationMessage buildMemoryMessage(
+            ChatMessage message,
+            AdvisorMessageContentCodec.DecodedMessage decoded,
+            List<ReferenceProjection> messageReferences) {
+        // Memory RAG chỉ dùng lại câu trả lời còn đủ nguồn; lời đáp không có nguồn vẫn giữ trong lịch sử hiển thị.
+
+        // Payload học vụ chỉ giữ ngữ cảnh lịch sử, không được dùng thay nguồn điểm/mục tiêu hiện hành.
+        boolean hasAcademicContext = decoded.payload() != null
+                && (decoded.payload().gpaGoal() != null
+                        || decoded.payload().prerequisiteImpact() != null
+                        || decoded.payload().examScore() != null
+                        || decoded.payload().academicProfile() != null
+                        || decoded.payload().clarification());
+        if (message.getRole() == ChatMessageRole.ASSISTANT
+                && !hasAcademicContext
+                && (messageReferences.isEmpty()
+                        || messageReferences.stream()
+                                .anyMatch(reference -> !Boolean.TRUE.equals(reference.getSourceAvailable()))))
+            return null;
+        // Không nạp lại phần RAG đã mất nguồn chỉ vì cùng message có kết quả học vụ hợp lệ.
+        String memoryText = hasAcademicContext
+                        && !messageReferences.isEmpty()
+                        && messageReferences.stream()
+                                .anyMatch(reference -> !Boolean.TRUE.equals(reference.getSourceAvailable()))
+                ? "Kết quả học vụ lịch sử; chỉ dùng điều kiện từ payload, phải đọc lại dữ liệu khi tính tiếp."
+                : decoded.text();
+        return new ConversationMessage(message.getRole().name(), memoryText);
     }
 
     private <T> T loadLatestAcademicContext(
@@ -286,17 +310,9 @@ public class ChatHistoryService {
         var now = LocalDateTime.now(clock);
         var session = lockOrCreateSession(userId, context, question, now);
 
-        String content = proposedContent;
-        List<RetrievedChunk> referencesToSave = citedChunks;
-        List<Long> citedChunkIds =
-                citedChunks.stream().map(RetrievedChunk::chunkId).toList();
-        // Nguồn có thể bị vô hiệu hóa trong lúc gọi AI; kiểm tra lại ngay trước khi ghi lịch sử.
-        if (!chunkPort
-                .lockAvailableChunkIds(citedChunkIds, LocalDate.now(clock))
-                .containsAll(citedChunkIds)) {
-            content = proposedPayload == null ? properties.getFallbackMessage() : proposedPayload.text();
-            referencesToSave = List.of();
-        }
+        var verifiedExchange = verifyExchangeSources(proposedContent, citedChunks, proposedPayload);
+        String content = verifiedExchange.content();
+        var referencesToSave = verifiedExchange.references();
         // Chỉ service này ghi lịch sử. Cả cặp message và tham chiếu cùng commit; gọi AI đã hoàn tất bên ngoài
         // transaction.
         messageRepository.save(new ChatMessage(session, ChatMessageRole.USER, question, now));
@@ -318,6 +334,20 @@ public class ChatHistoryService {
                         .map(this::retrievedCitationResponse)
                         .toList())
                 .build();
+    }
+
+    private VerifiedExchange verifyExchangeSources(
+            String proposedContent, List<RetrievedChunk> citedChunks, AdvisorMessagePayloadResponse proposedPayload) {
+        List<Long> citedChunkIds =
+                citedChunks.stream().map(RetrievedChunk::chunkId).toList();
+        // Nguồn có thể bị vô hiệu hóa trong lúc gọi AI; kiểm tra lại ngay trước khi ghi lịch sử.
+        if (!chunkPort
+                .lockAvailableChunkIds(citedChunkIds, LocalDate.now(clock))
+                .containsAll(citedChunkIds)) {
+            String content = proposedPayload == null ? properties.getFallbackMessage() : proposedPayload.text();
+            return new VerifiedExchange(content, List.of());
+        }
+        return new VerifiedExchange(proposedContent, citedChunks);
     }
 
     private Map<Long, List<ReferenceProjection>> loadReferences(Long userId, List<ChatMessage> messages) {
@@ -424,4 +454,12 @@ public class ChatHistoryService {
                 .sourceAvailable(true)
                 .build();
     }
+
+    private record ConversationMemory(
+            List<ConversationMessage> messages,
+            GpaGoalResponse latestGpaGoal,
+            PrerequisiteImpactResponse latestPrerequisiteImpact,
+            MinimumExamScoreResponse latestExamScore) {}
+
+    private record VerifiedExchange(String content, List<RetrievedChunk> references) {}
 }

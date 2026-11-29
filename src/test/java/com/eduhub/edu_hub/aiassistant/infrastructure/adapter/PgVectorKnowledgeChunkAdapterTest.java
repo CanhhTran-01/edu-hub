@@ -107,6 +107,50 @@ class PgVectorKnowledgeChunkAdapterTest {
     }
 
     @Test
+    @SuppressWarnings({"rawtypes", "unchecked"})
+    void chunkIndicesAndProcessingIdentityRemainContinuousAcrossEmbeddingBatches() {
+        properties.setEmbeddingBatchSize(2);
+        float[] firstVector = new float[768];
+        firstVector[0] = 1;
+        float[] secondVector = new float[768];
+        secondVector[0] = 2;
+        float[] thirdVector = new float[768];
+        thirdVector[0] = 3;
+        when(model.call(any()))
+                .thenReturn(
+                        new EmbeddingResponse(List.of(new Embedding(secondVector, 1), new Embedding(firstVector, 0))),
+                        new EmbeddingResponse(List.of(new Embedding(thirdVector, 0))));
+
+        adapter.storeChunks(
+                9L,
+                "attempt",
+                List.of(
+                        new ChunkContent("Quy chế đầu", 1, 10),
+                        new ChunkContent("Quy chế tiếp", 2, 11),
+                        new ChunkContent("Quy chế cuối", 3, 12)));
+
+        var batches = ArgumentCaptor.forClass(List.class);
+        verify(jdbc, times(2)).batchUpdate(anyString(), batches.capture());
+        assertThat(batches.getAllValues()).extracting(List::size).containsExactly(2, 1);
+        List<Object[]> chunkParameters = batches.getAllValues().stream()
+                .flatMap(batch -> batch.stream())
+                .map(parameters -> (Object[]) parameters)
+                .toList();
+        assertThat(chunkParameters).extracting(parameters -> parameters[1]).containsExactly(0, 1, 2);
+        assertThat(chunkParameters)
+                .extracting(parameters -> parameters[2])
+                .containsExactly("Quy chế đầu", "Quy chế tiếp", "Quy chế cuối");
+        assertThat(chunkParameters).allSatisfy(parameters -> {
+            assertThat(parameters[0]).isEqualTo(9L);
+            assertThat(parameters[10]).isEqualTo(9L);
+            assertThat(parameters[11]).isEqualTo("attempt");
+        });
+        for (int index = 0; index < chunkParameters.size(); index++) {
+            assertThat((String) chunkParameters.get(index)[3]).startsWith("[" + (index + 1) + ".0,");
+        }
+    }
+
+    @Test
     void logsWrappedProviderStatusWithoutDocumentOrExceptionContentAndDoesNotWriteChunks() {
         String privateDocumentContent = "Nội dung tài liệu không được ghi vào log";
         String privateProviderContent = "Nội dung phản hồi provider không được ghi vào log";

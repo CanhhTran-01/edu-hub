@@ -327,6 +327,13 @@ public final class AdvisorChatExecution {
         finishedAt = LocalDateTime.now(clock);
         stopReason = "COMPLETED";
         cancelScheduledTasks();
+        writeCompletedComponents();
+        writeAnswerText();
+        writeEvent("agent.completed", response);
+        closeOutput();
+    }
+
+    private void writeCompletedComponents() {
         if (academicProfile != null) {
             writeEvent(
                     "ui.component", Map.of("type", "academic_profile", "schemaVersion", 1, "payload", academicProfile));
@@ -354,6 +361,9 @@ public final class AdvisorChatExecution {
             writeEvent(
                     "ui.component",
                     Map.of("type", "knowledge_sources", "schemaVersion", 1, "payload", response.getCitations()));
+    }
+
+    private void writeAnswerText() {
         // Buffer câu trả lời để hậu kiểm và kiểm tra lại nguồn trước khi phát, không giả lập tốc độ gõ.
         String content = response.getContent();
         for (int offset = 0; offset < content.length(); ) {
@@ -362,8 +372,6 @@ public final class AdvisorChatExecution {
             writeEvent("text.delta", Map.of("delta", content.substring(offset, end)));
             offset = end;
         }
-        writeEvent("agent.completed", response);
-        closeOutput();
     }
 
     public synchronized void cancel(String reason) {
