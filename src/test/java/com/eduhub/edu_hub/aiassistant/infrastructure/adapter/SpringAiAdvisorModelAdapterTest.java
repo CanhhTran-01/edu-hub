@@ -11,6 +11,7 @@ import com.eduhub.edu_hub.academic.domain.enums.CourseGradeComparison;
 import com.eduhub.edu_hub.academic.domain.enums.PrerequisiteAnalysisScope;
 import com.eduhub.edu_hub.academic.domain.enums.PrerequisiteAnalysisStatus;
 import com.eduhub.edu_hub.aiassistant.api.dto.response.AdvisorEventResponse;
+import com.eduhub.edu_hub.aiassistant.application.exception.AiAssistantConfigurationException;
 import com.eduhub.edu_hub.aiassistant.application.exception.AiAssistantException;
 import com.eduhub.edu_hub.aiassistant.application.port.AiAdvisorModelPort.ConversationMessage;
 import com.eduhub.edu_hub.aiassistant.application.service.*;
@@ -32,13 +33,19 @@ import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.springframework.ai.chat.messages.*;
 import org.springframework.ai.chat.model.*;
+import org.springframework.ai.chat.prompt.ChatOptions;
 import org.springframework.ai.chat.prompt.Prompt;
+import org.springframework.ai.google.genai.GoogleGenAiChatOptions;
 import org.springframework.ai.model.tool.ToolCallingChatOptions;
+import org.springframework.ai.tool.ToolCallback;
+import org.springframework.ai.tool.definition.ToolDefinition;
 import org.springframework.security.oauth2.jwt.Jwt;
 import tools.jackson.databind.json.JsonMapper;
 
 class SpringAiAdvisorModelAdapterTest {
     ChatModel model = mock(ChatModel.class);
+    ToolCallback configuredDefaultTool = mock(ToolCallback.class);
+    GoogleGenAiChatOptions configuredModelOptions;
     AdvisorToolService tools = mock(AdvisorToolService.class);
     AiAdvisorProperties properties = new AiAdvisorProperties();
     AiTokenCounter counter = mock(AiTokenCounter.class);
@@ -51,6 +58,20 @@ class SpringAiAdvisorModelAdapterTest {
     @BeforeEach
     void prepare() {
         properties.setSystemPrompt("Chỉ dùng dữ liệu công cụ và trả JSON content/citationIds.");
+        when(configuredDefaultTool.getToolDefinition())
+                .thenReturn(ToolDefinition.builder()
+                        .name("configuredDefaultTool")
+                        .description("Công cụ mặc định để kiểm tra phạm vi callback của từng lượt.")
+                        .inputSchema("{}")
+                        .build());
+        configuredModelOptions = GoogleGenAiChatOptions.builder()
+                .model("configured-gemini-model")
+                .temperature(0.7)
+                .maxTokens(4096)
+                .candidateCount(2)
+                .toolCallbacks(List.of(configuredDefaultTool))
+                .build();
+        when(model.getOptions()).thenReturn(configuredModelOptions);
         execution = new AdvisorChatExecution(
                 UUID.randomUUID(),
                 7L,
@@ -71,6 +92,41 @@ class SpringAiAdvisorModelAdapterTest {
                 () -> {});
         adapter = new SpringAiAdvisorModelAdapter(
                 model, tools, JsonMapper.builder().findAndAddModules().build(), properties);
+    }
+
+    @Test
+    void chatPreservesGoogleOptionsAndConfiguredModelWithoutChangingProviderDefaults() {
+        when(model.call(any(Prompt.class))).thenReturn(finalResponse());
+
+        adapter.answer(execution, List.of());
+
+        var prompts = ArgumentCaptor.forClass(Prompt.class);
+        verify(model).call(prompts.capture());
+        assertThat(prompts.getValue().getOptions())
+                .isInstanceOf(GoogleGenAiChatOptions.class)
+                .isNotSameAs(configuredModelOptions);
+        var requestOptions = (GoogleGenAiChatOptions) prompts.getValue().getOptions();
+        assertThat(requestOptions.getModel()).isEqualTo(configuredModelOptions.getModel());
+        assertThat(requestOptions.getCandidateCount()).isEqualTo(configuredModelOptions.getCandidateCount());
+        assertThat(requestOptions.getTemperature()).isEqualTo(0.0);
+        assertThat(requestOptions.getMaxTokens()).isEqualTo(properties.getMaximumOutputTokens());
+        assertThat(requestOptions.getToolCallbacks()).hasSize(5).doesNotContain(configuredDefaultTool);
+        assertThat(configuredModelOptions.getTemperature()).isEqualTo(0.7);
+        assertThat(configuredModelOptions.getMaxTokens()).isEqualTo(4096);
+        assertThat(configuredModelOptions.getToolCallbacks()).containsExactly(configuredDefaultTool);
+    }
+
+    @Test
+    void optionsWithoutToolCallingAreRejectedBeforeCallingTheModel() {
+        when(model.getOptions()).thenReturn(ChatOptions.builder().build());
+
+        assertThatThrownBy(() -> adapter.answer(execution, List.of()))
+                .isInstanceOf(AiAssistantConfigurationException.class)
+                .hasMessageContaining("ToolCallingChatOptions");
+
+        verify(model, never()).call(any(Prompt.class));
+        verifyNoInteractions(tools);
+        assertThat(execution.getStatus().modelCalls()).isZero();
     }
 
     @Test
@@ -407,8 +463,13 @@ class SpringAiAdvisorModelAdapterTest {
         adapter.answer(execution, List.of());
         var prompts = ArgumentCaptor.forClass(Prompt.class);
         verify(model, times(2)).call(prompts.capture());
-        assertThat(((ToolCallingChatOptions) prompts.getAllValues().getLast().getOptions()).getToolCallbacks())
+        assertThat(prompts.getAllValues()).allSatisfy(prompt -> {
+            assertThat(prompt.getOptions()).isInstanceOf(GoogleGenAiChatOptions.class);
+            assertThat(prompt.getOptions().getModel()).isEqualTo(configuredModelOptions.getModel());
+        });
+        assertThat(((GoogleGenAiChatOptions) prompts.getAllValues().getLast().getOptions()).getToolCallbacks())
                 .isEmpty();
+        assertThat(configuredModelOptions.getToolCallbacks()).containsExactly(configuredDefaultTool);
     }
 
     private ChatResponse responseWithTool(String id, String name, String arguments) {
@@ -429,8 +490,18 @@ class SpringAiAdvisorModelAdapterTest {
         var prompts = ArgumentCaptor.forClass(Prompt.class);
         verify(model).call(prompts.capture());
         assertThat(prompts.getValue().getSystemMessage().getText()).isEqualTo("Chỉ nhận xét định tính cho popup.");
-        assertThat(((ToolCallingChatOptions) prompts.getValue().getOptions()).getToolCallbacks())
-                .isEmpty();
+        assertThat(prompts.getValue().getOptions())
+                .isInstanceOf(GoogleGenAiChatOptions.class)
+                .isNotSameAs(configuredModelOptions);
+        var requestOptions = (GoogleGenAiChatOptions) prompts.getValue().getOptions();
+        assertThat(requestOptions.getModel()).isEqualTo(configuredModelOptions.getModel());
+        assertThat(requestOptions.getCandidateCount()).isEqualTo(configuredModelOptions.getCandidateCount());
+        assertThat(requestOptions.getTemperature()).isEqualTo(0.0);
+        assertThat(requestOptions.getMaxTokens()).isEqualTo(properties.getMaximumOutputTokens());
+        assertThat(requestOptions.getToolCallbacks()).isEmpty();
+        assertThat(configuredModelOptions.getTemperature()).isEqualTo(0.7);
+        assertThat(configuredModelOptions.getMaxTokens()).isEqualTo(4096);
+        assertThat(configuredModelOptions.getToolCallbacks()).containsExactly(configuredDefaultTool);
         verifyNoInteractions(tools);
     }
 

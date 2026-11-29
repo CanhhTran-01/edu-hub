@@ -13,6 +13,7 @@ import com.eduhub.edu_hub.academic.api.dto.response.GpaGoalResponse;
 import com.eduhub.edu_hub.academic.api.dto.response.PrerequisiteImpactResponse;
 import com.eduhub.edu_hub.academic.domain.enums.CourseGradeComparison;
 import com.eduhub.edu_hub.academic.domain.enums.PrerequisiteAnalysisScope;
+import com.eduhub.edu_hub.aiassistant.application.exception.AiAssistantConfigurationException;
 import com.eduhub.edu_hub.aiassistant.application.exception.AiAssistantException;
 import com.eduhub.edu_hub.aiassistant.application.port.AiAdvisorModelPort;
 import com.eduhub.edu_hub.aiassistant.application.port.AiAdvisorModelPort.*;
@@ -37,6 +38,7 @@ import org.springframework.ai.tool.definition.ToolDefinition;
 import org.springframework.ai.tool.execution.ToolExecutionException;
 import org.springframework.ai.tool.metadata.ToolMetadata;
 import org.springframework.stereotype.Component;
+import org.springframework.util.StringUtils;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
@@ -114,12 +116,20 @@ public class SpringAiAdvisorModelAdapter implements AiAdvisorModelPort {
     private Prompt buildChatPrompt(
             AdvisorChatExecution execution, List<Message> messages, List<ToolCallback> tools, boolean offerTools) {
         // 5. Tạo Prompt, kiểm soát ngân sách và gọi Model.
-        var options = ToolCallingChatOptions.builder()
-                .temperature(0.0)
-                .maxTokens(execution.getMaximumOutputTokens())
-                .toolCallbacks(offerTools ? tools : List.of())
-                .build();
+        var options = buildRequestOptions(execution.getMaximumOutputTokens(), offerTools ? tools : List.of());
         return new Prompt(messages, options);
+    }
+
+    private ToolCallingChatOptions buildRequestOptions(int maximumOutputTokens, List<ToolCallback> toolCallbacks) {
+        if (!(chatModel.getOptions() instanceof ToolCallingChatOptions configuredOptions)) {
+            throw new AiAssistantConfigurationException("ChatModel của Advisor phải cung cấp ToolCallingChatOptions");
+        }
+        // Giữ kiểu và cấu hình của provider; mỗi lượt tạo options riêng, thay rõ callback kể cả khi danh sách rỗng.
+        return configuredOptions.mutate()
+                .temperature(0.0)
+                .maxTokens(maximumOutputTokens)
+                .toolCallbacks(toolCallbacks)
+                .build();
     }
 
     private ChatResponse callModel(
@@ -203,11 +213,7 @@ public class SpringAiAdvisorModelAdapter implements AiAdvisorModelPort {
 
     @Override
     public String commentOnSimulation(String verifiedSimulationJson) {
-        var options = ToolCallingChatOptions.builder()
-                .temperature(0.0)
-                .maxTokens(properties.getMaximumOutputTokens())
-                .toolCallbacks(List.of())
-                .build();
+        var options = buildRequestOptions(properties.getMaximumOutputTokens(), List.of());
         var response = chatModel.call(new Prompt(
                 List.of(
                         new SystemMessage(properties.requireSimulationCommentPrompt()),
@@ -389,8 +395,11 @@ public class SpringAiAdvisorModelAdapter implements AiAdvisorModelPort {
             }
 
             // 3. Chuẩn hóa thông tin Tool Call và ghi nhận sự kiện bắt đầu thực thi.
-            String traceCallId =
-                    call.id() == null || call.id().isBlank() ? UUID.randomUUID().toString() : call.id();
+            // ID từ provider vẫn có thể thiếu ở runtime dù DTO của Spring AI khai báo non-null.
+            String providerToolCallId = call.id();
+            String traceCallId = StringUtils.hasText(providerToolCallId)
+                    ? providerToolCallId
+                    : UUID.randomUUID().toString();
             execution.startTool(traceCallId, toolName, canonicalArguments, toolDisplayMessage(toolName));
             return executeToolCall(traceCallId, toolName, canonicalArguments);
         }

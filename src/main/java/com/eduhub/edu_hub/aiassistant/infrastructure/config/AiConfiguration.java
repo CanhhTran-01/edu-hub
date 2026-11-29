@@ -5,25 +5,38 @@ import com.google.genai.Client;
 import com.google.genai.types.HttpOptions;
 import com.google.genai.types.HttpRetryOptions;
 import java.util.concurrent.Semaphore;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.google.genai.embedding.GoogleGenAiEmbeddingConnectionDetails;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.core.env.Environment;
 import org.springframework.scheduling.annotation.EnableScheduling;
 import org.springframework.scheduling.concurrent.*;
 
 @Configuration
 @EnableScheduling
 @EnableConfigurationProperties({AiRagProperties.class, AiAdvisorProperties.class})
+@Slf4j
 public class AiConfiguration {
+    private static final String GOOGLE_GENAI_API_KEY_PROPERTY = "spring.ai.google.genai.api-key";
+
     @Bean
     Semaphore aiAdvisorCapacity(AiAdvisorProperties properties) {
         return new Semaphore(properties.getMaximumConcurrentRequests());
     }
 
     @Bean(destroyMethod = "close")
-    Client googleGenAiClient(@Value("${spring.ai.google.genai.api-key:}") String apiKey, AiRagProperties properties) {
+    Client googleGenAiClient(Environment environment, AiRagProperties properties) {
+        String apiKey;
+        try {
+            // Environment resolve cả tham chiếu GOOGLE_API_KEY từ YAML trước khi truyền khóa cho SDK.
+            apiKey = environment.getProperty(GOOGLE_GENAI_API_KEY_PROPERTY);
+        } catch (IllegalArgumentException exception) {
+            // Lỗi resolve có thể kèm giá trị cấu hình; không đưa nguyên nhân gốc chứa khóa vào log khởi động.
+            throw new AiAssistantConfigurationException(
+                    "Không resolve được cấu hình " + GOOGLE_GENAI_API_KEY_PROPERTY + "; kiểm tra GOOGLE_API_KEY");
+        }
         if (apiKey == null || apiKey.isBlank()) {
             throw new AiAssistantConfigurationException("Thiếu cấu hình GOOGLE_API_KEY cho dịch vụ AI");
         }
