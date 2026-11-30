@@ -2,14 +2,19 @@ package com.eduhub.edu_hub.aiassistant.infrastructure.adapter;
 
 import static com.eduhub.edu_hub.aiassistant.infrastructure.adapter.AcademicAdvisorTools.EXAM_SCORE_TOOL;
 import static com.eduhub.edu_hub.aiassistant.infrastructure.adapter.AcademicAdvisorTools.GPA_GOAL_TOOL;
+import static com.eduhub.edu_hub.aiassistant.infrastructure.adapter.AcademicAdvisorTools.GRADUATION_TOOL;
 import static com.eduhub.edu_hub.aiassistant.infrastructure.adapter.AcademicAdvisorTools.KNOWLEDGE_TOOL;
 import static com.eduhub.edu_hub.aiassistant.infrastructure.adapter.AcademicAdvisorTools.PREREQUISITE_TOOL;
 import static com.eduhub.edu_hub.aiassistant.infrastructure.adapter.AcademicAdvisorTools.PROFILE_TOOL;
+import static com.eduhub.edu_hub.aiassistant.infrastructure.adapter.AcademicAdvisorTools.PROGRESS_TOOL;
 
 import com.eduhub.edu_hub.academic.api.dto.request.GpaGoalRequest;
 import com.eduhub.edu_hub.academic.api.dto.request.GpaGoalRequest.CourseGradeConditionRequest;
+import com.eduhub.edu_hub.academic.api.dto.request.GraduationGoalRequest;
 import com.eduhub.edu_hub.academic.api.dto.request.PrerequisiteImpactRequest;
+import com.eduhub.edu_hub.academic.api.dto.response.AcademicProgressResponse;
 import com.eduhub.edu_hub.academic.api.dto.response.GpaGoalResponse;
+import com.eduhub.edu_hub.academic.api.dto.response.GraduationGoalResponse;
 import com.eduhub.edu_hub.academic.api.dto.response.PrerequisiteImpactResponse;
 import com.eduhub.edu_hub.academic.domain.enums.CourseGradeComparison;
 import com.eduhub.edu_hub.academic.domain.enums.PrerequisiteAnalysisScope;
@@ -50,6 +55,9 @@ import tools.jackson.databind.ObjectMapper;
 public class SpringAiAdvisorModelAdapter implements AiAdvisorModelPort {
     private static final int MAXIMUM_GPA_ARGUMENT_CHARACTERS = 400000;
     private static final int MAXIMUM_PREREQUISITE_ARGUMENT_CHARACTERS = 40000;
+    private static final int MAXIMUM_PROGRESS_SEMESTERS_IN_CONTEXT = 12;
+    private static final int MAXIMUM_FAILED_COURSES_IN_CONTEXT = 50;
+    private static final int MAXIMUM_ELECTIVES_IN_CONTEXT = 100;
     private final ChatModel chatModel;
     private final AdvisorToolService toolService;
     private final ObjectMapper objectMapper;
@@ -109,6 +117,8 @@ public class SpringAiAdvisorModelAdapter implements AiAdvisorModelPort {
         context.put("historicalGpaContext", gpaContext(execution.getGpaContext()));
         context.put("historicalPrerequisiteContext", prerequisiteContext(execution.getPrerequisiteContext()));
         context.put("historicalExamContext", examContext(execution.getExamScoreContext()));
+        context.put("historicalProgressContext", progressContext(execution.getAcademicProgressContext()));
+        context.put("historicalGraduationContext", graduationContext(execution.getGraduationContext()));
         messages.add(new UserMessage(objectMapper.writeValueAsString(context)));
         return messages;
     }
@@ -125,7 +135,8 @@ public class SpringAiAdvisorModelAdapter implements AiAdvisorModelPort {
             throw new AiAssistantConfigurationException("ChatModel của Advisor phải cung cấp ToolCallingChatOptions");
         }
         // Giữ kiểu và cấu hình của provider; mỗi lượt tạo options riêng, thay rõ callback kể cả khi danh sách rỗng.
-        return configuredOptions.mutate()
+        return configuredOptions
+                .mutate()
                 .temperature(0.0)
                 .maxTokens(maximumOutputTokens)
                 .toolCallbacks(toolCallbacks)
@@ -168,7 +179,14 @@ public class SpringAiAdvisorModelAdapter implements AiAdvisorModelPort {
                 .orElseThrow();
         pendingCalls.clear();
         for (var call : toolGeneration.getOutput().getToolCalls()) {
-            if (!Set.of(PROFILE_TOOL, KNOWLEDGE_TOOL, GPA_GOAL_TOOL, PREREQUISITE_TOOL, EXAM_SCORE_TOOL)
+            if (!Set.of(
+                            PROFILE_TOOL,
+                            KNOWLEDGE_TOOL,
+                            GPA_GOAL_TOOL,
+                            PREREQUISITE_TOOL,
+                            EXAM_SCORE_TOOL,
+                            PROGRESS_TOOL,
+                            GRADUATION_TOOL)
                     .contains(call.name())) throw new AiAssistantException(ErrorCode.AI_SERVICE_UNAVAILABLE);
             pendingCalls.add(call);
         }
@@ -322,18 +340,20 @@ public class SpringAiAdvisorModelAdapter implements AiAdvisorModelPort {
                 || arguments.length()
                         > (GPA_GOAL_TOOL.equals(toolName)
                                 ? MAXIMUM_GPA_ARGUMENT_CHARACTERS
-                                : PREREQUISITE_TOOL.equals(toolName) ? MAXIMUM_PREREQUISITE_ARGUMENT_CHARACTERS : 5000))
-            throw new IllegalArgumentException();
+                                : PREREQUISITE_TOOL.equals(toolName) || GRADUATION_TOOL.equals(toolName)
+                                        ? MAXIMUM_PREREQUISITE_ARGUMENT_CHARACTERS
+                                        : 5000)) throw new IllegalArgumentException();
         var parsedArguments = objectMapper.readTree(arguments);
         if (!parsedArguments.isObject()) throw new IllegalArgumentException();
         // PROFILE_TOOL không nhận tham số, KNOWLEDGE_TOOL yêu cầu query hợp lệ.
-        if (PROFILE_TOOL.equals(toolName)) {
+        if (PROFILE_TOOL.equals(toolName) || PROGRESS_TOOL.equals(toolName)) {
             if (!parsedArguments.isEmpty()) throw new IllegalArgumentException();
             return "{}";
         }
         if (GPA_GOAL_TOOL.equals(toolName)) return canonicalGpaArguments(parsedArguments);
         if (PREREQUISITE_TOOL.equals(toolName)) return canonicalPrerequisiteArguments(parsedArguments);
         if (EXAM_SCORE_TOOL.equals(toolName)) return canonicalExamArguments(parsedArguments);
+        if (GRADUATION_TOOL.equals(toolName)) return canonicalGraduationArguments(parsedArguments);
         if (parsedArguments.size() != 1
                 || !parsedArguments.has("query")
                 || !parsedArguments.get("query").isString()) throw new IllegalArgumentException();
@@ -345,6 +365,8 @@ public class SpringAiAdvisorModelAdapter implements AiAdvisorModelPort {
 
     private String toolDisplayMessage(String toolName) {
         return switch (toolName) {
+            case PROGRESS_TOOL -> "Đang tổng hợp kết quả và diễn biến học tập…";
+            case GRADUATION_TOOL -> "Đang phân tích mục tiêu GPA tốt nghiệp…";
             case PREREQUISITE_TOOL -> "Đang phân tích tiên quyết và các môn bị ảnh hưởng…";
             case EXAM_SCORE_TOOL -> "Đang tính điểm thi tối thiểu theo TP1/TP2…";
             case GPA_GOAL_TOOL -> "Đang tìm phương án đạt mục tiêu GPA kỳ…";
@@ -417,6 +439,10 @@ public class SpringAiAdvisorModelAdapter implements AiAdvisorModelPort {
                     return objectMapper.writeValueAsString(prerequisiteContext(execution.getPrerequisiteImpact()));
                 if (EXAM_SCORE_TOOL.equals(toolName) && execution.getExamScore() != null)
                     return objectMapper.writeValueAsString(examContext(execution.getExamScore()));
+                if (PROGRESS_TOOL.equals(toolName) && execution.getAcademicProgress() != null)
+                    return objectMapper.writeValueAsString(progressContext(execution.getAcademicProgress()));
+                if (GRADUATION_TOOL.equals(toolName) && execution.getGraduationGoal() != null)
+                    return objectMapper.writeValueAsString(graduationContext(execution.getGraduationGoal()));
                 return toolJson;
 
                 // 6. Lan truyền exception nếu Agent bị yêu cầu dừng thực thi.
@@ -452,6 +478,84 @@ public class SpringAiAdvisorModelAdapter implements AiAdvisorModelPort {
             return objectMapper.writeValueAsString(Map.of(
                     "error", Map.of("code", code, "message", "Chưa lấy được dữ liệu, không được suy đoán kết quả.")));
         }
+    }
+
+    private String canonicalGraduationArguments(JsonNode arguments) {
+        if (arguments.size() != 3
+                || !arguments.has("electiveCourseReferences")
+                || !arguments.get("electiveCourseReferences").isArray()
+                || arguments.get("electiveCourseReferences").size() > GraduationGoalRequest.MAXIMUM_ELECTIVE_REFERENCES
+                || !arguments.has("electiveSelectionConfirmed")
+                || !arguments.get("electiveSelectionConfirmed").isBoolean()
+                || !arguments.has("resetPlan")
+                || !arguments.get("resetPlan").isBoolean()) throw new IllegalArgumentException();
+        var references = new ArrayList<String>();
+        for (var reference : arguments.get("electiveCourseReferences")) {
+            if (!reference.isString()
+                    || reference.asString().isBlank()
+                    || reference.asString().length() > 255) throw new IllegalArgumentException();
+            references.add(AiContentPolicy.redactPromptText(AiContentPolicy.normalizeQuestion(reference.asString())));
+        }
+        return objectMapper.writeValueAsString(Map.of(
+                "electiveCourseReferences",
+                references,
+                "electiveSelectionConfirmed",
+                arguments.get("electiveSelectionConfirmed").booleanValue(),
+                "resetPlan",
+                arguments.get("resetPlan").booleanValue()));
+    }
+
+    private Map<String, Object> progressContext(AcademicProgressResponse progress) {
+        if (progress == null) return null;
+        var context = new LinkedHashMap<String, Object>();
+        context.put("historyComplete", progress.historyComplete());
+        context.put("cumulativeGpa", progress.cumulativeGpa());
+        context.put("accumulatedCredits", progress.accumulatedCredits());
+        context.put("creditsToRequirement", progress.creditsToRequirement());
+        context.put("latestFailedCredits", progress.latestFailedCredits());
+        context.put("observedRetakenSubjectCount", progress.observedRetakenSubjectCount());
+        context.put("completedSemesterGpaChange", progress.completedSemesterGpaChange());
+        context.put("semesterCount", progress.semesters().size());
+        context.put("latestFailedCourseCount", progress.latestFailedCourses().size());
+        context.put(
+                "semesters",
+                progress.semesters().stream()
+                        .limit(MAXIMUM_PROGRESS_SEMESTERS_IN_CONTEXT)
+                        .toList());
+        context.put(
+                "latestFailedCourses",
+                progress.latestFailedCourses().stream()
+                        .limit(MAXIMUM_FAILED_COURSES_IN_CONTEXT)
+                        .toList());
+        context.put("calculatedAt", progress.calculatedAt());
+        context.put("scopeNotice", progress.scopeNotice());
+        context.put("message", progress.message());
+        return context;
+    }
+
+    private Map<String, Object> graduationContext(GraduationGoalResponse goal) {
+        if (goal == null) return null;
+        var context = new LinkedHashMap<String, Object>();
+        context.put("status", goal.status());
+        context.put("curriculumId", goal.curriculumId());
+        context.put("targetGpa", goal.targetGpa());
+        context.put("electiveCourseReferences", goal.electiveCourseReferences());
+        context.put("electiveSelectionConfirmed", goal.electiveSelectionConfirmed());
+        context.put("pendingElectiveCourseReferences", goal.pendingElectiveCourseReferences());
+        context.put(
+                "availableElectiveCourses",
+                goal.availableElectiveCourses().stream()
+                        .limit(MAXIMUM_ELECTIVES_IN_CONTEXT)
+                        .toList());
+        context.put("remainingCourseCount", goal.remainingCourses().size());
+        context.put("remainingCredits", goal.remainingCredits());
+        context.put("requiredAverageGrade4", goal.requiredAverageGrade4());
+        context.put("maximumPossibleGpa", goal.maximumPossibleGpa());
+        context.put("meetsTargetAtMaximum", goal.meetsTargetAtMaximum());
+        context.put("calculatedAt", goal.calculatedAt());
+        context.put("scopeNotice", goal.scopeNotice());
+        context.put("message", goal.message());
+        return context;
     }
 
     private String canonicalPrerequisiteArguments(JsonNode arguments) {

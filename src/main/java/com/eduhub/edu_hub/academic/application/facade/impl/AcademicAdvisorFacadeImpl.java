@@ -1,8 +1,12 @@
 package com.eduhub.edu_hub.academic.application.facade.impl;
 
+import com.eduhub.edu_hub.academic.api.dto.request.GraduationGoalRequest;
+import com.eduhub.edu_hub.academic.api.dto.response.AcademicProgressResponse;
 import com.eduhub.edu_hub.academic.api.dto.response.AdvisorAcademicProfileResponse;
+import com.eduhub.edu_hub.academic.api.dto.response.GraduationGoalResponse;
 import com.eduhub.edu_hub.academic.application.facade.AcademicFacade;
 import com.eduhub.edu_hub.academic.application.service.StudentAcademicQueryService;
+import com.eduhub.edu_hub.academic.application.service.StudentGraduationGoalService;
 import java.time.Clock;
 import java.time.LocalDateTime;
 import lombok.RequiredArgsConstructor;
@@ -14,7 +18,18 @@ import org.springframework.stereotype.Service;
 @RequiredArgsConstructor
 public class AcademicAdvisorFacadeImpl implements AcademicFacade.Advisor {
     private final StudentAcademicQueryService academicQueryService;
+    private final StudentGraduationGoalService graduationGoalService;
     private final Clock clock;
+
+    @Override
+    public AcademicProgressResponse findMyAcademicProgress(Jwt principal) {
+        return academicQueryService.findMyAcademicProgress(principal);
+    }
+
+    @Override
+    public GraduationGoalResponse analyzeMyGraduationGoal(Jwt principal, GraduationGoalRequest request) {
+        return graduationGoalService.analyzeMyGraduationGoal(principal, request);
+    }
 
     @Override
     public AdvisorAcademicProfileResponse findMyAcademicProfile(Jwt principal) {

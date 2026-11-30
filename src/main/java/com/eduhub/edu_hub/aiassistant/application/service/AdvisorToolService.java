@@ -2,10 +2,13 @@ package com.eduhub.edu_hub.aiassistant.application.service;
 
 import com.eduhub.edu_hub.academic.api.dto.request.GpaGoalRequest;
 import com.eduhub.edu_hub.academic.api.dto.request.GpaGoalRequest.CourseGradeConditionRequest;
+import com.eduhub.edu_hub.academic.api.dto.request.GraduationGoalRequest;
 import com.eduhub.edu_hub.academic.api.dto.request.PrerequisiteImpactRequest;
+import com.eduhub.edu_hub.academic.api.dto.response.AcademicProgressResponse;
 import com.eduhub.edu_hub.academic.api.dto.response.AdvisorAcademicProfileResponse;
 import com.eduhub.edu_hub.academic.api.dto.response.GpaGoalResponse;
 import com.eduhub.edu_hub.academic.api.dto.response.GpaSimulationSnapshotResponse;
+import com.eduhub.edu_hub.academic.api.dto.response.GraduationGoalResponse;
 import com.eduhub.edu_hub.academic.api.dto.response.PrerequisiteImpactResponse;
 import com.eduhub.edu_hub.academic.application.facade.AcademicFacade;
 import com.eduhub.edu_hub.academic.domain.enums.GpaGoalStatus;
@@ -37,6 +40,38 @@ public class AdvisorToolService {
         var profile = academicFacade.findMyAcademicProfile(execution.getPrincipal());
         execution.recordAcademicProfile(profile);
         return profile;
+    }
+
+    public AcademicProgressResponse getAcademicProgress(AdvisorChatExecution execution) {
+        accessService.requireStudent(execution.getPrincipal());
+        execution.beginAcademicProgressQuery();
+        var progress = academicFacade.findMyAcademicProgress(execution.getPrincipal());
+        execution.recordAcademicProgress(progress);
+        return progress;
+    }
+
+    public GraduationGoalResponse analyzeGraduationGoal(
+            AdvisorChatExecution execution,
+            List<String> electiveCourseReferences,
+            boolean electiveSelectionConfirmed,
+            boolean resetPlan) {
+        accessService.requireStudent(execution.getPrincipal());
+        var previous = execution.getGraduationContext();
+        execution.beginGraduationGoalAnalysis();
+        boolean keepsPreviousSelection = !resetPlan && previous != null && electiveCourseReferences.isEmpty();
+        // Chỉ kế thừa lựa chọn người dùng, không dùng GPA/cận từ history thay dữ liệu hiện hành.
+        var effectiveReferences = keepsPreviousSelection
+                ? previous.pendingElectiveCourseReferences().isEmpty()
+                        ? previous.electiveCourseReferences()
+                        : previous.pendingElectiveCourseReferences()
+                : electiveCourseReferences;
+        var request = new GraduationGoalRequest(
+                !resetPlan && previous != null ? previous.curriculumId() : null,
+                effectiveReferences,
+                electiveSelectionConfirmed || (keepsPreviousSelection && previous.electiveSelectionConfirmed()));
+        var goal = academicFacade.analyzeMyGraduationGoal(execution.getPrincipal(), request);
+        execution.recordGraduationGoal(goal);
+        return goal;
     }
 
     public PrerequisiteImpactResponse analyzePrerequisiteImpact(

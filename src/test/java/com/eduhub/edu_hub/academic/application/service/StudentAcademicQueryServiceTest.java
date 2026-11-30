@@ -206,6 +206,61 @@ class StudentAcademicQueryServiceTest {
         verifyNoInteractions(studentRecords);
     }
 
+    @Test
+    void progressExcludesFutureGradesAndDoesNotUsePartialCurrentSemesterForTrend() {
+        when(identityFacade.requireCurrentUser(principal))
+                .thenReturn(UserInfoResponse.builder().id(7L).role("STUDENT").build());
+        var oldest = semester(3, 2024);
+        var future = semester(4, 2027);
+        history(
+                true,
+                Set.of(1L, 2L),
+                List.of(
+                        enrollment(10, 1, 3, 2024, 2, EnrollmentStatus.FAILED, "0"),
+                        enrollment(11, 1, 1, 2025, 3, EnrollmentStatus.COMPLETED, "3"),
+                        enrollment(12, 2, 2, 2026, 4, EnrollmentStatus.REGISTERED, null),
+                        enrollment(13, 2, 4, 2027, 4, EnrollmentStatus.COMPLETED, "4")));
+        when(calendar.findSemestersByIds(Set.of(1L, 2L, 3L, 4L)))
+                .thenReturn(List.of(previousSemester, currentSemester, oldest, future));
+        var progress = service.findMyAcademicProgress(principal);
+        assertThat(progress.cumulativeGpa()).isEqualByComparingTo("3");
+        assertThat(progress.completedSemesterGpaChange()).isEqualByComparingTo("3");
+        assertThat(progress.latestFailedCredits()).isZero();
+        assertThat(progress.latestFailedCourses()).isEmpty();
+        assertThat(progress.observedRetakenSubjectCount()).isEqualTo(1);
+        assertThat(progress.semesters())
+                .extracting(semester -> semester.semesterId())
+                .containsExactly(2L, 1L, 3L);
+        assertThat(progress.semesters().getFirst().resultsComplete()).isFalse();
+        assertThat(progress.semesters().getFirst().semesterGpa()).isNull();
+    }
+
+    @Test
+    void progressPreservesUnknownTotalsAndOnlyReportsObservedFailedCoursesForIncompleteHistory() {
+        when(identityFacade.requireCurrentUser(principal))
+                .thenReturn(UserInfoResponse.builder().id(7L).role("STUDENT").build());
+        history(false, Set.of(), List.of(enrollment(10, 1, 1, 2025, 2, EnrollmentStatus.FAILED, "0")));
+        when(calendar.findSemestersByIds(Set.of(1L))).thenReturn(List.of(previousSemester));
+        var progress = service.findMyAcademicProgress(principal);
+        assertThat(progress.historyComplete()).isFalse();
+        assertThat(progress.cumulativeGpa()).isNull();
+        assertThat(progress.accumulatedCredits()).isNull();
+        assertThat(progress.latestFailedCredits()).isNull();
+        assertThat(progress.completedSemesterGpaChange()).isNull();
+        assertThat(progress.latestFailedCourses()).hasSize(1);
+        assertThat(progress.semesters().getFirst().semesterGpa()).isEqualByComparingTo("0");
+    }
+
+    @Test
+    void advisorProgressRequiresStudentRoleAndAnAuthenticatedPrincipal() {
+        assertThatThrownBy(() -> service.findMyAcademicProgress(null)).isInstanceOf(StudentAcademicException.class);
+        when(identityFacade.requireCurrentUser(principal))
+                .thenReturn(UserInfoResponse.builder().id(7L).role("LECTURER").build());
+        assertThatThrownBy(() -> service.findMyAcademicProgress(principal))
+                .isInstanceOf(StudentAcademicException.class);
+        verifyNoInteractions(studentRecords);
+    }
+
     private void history(boolean complete, Set<Long> passedSubjects, List<LearningRecordResponse> courses) {
         when(studentRecords.findLearningHistory(99L))
                 .thenReturn(new StudentLearningHistoryResponse(

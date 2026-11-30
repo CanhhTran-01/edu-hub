@@ -1,11 +1,14 @@
 package com.eduhub.edu_hub.aiassistant.application.service;
 
+import com.eduhub.edu_hub.academic.api.dto.response.AcademicProgressResponse;
 import com.eduhub.edu_hub.academic.api.dto.response.AdvisorAcademicProfileResponse;
 import com.eduhub.edu_hub.academic.api.dto.response.GpaGoalResponse;
 import com.eduhub.edu_hub.academic.api.dto.response.GpaSimulationPreviewResponse;
+import com.eduhub.edu_hub.academic.api.dto.response.GraduationGoalResponse;
 import com.eduhub.edu_hub.academic.api.dto.response.PrerequisiteImpactResponse;
 import com.eduhub.edu_hub.academic.domain.enums.AcademicRequirementStatus;
 import com.eduhub.edu_hub.academic.domain.enums.GpaGoalStatus;
+import com.eduhub.edu_hub.academic.domain.enums.GraduationGoalStatus;
 import com.eduhub.edu_hub.academic.domain.enums.PrerequisiteAnalysisStatus;
 import com.eduhub.edu_hub.aiassistant.api.dto.request.AdvisorChatRequest;
 import com.eduhub.edu_hub.aiassistant.api.dto.response.AdvisorMessagePayloadResponse;
@@ -41,7 +44,8 @@ public class AiAdvisorChatService {
     private static final int MAXIMUM_ACADEMIC_TEXT_CHARACTERS = 18000;
     private static final String CAPABILITIES_MESSAGE =
             "Xin chào! Hiện tôi hỗ trợ tra cứu quy chế, xem tổng quan học vụ, tìm phương án GPA kỳ hiện tại, "
-                    + "phân tích tiên quyết và tính điểm thi tối thiểu từ TP1/TP2 bạn nhập. Bạn cần hỗ trợ nội dung nào?";
+                    + "phân tích tiên quyết, tính điểm thi tối thiểu từ TP1/TP2 bạn nhập, đánh giá học tập "
+                    + "và phân tích mục tiêu GPA tốt nghiệp. Bạn cần hỗ trợ nội dung nào?";
     private final AiAccessService accessService;
     private final ChatHistoryService historyService;
     private final AiAdvisorModelPort modelPort;
@@ -181,6 +185,15 @@ public class AiAdvisorChatService {
         // 5. Xác định nội dung câu trả lời cuối cùng dựa trên dữ liệu đã xác minh.
         var answer = selectAnswerContent(execution, modelAnswer, !citedChunks.isEmpty());
         answer = combineAcademicAnswers(execution, answer);
+        if (execution.getAcademicProgress() != null || execution.getGraduationGoal() != null) {
+            String comment = AiContentPolicy.normalizeAcademicComment(
+                    modelAnswer == null ? null : modelAnswer.academicComment(),
+                    properties.getMaximumSimulationCommentCharacters());
+            if (comment != null)
+                answer = new AnswerContent(
+                        limitAcademicText(answer.content() + "\n\nNhận xét tư vấn: " + comment),
+                        answer.clarification());
+        }
         var payload = buildMessagePayload(execution, answer);
         String content = answer.content();
         if (payload != null && !citedChunks.isEmpty())
@@ -258,7 +271,11 @@ public class AiAdvisorChatService {
         boolean hasPrerequisiteAnswer =
                 execution.getPrerequisiteImpact() != null || execution.hasAttemptedPrerequisiteAnalysis();
         boolean hasExamAnswer = execution.getExamScore() != null || execution.hasAttemptedExamScoreCalculation();
-        if (!hasPrerequisiteAnswer && !hasExamAnswer) return answer;
+        boolean hasProgressAnswer =
+                execution.getAcademicProgress() != null || execution.hasAttemptedAcademicProgressQuery();
+        boolean hasGraduationAnswer =
+                execution.getGraduationGoal() != null || execution.hasAttemptedGraduationGoalAnalysis();
+        if (!hasPrerequisiteAnswer && !hasExamAnswer && !hasProgressAnswer && !hasGraduationAnswer) return answer;
         var academicSections = new ArrayList<String>();
         boolean hasGpaAnswer = execution.getGpaGoal() != null || execution.hasAttemptedGpaGoalSearch();
         if (hasGpaAnswer) academicSections.add(answer.content());
@@ -280,6 +297,21 @@ public class AiAdvisorChatService {
                             : renderExamScore(examScore));
             isClarification |= examScore != null && examScore.status() == MinimumExamScoreStatus.NEEDS_CLARIFICATION;
         }
+        if (hasProgressAnswer)
+            academicSections.add(
+                    execution.getAcademicProgress() == null
+                            ? "Chưa thể xác minh diễn biến học tập từ dữ liệu hiện hành."
+                            : renderAcademicProgress(execution.getAcademicProgress()));
+        if (hasGraduationAnswer) {
+            var graduation = execution.getGraduationGoal();
+            academicSections.add(
+                    graduation == null
+                            ? "Chưa thể xác minh mục tiêu GPA tốt nghiệp."
+                            : renderGraduationGoal(graduation));
+            isClarification |= graduation != null
+                    && (graduation.status() == GraduationGoalStatus.NEEDS_CLARIFICATION
+                            || graduation.status() == GraduationGoalStatus.TARGET_NOT_SET);
+        }
         return new AnswerContent(limitAcademicText(String.join("\n\n", academicSections)), isClarification);
     }
 
@@ -298,7 +330,11 @@ public class AiAdvisorChatService {
                 && execution.getAcademicProfile() == null
                 && !answer.clarification()
                 && !hasPrerequisiteAnswer
-                && !hasExamAnswer) return null;
+                && !hasExamAnswer
+                && execution.getAcademicProgress() == null
+                && !execution.hasAttemptedAcademicProgressQuery()
+                && execution.getGraduationGoal() == null
+                && !execution.hasAttemptedGraduationGoalAnalysis()) return null;
         return new AdvisorMessagePayloadResponse(
                 AdvisorMessagePayloadResponse.SCHEMA_VERSION,
                 AdvisorMessagePayloadResponse.TYPE,
@@ -307,7 +343,97 @@ public class AiAdvisorChatService {
                 execution.getAcademicProfile(),
                 execution.getGpaGoal(),
                 execution.getPrerequisiteImpact(),
-                execution.getExamScore());
+                execution.getExamScore(),
+                execution.getAcademicProgress(),
+                execution.getGraduationGoal());
+    }
+
+    private String renderAcademicProgress(AcademicProgressResponse progress) {
+        var text = new StringBuilder("Đánh giá học tập theo kết quả thật:\nGPA tích lũy: ")
+                .append(displayNumber(progress.cumulativeGpa()))
+                .append("\nTín chỉ tích lũy: ")
+                .append(displayNumber(progress.accumulatedCredits()))
+                .append("\nTín chỉ còn thiếu so với ngưỡng: ")
+                .append(displayNumber(progress.creditsToRequirement()))
+                .append("\nTín chỉ chưa đạt theo lượt tính GPA mới nhất: ")
+                .append(displayNumber(progress.latestFailedCredits()))
+                .append("\nSố môn có nhiều lượt học trong lịch sử đang quản lý: ")
+                .append(progress.observedRetakenSubjectCount());
+        if (progress.completedSemesterGpaChange() != null)
+            text.append("\nChênh lệch GPA hai kỳ đã kết thúc và đủ điểm gần nhất: ")
+                    .append(displayNumber(progress.completedSemesterGpaChange()));
+        else text.append("\nChưa đủ hai kỳ kết thúc, đủ điểm và lịch sử đầy đủ để kết luận xu hướng.");
+        for (var semester : progress.semesters().stream().limit(50).toList()) {
+            text.append("\n- ")
+                    .append(semester.semesterName())
+                    .append(": GPA ")
+                    .append(displayNumber(semester.semesterGpa()))
+                    .append(", có kết quả ")
+                    .append(semester.gradedCourseCount())
+                    .append('/')
+                    .append(semester.courseCount())
+                    .append(" lượt");
+            if (!semester.resultsComplete()) text.append("; số liệu kỳ mới có một phần kết quả");
+        }
+        for (var course : progress.latestFailedCourses().stream().limit(50).toList())
+            text.append("\n- Lượt mới nhất chưa đạt: ")
+                    .append(course.subjectCode())
+                    .append(" — ")
+                    .append(course.subjectName())
+                    .append(" (")
+                    .append(course.credits())
+                    .append(" tín chỉ)");
+        return text.append('\n')
+                .append(progress.message())
+                .append('\n')
+                .append(Objects.requireNonNullElse(progress.scopeNotice(), ""))
+                .toString();
+    }
+
+    private String renderGraduationGoal(GraduationGoalResponse goal) {
+        var text = new StringBuilder("Phân tích mục tiêu GPA tốt nghiệp:\n").append(goal.message());
+        text.append("\nMục tiêu đã lưu: ")
+                .append(displayNumber(goal.targetGpa()))
+                .append("\nGPA tích lũy hiện tại: ")
+                .append(displayNumber(goal.cumulativeGpa()));
+        if (goal.remainingCredits() != null)
+            text.append("\nTín chỉ của các lượt học còn lại trong kế hoạch: ").append(goal.remainingCredits());
+        if (goal.projectedGradedCredits() != null)
+            text.append("\nTín chỉ tính GPA sau thay thế các lượt học lại: ").append(goal.projectedGradedCredits());
+        if (goal.requiredAverageGrade4() != null)
+            text.append("\nMốc trung bình hệ bốn cần ở phần còn lại: ")
+                    .append(displayNumber(goal.requiredAverageGrade4()));
+        if (goal.maximumPossibleGpa() != null)
+            text.append("\nGPA tối đa theo kế hoạch: ")
+                    .append(displayNumber(goal.maximumPossibleGpa()))
+                    .append(" (các môn còn lại cùng đạt hệ bốn ")
+                    .append(displayNumber(goal.maximumGrade4()))
+                    .append(')');
+        if (goal.status() == GraduationGoalStatus.NEEDS_CLARIFICATION) {
+            for (var course : goal.availableElectiveCourses().stream().limit(50).toList())
+                text.append("\n- Tự chọn: ")
+                        .append(course.subjectCode())
+                        .append(" — ")
+                        .append(course.subjectName())
+                        .append(" (")
+                        .append(course.credits())
+                        .append(" tín chỉ)");
+        }
+        for (var course : goal.remainingCourses().stream().limit(50).toList()) {
+            text.append("\n- ")
+                    .append(course.subjectCode())
+                    .append(" — ")
+                    .append(course.subjectName())
+                    .append(": ")
+                    .append(course.credits())
+                    .append(" tín chỉ");
+            if (course.replacedEnrollmentId() != null)
+                text.append("; học lại thay lượt cũ ")
+                        .append(course.replacedCredits())
+                        .append(" tín chỉ, điểm ")
+                        .append(displayNumber(course.replacedGrade4()));
+        }
+        return text.append('\n').append(goal.scopeNotice()).toString();
     }
 
     private void finishWorkerExecution(AdvisorChatExecution execution) {

@@ -4,13 +4,16 @@ import static org.assertj.core.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 
+import com.eduhub.edu_hub.academic.api.dto.response.AcademicProgressResponse;
 import com.eduhub.edu_hub.academic.api.dto.response.AdvisorAcademicProfileResponse;
 import com.eduhub.edu_hub.academic.api.dto.response.GpaGoalResponse;
 import com.eduhub.edu_hub.academic.api.dto.response.GpaSimulationSnapshotResponse;
+import com.eduhub.edu_hub.academic.api.dto.response.GraduationGoalResponse;
 import com.eduhub.edu_hub.academic.api.dto.response.PrerequisiteImpactResponse;
 import com.eduhub.edu_hub.academic.api.dto.response.PrerequisiteImpactResponse.*;
 import com.eduhub.edu_hub.academic.domain.enums.AcademicRequirementStatus;
 import com.eduhub.edu_hub.academic.domain.enums.GpaGoalStatus;
+import com.eduhub.edu_hub.academic.domain.enums.GraduationGoalStatus;
 import com.eduhub.edu_hub.academic.domain.enums.PrerequisiteAnalysisScope;
 import com.eduhub.edu_hub.academic.domain.enums.PrerequisiteAnalysisStatus;
 import com.eduhub.edu_hub.aiassistant.api.dto.request.AdvisorChatRequest;
@@ -525,7 +528,7 @@ class AiAdvisorChatServiceTest {
                         "7,3",
                         "không thay đổi điểm thật")
                 .doesNotContain("1.23", "rất dễ", "GPA tích lũy:");
-        assertThat(response.getPayload().schemaVersion()).isEqualTo(2);
+        assertThat(response.getPayload().schemaVersion()).isEqualTo(3);
         assertThat(response.getPayload().prerequisiteImpact()).isSameAs(prerequisites);
         assertThat(response.getPayload().examScore()).isSameAs(exam);
         assertThat(response.getCitations()).isEmpty();
@@ -537,6 +540,88 @@ class AiAdvisorChatServiceTest {
                         "context.updated",
                         "text.delta",
                         "agent.completed");
+    }
+
+    @Test
+    void progressAndGraduationFactsArePersistedAndStreamedWithASeparateQualitativeComment() {
+        var progress = new AcademicProgressResponse(
+                true,
+                "Phạm vi lịch sử",
+                new BigDecimal("2.75"),
+                60,
+                120,
+                60,
+                3,
+                1,
+                new BigDecimal("0.20"),
+                List.of(),
+                List.of(),
+                LocalDateTime.now(clock),
+                "Đọc kết quả thật.");
+        var graduation = GraduationGoalResponse.builder()
+                .status(GraduationGoalStatus.ANALYZED)
+                .curriculumId(5L)
+                .targetGpa(new BigDecimal("3.20"))
+                .cumulativeGpa(new BigDecimal("2.75"))
+                .electiveCourseReferences(List.of())
+                .pendingElectiveCourseReferences(List.of())
+                .availableElectiveCourses(List.of())
+                .remainingCourses(List.of())
+                .remainingCredits(60)
+                .projectedGradedCredits(120)
+                .requiredAverageGrade4(new BigDecimal("3.64"))
+                .maximumPossibleGpa(new BigDecimal("3.38"))
+                .maximumGrade4(new BigDecimal("4"))
+                .scopeNotice("Chỉ xét GPA trong kế hoạch.")
+                .message("Đã xác minh cận.")
+                .calculatedAt(LocalDateTime.now(clock))
+                .build();
+        when(model.answer(any(), anyList())).thenAnswer(invocation -> {
+            AdvisorChatExecution execution = invocation.getArgument(0);
+            execution.recordAcademicProgress(progress);
+            execution.recordGraduationGoal(graduation);
+            return new AiAdvisorModelPort.Answer(
+                    "Bạn có GPA 9.99 và chắc chắn tốt nghiệp.",
+                    List.of(),
+                    "Hãy ưu tiên hoàn thành môn chưa đạt và theo dõi các kỳ đã đủ điểm.");
+        });
+        var execution = start(request());
+        workers.removeFirst().run();
+        var response = execution.getStatus().response();
+        assertThat(response.getContent())
+                .contains("2,75", "3,64", "Hãy ưu tiên hoàn thành")
+                .doesNotContain("9.99", "chắc chắn tốt nghiệp");
+        assertThat(response.getPayload().academicProgress()).isSameAs(progress);
+        assertThat(response.getPayload().graduationGoal()).isSameAs(graduation);
+        assertThat(response.getPayload().schemaVersion()).isEqualTo(3);
+        assertThat(events)
+                .containsSubsequence(
+                        "ui.component",
+                        "context.updated",
+                        "ui.component",
+                        "context.updated",
+                        "text.delta",
+                        "agent.completed");
+    }
+
+    @Test
+    void failedNewProgressAndGraduationCallsCannotReplayEarlierPayloadOrUnverifiedComment() {
+        when(model.answer(any(), anyList())).thenAnswer(invocation -> {
+            AdvisorChatExecution execution = invocation.getArgument(0);
+            execution.recordGraduationGoal(GraduationGoalResponse.builder()
+                    .maximumPossibleGpa(new BigDecimal("4"))
+                    .build());
+            execution.beginGraduationGoalAnalysis();
+            execution.beginAcademicProgressQuery();
+            return new AiAdvisorModelPort.Answer("Bạn đã đủ điều kiện tốt nghiệp.", List.of(), "GPA là 4.00");
+        });
+        var execution = start(request());
+        workers.removeFirst().run();
+        assertThat(execution.getStatus().response().getContent())
+                .contains("Chưa thể xác minh diễn biến", "Chưa thể xác minh mục tiêu")
+                .doesNotContain("đã đủ điều kiện", "4.00");
+        assertThat(execution.getStatus().response().getPayload().graduationGoal())
+                .isNull();
     }
 
     @Test
