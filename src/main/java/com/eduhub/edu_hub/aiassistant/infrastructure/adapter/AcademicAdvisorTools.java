@@ -1,8 +1,10 @@
 package com.eduhub.edu_hub.aiassistant.infrastructure.adapter;
 
 import com.eduhub.edu_hub.academic.api.dto.request.GpaGoalRequest.CourseGradeConditionRequest;
+import com.eduhub.edu_hub.academic.api.dto.response.AcademicProgressResponse;
 import com.eduhub.edu_hub.academic.api.dto.response.AdvisorAcademicProfileResponse;
 import com.eduhub.edu_hub.academic.api.dto.response.GpaGoalResponse;
+import com.eduhub.edu_hub.academic.api.dto.response.GraduationGoalResponse;
 import com.eduhub.edu_hub.academic.api.dto.response.PrerequisiteImpactResponse;
 import com.eduhub.edu_hub.academic.domain.enums.PrerequisiteAnalysisScope;
 import com.eduhub.edu_hub.aiassistant.application.service.AdvisorChatExecution;
@@ -24,6 +26,8 @@ public final class AcademicAdvisorTools {
     static final String GPA_GOAL_TOOL = "solveGpaGoal";
     static final String PREREQUISITE_TOOL = "analyzePrerequisiteImpact";
     static final String EXAM_SCORE_TOOL = "solveExamScore";
+    static final String PROGRESS_TOOL = "getAcademicProgress";
+    static final String GRADUATION_TOOL = "analyzeGraduationGoal";
 
     private final AdvisorToolService toolService;
     private final AdvisorChatExecution execution;
@@ -39,6 +43,40 @@ public final class AcademicAdvisorTools {
                     "Đọc GPA, tín chỉ, mục tiêu và độ đầy đủ lịch sử của chính sinh viên hiện tại. Không nhận danh tính.")
     public AdvisorAcademicProfileResponse getAcademicProfile() {
         return toolService.getAcademicProfile(execution);
+    }
+
+    @Tool(
+            name = PROGRESS_TOOL,
+            description =
+                    "Đọc kết quả thật để đánh giá học tập: GPA từng kỳ, xu hướng hai kỳ đã kết thúc và đủ điểm, "
+                            + "tín chỉ, lượt mới nhất chưa đạt và số môn có nhiều lượt học. Không nhận danh tính. "
+                            + "Phân biệt kỳ thiếu điểm/lịch sử chưa đủ; không tự kết luận cảnh báo chính thức, độ khó môn hoặc ngày tốt nghiệp.")
+    public AcademicProgressResponse getAcademicProgress() {
+        return toolService.getAcademicProgress(execution);
+    }
+
+    @Tool(
+            name = GRADUATION_TOOL,
+            description =
+                    "Phân tích mục tiêu GPA tốt nghiệp đã lưu tại Profile bằng lịch sử/CTĐT/thang thật. "
+                            + "BE dựng môn bắt buộc còn lại và lượt đang học, thay lượt cũ khi học lại; trả mốc trung bình và cận cao nhất. "
+                            + "Nếu có tự chọn, chỉ xác nhận tập môn khi người dùng đã nêu rõ; không tự chọn toàn bộ danh mục. "
+                            + "electiveCourseReferences là toàn bộ lựa chọn thay thế khi có thay đổi; [] giữ lựa chọn cũ nếu resetPlan=false. "
+                            + "resetPlan=true bắt đầu lại; [] kèm xác nhận cho phép chọn không thêm tự chọn. "
+                            + "Thiếu/mơ hồ cần hỏi lại; không đổi mục tiêu, không đảm bảo đủ mọi điều kiện hoặc lịch tốt nghiệp.")
+    public GraduationGoalResponse analyzeGraduationGoal(
+            @ToolParam(
+                            description =
+                                    "Mã/tên toàn bộ môn tự chọn dự định học; [] khi không đổi hoặc bắt đầu chưa có lựa chọn.")
+                    List<String> electiveCourseReferences,
+            @ToolParam(
+                            description =
+                                    "Chỉ true khi sinh viên đã xác nhận rõ toàn bộ tập tự chọn, kể cả không chọn thêm.")
+                    boolean electiveSelectionConfirmed,
+            @ToolParam(description = "Chỉ true khi sinh viên yêu cầu bỏ kế hoạch tự chọn cũ hoặc bắt đầu lại.")
+                    boolean resetPlan) {
+        return toolService.analyzeGraduationGoal(
+                execution, electiveCourseReferences, electiveSelectionConfirmed, resetPlan);
     }
 
     @Tool(

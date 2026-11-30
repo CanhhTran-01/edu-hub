@@ -14,6 +14,7 @@ import com.eduhub.edu_hub.enrollment.application.facade.EnrollmentFacade;
 import com.eduhub.edu_hub.enrollment.domain.enums.EnrollmentStatus;
 import com.eduhub.edu_hub.identity.application.facade.IdentityFacade;
 import com.eduhub.edu_hub.identity.domain.enums.AccessTokenPurpose;
+import com.eduhub.edu_hub.identity.domain.enums.RoleName;
 import com.eduhub.edu_hub.people.api.dto.response.StudentAcademicProfileResponse;
 import com.eduhub.edu_hub.people.application.facade.PeopleFacade;
 import com.eduhub.edu_hub.scheduling.api.dto.response.SemesterResponse;
@@ -80,6 +81,90 @@ public class StudentAcademicQueryService {
                 history.historyComplete(),
                 history.firstSupportedAdmissionYear(),
                 history.scopeNotice());
+    }
+
+    /** Đọc diễn biến từ kết quả thật, loại kỳ tương lai và không xét cảnh báo trong thao tác đọc. */
+    public AcademicProgressResponse findMyAcademicProgress(Jwt principal) {
+        if (principal == null) throw new StudentAcademicException(ErrorCode.UNAUTHENTICATED);
+        if (!AccessTokenPurpose.ACCESS.name().equals(principal.getClaim(AccessTokenPurpose.CLAIM_NAME)))
+            throw new StudentAcademicException(ErrorCode.FIRST_LOGIN_REQUIRED);
+        var user = identityFacade.requireCurrentUser(principal);
+        if (!RoleName.STUDENT.name().equals(user.getRole())) throw new StudentAcademicException(ErrorCode.UNAUTHORIZED);
+        var student = peopleFacade.findStudentByUserId(user.getId());
+        var history = studentRecords.findLearningHistory(student.studentId());
+        var semestersById = loadSemesters(history);
+        LocalDate today = LocalDate.now(clock);
+        var observedCourses = history.enrollments().stream()
+                .filter(course ->
+                        !semestersById.get(course.semesterId()).getStartDate().isAfter(today))
+                .toList();
+        var coursesBySemester =
+                observedCourses.stream().collect(Collectors.groupingBy(LearningRecordResponse::semesterId));
+        var semesterProgress = sortedSemesters(semestersById.values()).stream()
+                .filter(semester -> coursesBySemester.containsKey(semester.getId()))
+                .map(semester -> {
+                    var courses = coursesBySemester.get(semester.getId());
+                    var grades = gradedAttempts(courses);
+                    return new AcademicProgressResponse.SemesterProgressResponse(
+                            semester.getId(),
+                            semester.getSemesterName(),
+                            semester.getStartDate(),
+                            semester.getEndDate().isBefore(today),
+                            grades.size() == courses.size(),
+                            courses.size(),
+                            grades.size(),
+                            registeredCredits(courses),
+                            AcademicPerformancePolicy.calculateGradedCredits(grades),
+                            AcademicPerformancePolicy.calculateGpa(grades));
+                })
+                .toList();
+        var latestGrades = AcademicPerformancePolicy.selectLatestAttemptsBySubject(gradedAttempts(observedCourses));
+        var coursesById = observedCourses.stream()
+                .collect(Collectors.toMap(LearningRecordResponse::enrollmentId, Function.identity()));
+        var failedCourses = latestGrades.stream()
+                .filter(attempt -> !attempt.passed())
+                .map(attempt -> coursesById.get(attempt.enrollmentId()))
+                .sorted(Comparator.comparing(LearningRecordResponse::subjectCode)
+                        .thenComparing(LearningRecordResponse::enrollmentId))
+                .map(course -> new AcademicProgressResponse.FailedCourseResponse(
+                        course.enrollmentId(),
+                        course.subjectId(),
+                        course.subjectCode(),
+                        course.subjectName(),
+                        course.credits()))
+                .toList();
+        int retakenSubjects = AcademicPerformancePolicy.countSubjectsWithMultipleAttempts(
+                observedCourses.stream().map(LearningRecordResponse::subjectId).toList());
+        var completedSemesters = semesterProgress.stream()
+                .filter(semester -> semester.ended() && semester.resultsComplete() && semester.semesterGpa() != null)
+                .toList();
+        // Không lấy GPA mới công bố một phần làm xu hướng của các kỳ đã hoàn tất.
+        var gpaChange = AcademicPerformancePolicy.calculateCompletedSemesterGpaChange(
+                history.historyComplete(),
+                completedSemesters.stream()
+                        .map(AcademicProgressResponse.SemesterProgressResponse::semesterGpa)
+                        .toList());
+        var curriculum = curriculumFacade
+                .findCurriculum(student.majorId(), student.cohortId(), student.trainingType())
+                .orElse(null);
+        Integer requiredCredits = curriculum == null ? null : curriculum.requiredGraduationCredits();
+        Integer accumulatedCredits =
+                history.historyComplete() ? AcademicPerformancePolicy.calculateAccumulatedCredits(latestGrades) : null;
+        return new AcademicProgressResponse(
+                history.historyComplete(),
+                history.scopeNotice(),
+                history.historyComplete() ? AcademicPerformancePolicy.calculateGpa(latestGrades) : null,
+                accumulatedCredits,
+                requiredCredits,
+                AcademicPerformancePolicy.calculateCreditsToRequirement(accumulatedCredits, requiredCredits),
+                history.historyComplete() ? AcademicPerformancePolicy.calculateFailedCredits(latestGrades) : null,
+                retakenSubjects,
+                gpaChange,
+                semesterProgress,
+                failedCourses,
+                LocalDateTime.now(clock),
+                "Số liệu từ kết quả thật đang quản lý; kỳ chưa đủ điểm được đánh dấu riêng. "
+                        + "Khoảng thiếu tín chỉ chỉ đối chiếu ngưỡng, không xác định kế hoạch còn lại hoặc kết luận cảnh báo/tốt nghiệp.");
     }
 
     // Lấy bảng điểm

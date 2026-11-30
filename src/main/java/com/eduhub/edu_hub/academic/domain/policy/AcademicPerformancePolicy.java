@@ -62,4 +62,39 @@ public final class AcademicPerformancePolicy {
                 .mapToInt(GradedAttempt::credits)
                 .sum();
     }
+
+    public static int calculateGradedCredits(Collection<GradedAttempt> attempts) {
+        return attempts.stream()
+                .filter(attempt -> attempt.courseScore4() != null)
+                .mapToInt(GradedAttempt::credits)
+                .sum();
+    }
+
+    public static int calculateFailedCredits(Collection<GradedAttempt> latestAttempts) {
+        return latestAttempts.stream()
+                .filter(attempt -> attempt.courseScore4() != null && !attempt.passed())
+                .mapToInt(GradedAttempt::credits)
+                .sum();
+    }
+
+    public static Integer calculateCreditsToRequirement(Integer accumulatedCredits, Integer requiredCredits) {
+        return accumulatedCredits == null || requiredCredits == null
+                ? null
+                : Math.max(0, requiredCredits - accumulatedCredits);
+    }
+
+    public static int countSubjectsWithMultipleAttempts(Collection<Long> observedSubjectIds) {
+        var attemptCounts = new HashMap<Long, Integer>();
+        observedSubjectIds.forEach(subjectId -> attemptCounts.merge(subjectId, 1, Integer::sum));
+        return Math.toIntExact(
+                attemptCounts.values().stream().filter(count -> count > 1).count());
+    }
+
+    /** Đầu vào chỉ gồm kỳ đã kết thúc và đủ điểm, sắp từ mới đến cũ; thiếu lịch sử thì không kết luận xu hướng. */
+    public static BigDecimal calculateCompletedSemesterGpaChange(
+            boolean historyComplete, List<BigDecimal> newestCompletedSemesterGpas) {
+        return !historyComplete || newestCompletedSemesterGpas.size() < 2
+                ? null
+                : newestCompletedSemesterGpas.getFirst().subtract(newestCompletedSemesterGpas.get(1));
+    }
 }

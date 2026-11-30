@@ -38,6 +38,7 @@ public class AdvisorMessageContentCodec {
             // Phiên bản chưa hỗ trợ chỉ hiển thị text, không đưa giả định chưa hiểu vào context tính toán.
             if (!document.path("schemaVersion").isInt()
                     || (document.path("schemaVersion").asInt() != 1
+                            && document.path("schemaVersion").asInt() != 2
                             && document.path("schemaVersion").asInt() != AdvisorMessagePayloadResponse.SCHEMA_VERSION))
                 return new DecodedMessage(text, null);
             var payload = objectMapper.treeToValue(document, AdvisorMessagePayloadResponse.class);
@@ -75,7 +76,20 @@ public class AdvisorMessageContentCodec {
                         || prerequisites.pendingCourseReferences() == null
                         || prerequisites.calculatedAt() == null)) return false;
         var examScore = payload.examScore();
-        return examScore == null || (examScore.status() != null && examScore.calculatedAt() != null);
+        if (examScore != null && (examScore.status() == null || examScore.calculatedAt() == null)) return false;
+        var progress = payload.academicProgress();
+        if (progress != null
+                && (progress.semesters() == null
+                        || progress.latestFailedCourses() == null
+                        || progress.calculatedAt() == null)) return false;
+        var graduation = payload.graduationGoal();
+        return graduation == null
+                || (graduation.status() != null
+                        && graduation.calculatedAt() != null
+                        && graduation.electiveCourseReferences() != null
+                        && graduation.pendingElectiveCourseReferences() != null
+                        && graduation.availableElectiveCourses() != null
+                        && graduation.remainingCourses() != null);
     }
 
     public record DecodedMessage(String text, AdvisorMessagePayloadResponse payload) {}

@@ -1,7 +1,9 @@
 package com.eduhub.edu_hub.aiassistant.application.service;
 
+import com.eduhub.edu_hub.academic.api.dto.response.AcademicProgressResponse;
 import com.eduhub.edu_hub.academic.api.dto.response.AdvisorAcademicProfileResponse;
 import com.eduhub.edu_hub.academic.api.dto.response.GpaGoalResponse;
+import com.eduhub.edu_hub.academic.api.dto.response.GraduationGoalResponse;
 import com.eduhub.edu_hub.academic.api.dto.response.PrerequisiteImpactResponse;
 import com.eduhub.edu_hub.aiassistant.api.dto.response.*;
 import com.eduhub.edu_hub.aiassistant.application.port.KnowledgeChunkPort.RetrievedChunk;
@@ -83,6 +85,11 @@ public final class AdvisorChatExecution {
     private MinimumExamScoreResponse examScore;
     private MinimumExamScoreResponse examScoreContext;
     private boolean examScoreCalculationAttempted;
+    private AcademicProgressResponse academicProgress;
+    private boolean academicProgressAttempted;
+    private GraduationGoalResponse graduationGoal;
+    private GraduationGoalResponse graduationContext;
+    private boolean graduationGoalAttempted;
     private ChatResponse response;
 
     // Quản lý SSE streaming và trạng thái kết nối với client
@@ -133,6 +140,53 @@ public final class AdvisorChatExecution {
 
     public synchronized AdvisorAcademicProfileResponse getAcademicProfile() {
         return academicProfile;
+    }
+
+    public synchronized AcademicProgressResponse getAcademicProgress() {
+        return academicProgress;
+    }
+
+    public synchronized AcademicProgressResponse getAcademicProgressContext() {
+        return academicProgress == null ? conversation.latestAcademicProgress() : academicProgress;
+    }
+
+    public synchronized void beginAcademicProgressQuery() {
+        checkCanContinue();
+        academicProgressAttempted = true;
+        academicProgress = null;
+    }
+
+    public synchronized boolean hasAttemptedAcademicProgressQuery() {
+        return academicProgressAttempted;
+    }
+
+    public synchronized void recordAcademicProgress(AcademicProgressResponse progress) {
+        checkCanContinue();
+        academicProgress = progress;
+    }
+
+    public synchronized GraduationGoalResponse getGraduationGoal() {
+        return graduationGoal;
+    }
+
+    public synchronized GraduationGoalResponse getGraduationContext() {
+        return graduationContext == null ? conversation.latestGraduationGoal() : graduationContext;
+    }
+
+    public synchronized void beginGraduationGoalAnalysis() {
+        checkCanContinue();
+        graduationGoalAttempted = true;
+        graduationGoal = null;
+    }
+
+    public synchronized boolean hasAttemptedGraduationGoalAnalysis() {
+        return graduationGoalAttempted;
+    }
+
+    public synchronized void recordGraduationGoal(GraduationGoalResponse goal) {
+        checkCanContinue();
+        graduationGoal = goal;
+        graduationContext = goal;
     }
 
     public synchronized GpaGoalResponse getGpaGoal() {
@@ -356,6 +410,18 @@ public final class AdvisorChatExecution {
             var savedExamScore = response.getPayload().examScore();
             writeEvent("ui.component", Map.of("type", "exam_score", "schemaVersion", 1, "payload", savedExamScore));
             writeEvent("context.updated", Map.of("examScore", savedExamScore));
+        }
+        if (response.getPayload() != null && response.getPayload().academicProgress() != null) {
+            var savedProgress = response.getPayload().academicProgress();
+            writeEvent(
+                    "ui.component", Map.of("type", "academic_progress", "schemaVersion", 1, "payload", savedProgress));
+            writeEvent("context.updated", Map.of("academicProgress", savedProgress));
+        }
+        if (response.getPayload() != null && response.getPayload().graduationGoal() != null) {
+            var savedGraduation = response.getPayload().graduationGoal();
+            writeEvent(
+                    "ui.component", Map.of("type", "graduation_goal", "schemaVersion", 1, "payload", savedGraduation));
+            writeEvent("context.updated", Map.of("graduationGoal", savedGraduation));
         }
         if (!response.getCitations().isEmpty())
             writeEvent(

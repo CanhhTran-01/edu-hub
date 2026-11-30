@@ -2,11 +2,14 @@ package com.eduhub.edu_hub.academic.application.facade;
 
 import com.eduhub.edu_hub.academic.api.dto.request.GpaGoalRequest;
 import com.eduhub.edu_hub.academic.api.dto.request.GpaSimulationRequest;
+import com.eduhub.edu_hub.academic.api.dto.request.GraduationGoalRequest;
 import com.eduhub.edu_hub.academic.api.dto.request.PrerequisiteImpactRequest;
+import com.eduhub.edu_hub.academic.api.dto.response.AcademicProgressResponse;
 import com.eduhub.edu_hub.academic.api.dto.response.AdvisorAcademicProfileResponse;
 import com.eduhub.edu_hub.academic.api.dto.response.GpaGoalResponse;
 import com.eduhub.edu_hub.academic.api.dto.response.GpaSimulationPreviewResponse;
 import com.eduhub.edu_hub.academic.api.dto.response.GpaSimulationSnapshotResponse;
+import com.eduhub.edu_hub.academic.api.dto.response.GraduationGoalResponse;
 import com.eduhub.edu_hub.academic.api.dto.response.PrerequisiteImpactResponse;
 import org.springframework.security.oauth2.jwt.Jwt;
 
@@ -26,6 +29,10 @@ public interface AcademicFacade {
     /** Chỉ đọc học vụ của principal đã xác thực, không nhận Student ID từ model hoặc client. */
     interface Advisor {
         AdvisorAcademicProfileResponse findMyAcademicProfile(Jwt principal);
+
+        AcademicProgressResponse findMyAcademicProgress(Jwt principal);
+
+        GraduationGoalResponse analyzeMyGraduationGoal(Jwt principal, GraduationGoalRequest request);
     }
 
     /** Kiểm tra và cập nhật cảnh báo học vụ */

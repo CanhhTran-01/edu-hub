@@ -110,7 +110,7 @@ class SpringAiAdvisorModelAdapterTest {
         assertThat(requestOptions.getCandidateCount()).isEqualTo(configuredModelOptions.getCandidateCount());
         assertThat(requestOptions.getTemperature()).isEqualTo(0.0);
         assertThat(requestOptions.getMaxTokens()).isEqualTo(properties.getMaximumOutputTokens());
-        assertThat(requestOptions.getToolCallbacks()).hasSize(5).doesNotContain(configuredDefaultTool);
+        assertThat(requestOptions.getToolCallbacks()).hasSize(7).doesNotContain(configuredDefaultTool);
         assertThat(configuredModelOptions.getTemperature()).isEqualTo(0.7);
         assertThat(configuredModelOptions.getMaxTokens()).isEqualTo(4096);
         assertThat(configuredModelOptions.getToolCallbacks()).containsExactly(configuredDefaultTool);
@@ -265,13 +265,16 @@ class SpringAiAdvisorModelAdapterTest {
                         "searchAcademicKnowledge",
                         "solveGpaGoal",
                         "analyzePrerequisiteImpact",
-                        "solveExamScore");
+                        "solveExamScore",
+                        "getAcademicProgress",
+                        "analyzeGraduationGoal");
         var jsonMapper = JsonMapper.builder().build();
         for (var callback : callbacks) {
             var definition = callback.getToolDefinition();
             var schema = jsonMapper.readTree(definition.inputSchema());
             assertThat(definition.inputSchema()).doesNotContain("execution", "principal", "studentId", "userId");
-            if (definition.name().equals("getAcademicProfile")) {
+            if (definition.name().equals("getAcademicProfile")
+                    || definition.name().equals("getAcademicProgress")) {
                 assertThat(schema.get("properties").isEmpty()).isTrue();
             } else if (definition.name().equals("solveGpaGoal")) {
                 assertThat(schema.get("properties").size()).isEqualTo(2);
@@ -283,6 +286,14 @@ class SpringAiAdvisorModelAdapterTest {
                 assertThat(schema.get("properties").size()).isEqualTo(2);
                 assertThat(schema.at("/properties/courseReferences/type").asString())
                         .isEqualTo("array");
+            } else if (definition.name().equals("analyzeGraduationGoal")) {
+                assertThat(schema.get("properties").size()).isEqualTo(3);
+                assertThat(schema.at("/properties/electiveCourseReferences/type")
+                                .asString())
+                        .isEqualTo("array");
+                assertThat(schema.at("/properties/electiveSelectionConfirmed/type")
+                                .asString())
+                        .isEqualTo("boolean");
             } else if (definition.name().equals("solveExamScore")) {
                 assertThat(schema.get("properties").size()).isEqualTo(5);
                 assertThat(schema.at("/properties/resetInputs/type").asString()).isEqualTo("boolean");
@@ -293,6 +304,37 @@ class SpringAiAdvisorModelAdapterTest {
                 assertThat(schema.get("required").get(0).asString()).isEqualTo("query");
             }
         }
+    }
+
+    @Test
+    void newToolsRunThroughTheSameValidatedCallbacksAndTrace() {
+        when(model.call(any(Prompt.class)))
+                .thenReturn(
+                        responseWithTool("p1", "getAcademicProgress", "{}"),
+                        responseWithTool(
+                                "g1",
+                                "analyzeGraduationGoal",
+                                "{\"electiveCourseReferences\":[\"S2\"],\"electiveSelectionConfirmed\":true,\"resetPlan\":false}"),
+                        finalResponse());
+        adapter.answer(execution, List.of());
+        verify(tools).getAcademicProgress(execution);
+        verify(tools).analyzeGraduationGoal(execution, List.of("S2"), true, false);
+        assertThat(eventNames).containsExactly("tool.started", "tool.completed", "tool.started", "tool.completed");
+    }
+
+    @ParameterizedTest
+    @ValueSource(
+            strings = {
+                "{\"electiveCourseReferences\":[],\"electiveSelectionConfirmed\":\"true\",\"resetPlan\":false}",
+                "{\"electiveCourseReferences\":[],\"electiveSelectionConfirmed\":true,\"resetPlan\":false,\"studentId\":999}",
+                "{\"electiveCourseReferences\":[null],\"electiveSelectionConfirmed\":true,\"resetPlan\":false}"
+            })
+    void graduationToolRejectsForgedIdentityAndNonBooleanConfirmationBeforeExecution(String arguments) {
+        when(model.call(any(Prompt.class)))
+                .thenReturn(responseWithTool("g1", "analyzeGraduationGoal", arguments), finalResponse());
+        adapter.answer(execution, List.of());
+        verifyNoInteractions(tools);
+        assertThat(eventNames).isEmpty();
     }
 
     @Test
@@ -517,6 +559,20 @@ class SpringAiAdvisorModelAdapterTest {
     private ChatResponse finalResponse() {
         return new ChatResponse(
                 List.of(new Generation(new AssistantMessage("{\"content\":\"Đã tra cứu.\",\"citationIds\":[]}"))));
+    }
+
+    @Test
+    void finalModelAnswerCanCarryQualitativeCommentWithoutBreakingLegacyAnswerFields() {
+        when(model.call(any(Prompt.class)))
+                .thenReturn(
+                        new ChatResponse(
+                                List.of(
+                                        new Generation(
+                                                new AssistantMessage(
+                                                        "{\"content\":\"Kết quả đã kiểm chứng\",\"citationIds\":[],\"academicComment\":\"Hãy ưu tiên môn chưa đạt.\"}")))));
+        var answer = adapter.answer(execution, List.of());
+        assertThat(answer.academicComment()).isEqualTo("Hãy ưu tiên môn chưa đạt.");
+        assertThat(answer.citationIds()).isEmpty();
     }
 
     @Test

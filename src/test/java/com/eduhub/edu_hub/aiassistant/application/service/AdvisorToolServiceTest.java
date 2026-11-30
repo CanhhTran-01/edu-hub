@@ -6,6 +6,7 @@ import static org.mockito.Mockito.*;
 
 import com.eduhub.edu_hub.academic.api.dto.request.GpaGoalRequest;
 import com.eduhub.edu_hub.academic.api.dto.request.GpaGoalRequest.CourseGradeConditionRequest;
+import com.eduhub.edu_hub.academic.api.dto.request.GraduationGoalRequest;
 import com.eduhub.edu_hub.academic.api.dto.response.*;
 import com.eduhub.edu_hub.academic.application.exception.GpaSimulationException;
 import com.eduhub.edu_hub.academic.application.facade.AcademicFacade;
@@ -76,6 +77,62 @@ class AdvisorToolServiceTest {
         verify(simulation).solveMyGpaGoal(eq(principal), request.capture());
         assertThat(request.getValue().existingConditions()).isEmpty();
         assertThat(request.getValue().conditionChanges()).isEmpty();
+    }
+
+    @Test
+    void graduationFollowUpKeepsOnlyExplicitSelectionAndAlwaysCallsFreshFacade() {
+        var execution = execution(null);
+        var previous = graduationGoal();
+        execution.recordGraduationGoal(previous);
+        when(academic.analyzeMyGraduationGoal(eq(principal), any())).thenReturn(graduationGoal());
+        service.analyzeGraduationGoal(execution, List.of(), false, false);
+        var request = ArgumentCaptor.forClass(GraduationGoalRequest.class);
+        verify(academic).analyzeMyGraduationGoal(eq(principal), request.capture());
+        assertThat(request.getValue().expectedCurriculumId()).isEqualTo(5L);
+        assertThat(request.getValue().electiveCourseReferences()).containsExactly("S2");
+        assertThat(request.getValue().electiveSelectionConfirmed()).isTrue();
+    }
+
+    @Test
+    void changingElectivesDoesNotInheritConfirmationAndResetCanExplicitlyClearThePlan() {
+        var execution = execution(null);
+        execution.recordGraduationGoal(graduationGoal());
+        when(academic.analyzeMyGraduationGoal(eq(principal), any())).thenReturn(graduationGoal());
+        service.analyzeGraduationGoal(execution, List.of("S3"), false, false);
+        service.analyzeGraduationGoal(execution, List.of(), true, true);
+        var request = ArgumentCaptor.forClass(GraduationGoalRequest.class);
+        verify(academic, times(2)).analyzeMyGraduationGoal(eq(principal), request.capture());
+        assertThat(request.getAllValues().getFirst().electiveSelectionConfirmed())
+                .isFalse();
+        assertThat(request.getAllValues().getLast().expectedCurriculumId()).isNull();
+        assertThat(request.getAllValues().getLast().electiveCourseReferences()).isEmpty();
+        assertThat(request.getAllValues().getLast().electiveSelectionConfirmed())
+                .isTrue();
+    }
+
+    @Test
+    void failedNewGraduationAnalysisDoesNotExposeEarlierSuccessAsTheNewResult() {
+        var execution = execution(null);
+        execution.recordGraduationGoal(graduationGoal());
+        when(academic.analyzeMyGraduationGoal(eq(principal), any())).thenThrow(new IllegalStateException());
+        assertThatThrownBy(() -> service.analyzeGraduationGoal(execution, List.of(), false, false))
+                .isInstanceOf(IllegalStateException.class);
+        assertThat(execution.getGraduationGoal()).isNull();
+        assertThat(execution.hasAttemptedGraduationGoalAnalysis()).isTrue();
+        assertThat(execution.getGraduationContext()).isNotNull();
+    }
+
+    private GraduationGoalResponse graduationGoal() {
+        return GraduationGoalResponse.builder()
+                .status(GraduationGoalStatus.ANALYZED)
+                .curriculumId(5L)
+                .electiveCourseReferences(List.of("S2"))
+                .electiveSelectionConfirmed(true)
+                .pendingElectiveCourseReferences(List.of())
+                .availableElectiveCourses(List.of())
+                .remainingCourses(List.of())
+                .calculatedAt(LocalDateTime.now(clock))
+                .build();
     }
 
     private AdvisorChatExecution execution(GpaGoalResponse previous) {

@@ -610,6 +610,61 @@ class ChatHistoryServiceTest {
         assertThat(context.lastMessageId()).isEqualTo(99L);
     }
 
+    @Test
+    void progressAndGraduationContextCanBeRestoredOutsideTheSlidingWindow() {
+        when(sessions.findByIdAndUserIdAndDeletedFalse(3L, 7L)).thenReturn(Optional.of(session));
+        when(messages.findBySessionIdAndSessionUserIdAndSessionDeletedFalseAndDeletedFalseOrderByIdDesc(
+                        eq(3L), eq(7L), any()))
+                .thenReturn(List.of(message(99L, "Tin gần nhất")));
+        var progress = new com.eduhub.edu_hub.academic.api.dto.response.AcademicProgressResponse(
+                false,
+                "Phạm vi",
+                null,
+                null,
+                120,
+                null,
+                null,
+                0,
+                null,
+                List.of(),
+                List.of(),
+                LocalDateTime.now(clock),
+                "Chưa đủ lịch sử");
+        var graduation = com.eduhub.edu_hub.academic.api.dto.response.GraduationGoalResponse.builder()
+                .status(GraduationGoalStatus.NEEDS_CLARIFICATION)
+                .curriculumId(5L)
+                .electiveCourseReferences(List.of("S2"))
+                .pendingElectiveCourseReferences(List.of())
+                .availableElectiveCourses(List.of())
+                .remainingCourses(List.of())
+                .calculatedAt(LocalDateTime.now(clock))
+                .build();
+        var payload = new AdvisorMessagePayloadResponse(
+                3,
+                AdvisorMessagePayloadResponse.TYPE,
+                "Phân tích đã lưu",
+                false,
+                null,
+                null,
+                null,
+                null,
+                progress,
+                graduation);
+        var previous = message(11L, codec.encode(payload));
+        when(messages.findAcademicContextMessages(eq(3L), eq(7L), eq("%\"academicProgress\":{%"), any()))
+                .thenReturn(List.of(previous));
+        when(messages.findAcademicContextMessages(eq(3L), eq(7L), eq("%\"graduationGoal\":{%"), any()))
+                .thenReturn(List.of(previous));
+        when(messages.findBySessionIdAndSessionUserIdAndSessionDeletedFalseAndDeletedFalseOrderByIdAsc(3L, 7L))
+                .thenReturn(List.of(previous));
+        var context = service.loadConversation(7L, "3");
+        assertThat(context.latestAcademicProgress()).isEqualTo(progress);
+        assertThat(context.latestGraduationGoal().electiveCourseReferences()).containsExactly("S2");
+        assertThat(context.lastMessageId()).isEqualTo(99L);
+        assertThat(service.getSessionById(principal, "3").messages().getFirst().payload())
+                .isEqualTo(payload);
+    }
+
     private AdvisorMessagePayloadResponse extendedPayload() {
         var prerequisiteImpact = PrerequisiteImpactResponse.builder()
                 .status(PrerequisiteAnalysisStatus.COMPLETED)

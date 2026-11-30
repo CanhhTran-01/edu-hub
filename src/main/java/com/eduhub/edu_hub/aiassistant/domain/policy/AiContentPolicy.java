@@ -34,6 +34,18 @@ public final class AiContentPolicy {
         return CITIZEN_ID.matcher(text).find() || SECRET.matcher(text).find();
     }
 
+    /** Nhận xét định tính đi kèm số liệu do BE dựng; nội dung không hợp lệ được bỏ, không sửa số của model. */
+    public static String normalizeAcademicComment(String comment, int maximumCharacters) {
+        if (comment == null
+                || comment.isBlank()
+                || comment.length() > maximumCharacters
+                || comment.codePoints().anyMatch(Character::isDigit)
+                || comment.contains("```")
+                || comment.contains("<")
+                || comment.contains(">")) return null;
+        return normalizeQuestion(redactPromptText(comment));
+    }
+
     public static boolean hasValidCitations(String content, List<Long> citationIds, Set<Long> suppliedChunkIds) {
         if (content == null
                 || content.isBlank()

@@ -1,6 +1,8 @@
 package com.eduhub.edu_hub.aiassistant.application.service;
 
+import com.eduhub.edu_hub.academic.api.dto.response.AcademicProgressResponse;
 import com.eduhub.edu_hub.academic.api.dto.response.GpaGoalResponse;
+import com.eduhub.edu_hub.academic.api.dto.response.GraduationGoalResponse;
 import com.eduhub.edu_hub.academic.api.dto.response.PrerequisiteImpactResponse;
 import com.eduhub.edu_hub.aiassistant.api.dto.request.RenameChatSessionRequest;
 import com.eduhub.edu_hub.aiassistant.api.dto.request.SearchChatSessionsRequest;
@@ -51,7 +53,27 @@ public class ChatHistoryService {
             List<ConversationMessage> messages,
             GpaGoalResponse latestGpaGoal,
             PrerequisiteImpactResponse latestPrerequisiteImpact,
-            MinimumExamScoreResponse latestExamScore) {
+            MinimumExamScoreResponse latestExamScore,
+            AcademicProgressResponse latestAcademicProgress,
+            GraduationGoalResponse latestGraduationGoal) {
+        public ConversationContext(
+                Long sessionId,
+                Long lastMessageId,
+                List<ConversationMessage> messages,
+                GpaGoalResponse latestGpaGoal,
+                PrerequisiteImpactResponse latestPrerequisiteImpact,
+                MinimumExamScoreResponse latestExamScore) {
+            this(
+                    sessionId,
+                    lastMessageId,
+                    messages,
+                    latestGpaGoal,
+                    latestPrerequisiteImpact,
+                    latestExamScore,
+                    null,
+                    null);
+        }
+
         public ConversationContext(Long sessionId, Long lastMessageId, List<ConversationMessage> messages) {
             this(sessionId, lastMessageId, messages, null, null, null);
         }
@@ -213,13 +235,23 @@ public class ChatHistoryService {
                 ? memory.latestExamScore()
                 : loadLatestAcademicContext(
                         session.getId(), userId, "examScore", AdvisorMessagePayloadResponse::examScore);
+        var latestProgress = memory.latestAcademicProgress() != null
+                ? memory.latestAcademicProgress()
+                : loadLatestAcademicContext(
+                        session.getId(), userId, "academicProgress", AdvisorMessagePayloadResponse::academicProgress);
+        var latestGraduation = memory.latestGraduationGoal() != null
+                ? memory.latestGraduationGoal()
+                : loadLatestAcademicContext(
+                        session.getId(), userId, "graduationGoal", AdvisorMessagePayloadResponse::graduationGoal);
         return new ConversationContext(
                 session.getId(),
                 lastMessageId,
                 memory.messages(),
                 latestGpaGoal,
                 latestPrerequisiteImpact,
-                latestExamScore);
+                latestExamScore,
+                latestProgress,
+                latestGraduation);
     }
 
     private ConversationMemory collectConversationMemory(
@@ -228,6 +260,8 @@ public class ChatHistoryService {
         GpaGoalResponse latestGpaGoal = null;
         PrerequisiteImpactResponse latestPrerequisiteImpact = null;
         MinimumExamScoreResponse latestExamScore = null;
+        AcademicProgressResponse latestProgress = null;
+        GraduationGoalResponse latestGraduation = null;
         for (ChatMessage message : messages) {
             var decoded = decodeAssistantContent(message);
             if (message.getRole() == ChatMessageRole.ASSISTANT
@@ -238,12 +272,21 @@ public class ChatHistoryService {
                 latestPrerequisiteImpact = decoded.payload().prerequisiteImpact();
             if (decoded.payload() != null && decoded.payload().examScore() != null)
                 latestExamScore = decoded.payload().examScore();
+            if (decoded.payload() != null && decoded.payload().academicProgress() != null)
+                latestProgress = decoded.payload().academicProgress();
+            if (decoded.payload() != null && decoded.payload().graduationGoal() != null)
+                latestGraduation = decoded.payload().graduationGoal();
             var memoryMessage =
                     buildMemoryMessage(message, decoded, references.getOrDefault(message.getId(), List.of()));
             if (memoryMessage != null) conversation.add(memoryMessage);
         }
         return new ConversationMemory(
-                List.copyOf(conversation), latestGpaGoal, latestPrerequisiteImpact, latestExamScore);
+                List.copyOf(conversation),
+                latestGpaGoal,
+                latestPrerequisiteImpact,
+                latestExamScore,
+                latestProgress,
+                latestGraduation);
     }
 
     private ConversationMessage buildMemoryMessage(
@@ -258,6 +301,8 @@ public class ChatHistoryService {
                         || decoded.payload().prerequisiteImpact() != null
                         || decoded.payload().examScore() != null
                         || decoded.payload().academicProfile() != null
+                        || decoded.payload().academicProgress() != null
+                        || decoded.payload().graduationGoal() != null
                         || decoded.payload().clarification());
         if (message.getRole() == ChatMessageRole.ASSISTANT
                 && !hasAcademicContext
@@ -459,7 +504,9 @@ public class ChatHistoryService {
             List<ConversationMessage> messages,
             GpaGoalResponse latestGpaGoal,
             PrerequisiteImpactResponse latestPrerequisiteImpact,
-            MinimumExamScoreResponse latestExamScore) {}
+            MinimumExamScoreResponse latestExamScore,
+            AcademicProgressResponse latestAcademicProgress,
+            GraduationGoalResponse latestGraduationGoal) {}
 
     private record VerifiedExchange(String content, List<RetrievedChunk> references) {}
 }

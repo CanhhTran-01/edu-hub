@@ -2,6 +2,8 @@ package com.eduhub.edu_hub.aiassistant.infrastructure.serialization;
 
 import static org.assertj.core.api.Assertions.*;
 
+import com.eduhub.edu_hub.academic.api.dto.response.AcademicProgressResponse;
+import com.eduhub.edu_hub.academic.api.dto.response.GraduationGoalResponse;
 import com.eduhub.edu_hub.academic.api.dto.response.PrerequisiteImpactResponse;
 import com.eduhub.edu_hub.academic.api.dto.response.PrerequisiteImpactResponse.*;
 import com.eduhub.edu_hub.academic.domain.enums.*;
@@ -41,6 +43,49 @@ class AdvisorMessageContentCodecTest {
         var payload = new AdvisorMessagePayloadResponse(
                 1, AdvisorMessagePayloadResponse.TYPE, "Bạn muốn giữ điều kiện nào?", true, null, null);
         assertThat(codec.decode(codec.encode(payload)).payload()).isEqualTo(payload);
+    }
+
+    @Test
+    void versionThreeKeepsProgressAndExplicitElectiveSelectionWithoutLosingOlderPayloads() {
+        var calculatedAt = LocalDateTime.of(2026, 11, 30, 10, 0);
+        var progress = new AcademicProgressResponse(
+                false,
+                "Thiếu lịch sử",
+                null,
+                null,
+                120,
+                null,
+                null,
+                0,
+                null,
+                List.of(),
+                List.of(),
+                calculatedAt,
+                "Chưa đủ dữ liệu");
+        var graduation = GraduationGoalResponse.builder()
+                .status(GraduationGoalStatus.NEEDS_CLARIFICATION)
+                .curriculumId(5L)
+                .electiveCourseReferences(List.of("S2"))
+                .electiveSelectionConfirmed(false)
+                .pendingElectiveCourseReferences(List.of("Môn chưa rõ"))
+                .availableElectiveCourses(List.of())
+                .remainingCourses(List.of())
+                .calculatedAt(calculatedAt)
+                .build();
+        var payload = new AdvisorMessagePayloadResponse(
+                3,
+                AdvisorMessagePayloadResponse.TYPE,
+                "Cần làm rõ",
+                true,
+                null,
+                null,
+                null,
+                null,
+                progress,
+                graduation);
+        assertThat(codec.decode(codec.encode(payload)).payload()).isEqualTo(payload);
+        assertThat(codec.decode(codec.encode(payload.withText("Mở lại"))).text())
+                .isEqualTo("Mở lại");
     }
 
     @Test

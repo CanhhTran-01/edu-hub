@@ -39,4 +39,13 @@ class AiContentPolicyTest {
         assertThat(AiContentPolicy.normalizeQuestion("  Học\t phí \n thế nào?  "))
                 .isEqualTo("Học phí thế nào?");
     }
+
+    @Test
+    void academicCommentRejectsNumbersMarkupAndExcessiveLengthWithoutChangingVerifiedFacts() {
+        for (String comment : List.of("GPA là 4.00", "GPA là ٤", "<b>Cố gắng</b>", "```Nội dung```", "a".repeat(1201)))
+            assertThat(AiContentPolicy.normalizeAcademicComment(comment, 1200)).isNull();
+        assertThat(AiContentPolicy.normalizeAcademicComment(null, 1200)).isNull();
+        assertThat(AiContentPolicy.normalizeAcademicComment("  Ưu tiên\n môn chưa đạt. ", 1200))
+                .isEqualTo("Ưu tiên môn chưa đạt.");
+    }
 }

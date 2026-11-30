@@ -10,7 +10,11 @@ public interface AiAdvisorModelPort {
     /** Một nhận xét định tính cho popup, không dùng history hoặc vòng tool calling của chat. */
     String commentOnSimulation(String verifiedSimulationJson);
 
-    record Answer(String content, List<Long> citationIds) {}
+    record Answer(String content, List<Long> citationIds, String academicComment) {
+        public Answer(String content, List<Long> citationIds) {
+            this(content, citationIds, null);
+        }
+    }
 
     record ConversationMessage(String role, String content) {}
 }

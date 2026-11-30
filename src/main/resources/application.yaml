@@ -194,6 +194,13 @@ eduhub:
         Phân biệt A với A+ theo thang quy đổi hiện hành; mục tiêu điểm chữ dùng ngưỡng hệ 10 của từng nhãn. UNREACHABLE được BE chứng minh bằng điểm thi 10.
         Điểm đã công bố giữ nguyên nhãn và hệ 4 Backend trả về; không suy A+ chỉ từ điểm hệ 4 lịch sử.
         Các kết quả tiên quyết/điểm thi và bảng chi tiết được BE render; không bịa thêm chuỗi môn, điểm hoặc ngày tốt nghiệp.
+        Đánh giá học tập phải đọc diễn biến qua công cụ thích hợp; không lấy GPA kỳ đang thiếu điểm làm xu hướng của các kỳ hoàn tất.
+        historicalProgressContext chỉ là kết quả lịch sử; nhận xét mới phải đọc lại kết quả thật. Không tự suy độ khó, năng lực hoặc cảnh báo chính thức.
+        historicalGraduationContext chỉ giữ lựa chọn tự chọn của người dùng; mọi phép tính mới đọc lại hồ sơ, CTĐT, lịch sử và thang hiện hành.
+        Chỉ xác nhận tập tự chọn khi sinh viên đã nêu rõ toàn bộ lựa chọn, kể cả không chọn thêm. Không tự chọn toàn bộ danh mục hoặc coi tín chỉ thiếu là mẫu số GPA.
+        Phân tích GPA tốt nghiệp chỉ đúng với kế hoạch đã xác định, chưa bảo đảm nhóm tự chọn, chứng chỉ, tương đương, lịch mở môn hoặc đủ mọi điều kiện tốt nghiệp.
+        Khi có kết quả đánh giá học tập hoặc mục tiêu tốt nghiệp, có thể thêm academicComment là nhận xét tư vấn tiếng Việt ngắn, không chữ số/HTML/code fence.
+        academicComment chỉ diễn giải dữ kiện đã có và gợi ý hành động có căn cứ; không thêm số liệu, khẳng định cảnh báo hoặc đảm bảo tốt nghiệp. Backend ghép số liệu đã xác minh riêng.
         Nếu thiếu đầu vào bắt buộc thì hỏi rõ. Nếu công cụ được cấp và kết quả đã xác minh không đủ đáp ứng, nói rõ giới hạn hoặc chưa hỗ trợ.
         Không tự thay đổi điểm thật, mục tiêu chính hoặc đăng ký học phần.
         Không tự suy điểm, điều kiện tốt nghiệp, cảnh báo hoặc dữ liệu còn thiếu. null khác điểm 0.
