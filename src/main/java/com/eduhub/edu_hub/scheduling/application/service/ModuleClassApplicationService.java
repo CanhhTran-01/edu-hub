@@ -5,7 +5,7 @@ import static com.eduhub.edu_hub.shared.systemconfig.domain.enums.SystemConfigKe
 import com.eduhub.edu_hub.curriculum.api.dto.response.SubjectSimpleResponse;
 import com.eduhub.edu_hub.curriculum.application.facade.CurriculumFacade;
 import com.eduhub.edu_hub.enrollment.api.dto.response.ModuleClassUsageResponse;
-import com.eduhub.edu_hub.people.api.dto.response.LecturerResponse;
+import com.eduhub.edu_hub.people.api.dto.response.LecturerDetailResponse;
 import com.eduhub.edu_hub.people.application.facade.PeopleFacade;
 import com.eduhub.edu_hub.scheduling.api.dto.request.CancelModuleClassRequest;
 import com.eduhub.edu_hub.scheduling.api.dto.request.CreateModuleClassesRequest;
@@ -414,7 +414,7 @@ public class ModuleClassApplicationService {
         if (lecturerIds.isEmpty()) return Map.of();
 
         return peopleFacade.findLecturersByIds(lecturerIds).stream()
-                .collect(Collectors.toMap(LecturerResponse::getId, LecturerResponse::getFullName));
+                .collect(Collectors.toMap(LecturerDetailResponse::getId, LecturerDetailResponse::getFullName));
     }
 
     private Map<Long, Long> countNonCancelledClassesBySubjectId(List<ModuleClass> moduleClasses) {

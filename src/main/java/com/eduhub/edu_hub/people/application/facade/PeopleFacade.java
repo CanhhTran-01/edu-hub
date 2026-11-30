@@ -3,7 +3,7 @@ package com.eduhub.edu_hub.people.application.facade;
 import com.eduhub.edu_hub.people.api.dto.response.AccountProfileContactResponse;
 import com.eduhub.edu_hub.people.api.dto.response.CohortResponse;
 import com.eduhub.edu_hub.people.api.dto.response.EnrollmentStudentResponse;
-import com.eduhub.edu_hub.people.api.dto.response.LecturerResponse;
+import com.eduhub.edu_hub.people.api.dto.response.LecturerDetailResponse;
 import com.eduhub.edu_hub.people.api.dto.response.StudentAcademicProfileResponse;
 import com.eduhub.edu_hub.people.api.dto.response.StudentRosterProfileResponse;
 import com.eduhub.edu_hub.people.api.dto.response.TimetableLecturerResponse;
@@ -84,6 +84,6 @@ public interface PeopleFacade {
 
         List<StudentPlanningResponse> findStudentsForPlanning();
 
-        List<LecturerResponse> findLecturersByIds(Set<Long> ids);
+        List<LecturerDetailResponse> findLecturersByIds(Set<Long> ids);
     }
 }

@@ -5,7 +5,7 @@ import com.eduhub.edu_hub.curriculum.application.facade.CurriculumFacade;
 import com.eduhub.edu_hub.enrollment.application.facade.EnrollmentFacade;
 import com.eduhub.edu_hub.identity.application.facade.IdentityFacade;
 import com.eduhub.edu_hub.identity.domain.enums.AccessTokenPurpose;
-import com.eduhub.edu_hub.people.api.dto.response.LecturerResponse;
+import com.eduhub.edu_hub.people.api.dto.response.LecturerDetailResponse;
 import com.eduhub.edu_hub.people.application.facade.PeopleFacade;
 import com.eduhub.edu_hub.scheduling.api.dto.request.ModuleClassRosterSearchRequest;
 import com.eduhub.edu_hub.scheduling.api.dto.response.ModuleClassRosterResponse;
@@ -85,7 +85,7 @@ public class ModuleClassRosterService {
         var lecturerNamesById = lecturerIds.isEmpty()
                 ? java.util.Map.<Long, String>of()
                 : peopleFacade.findLecturersByIds(lecturerIds).stream()
-                        .collect(Collectors.toMap(LecturerResponse::getId, LecturerResponse::getFullName));
+                        .collect(Collectors.toMap(LecturerDetailResponse::getId, LecturerDetailResponse::getFullName));
         return PageMapper.toPageResponse(moduleClassPage.map(moduleClass ->
                 ModuleClassResponseMapper.toSimpleResponse(moduleClass, subjectsById, lecturerNamesById)));
     }

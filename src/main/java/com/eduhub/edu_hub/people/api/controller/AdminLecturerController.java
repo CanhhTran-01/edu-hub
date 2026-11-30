@@ -4,7 +4,8 @@ import com.eduhub.edu_hub.people.api.dto.request.CreateLecturerRequest;
 import com.eduhub.edu_hub.people.api.dto.request.LecturerSearchRequest;
 import com.eduhub.edu_hub.people.api.dto.request.UpdateLecturerProfileRequest;
 import com.eduhub.edu_hub.people.api.dto.response.CreateLecturerResponse;
-import com.eduhub.edu_hub.people.api.dto.response.LecturerResponse;
+import com.eduhub.edu_hub.people.api.dto.response.LecturerDetailResponse;
+import com.eduhub.edu_hub.people.api.dto.response.LecturerSimpleResponse;
 import com.eduhub.edu_hub.people.application.service.LecturerAdminUpdateService;
 import com.eduhub.edu_hub.people.application.service.LecturerApplicationService;
 import com.eduhub.edu_hub.people.application.service.LecturerCreationService;
@@ -27,10 +28,10 @@ public class AdminLecturerController {
     private final LecturerAdminUpdateService lecturerAdminUpdateService;
 
     @GetMapping
-    public ApiResponse<PageResponse<LecturerResponse>> search(LecturerSearchRequest request) {
-        PageResponse<LecturerResponse> lecturers = lecturerApplicationService.search(request);
+    public ApiResponse<PageResponse<LecturerSimpleResponse>> search(LecturerSearchRequest request) {
+        PageResponse<LecturerSimpleResponse> lecturers = lecturerApplicationService.search(request);
         return apiResponseFactory
-                .<PageResponse<LecturerResponse>>builder()
+                .<PageResponse<LecturerSimpleResponse>>builder()
                 .success(true)
                 .message(lecturers.getContent().isEmpty() ? "Không tìm thấy kết quả" : null)
                 .data(lecturers)
@@ -38,7 +39,7 @@ public class AdminLecturerController {
     }
 
     @GetMapping("/{id}")
-    public ApiResponse<LecturerResponse> findById(@PathVariable Long id) {
+    public ApiResponse<LecturerDetailResponse> findById(@PathVariable Long id) {
         return apiResponseFactory.success(lecturerApplicationService.findById(id));
     }
 
@@ -49,7 +50,7 @@ public class AdminLecturerController {
     }
 
     @PutMapping("/{id}")
-    public ApiResponse<LecturerResponse> update(
+    public ApiResponse<LecturerDetailResponse> update(
             @PathVariable Long id,
             @Valid @RequestBody UpdateLecturerProfileRequest request,
             @AuthenticationPrincipal Jwt authenticatedJwt) {

@@ -8,7 +8,7 @@ import com.eduhub.edu_hub.curriculum.api.dto.response.CurriculumOpeningSubjectRe
 import com.eduhub.edu_hub.curriculum.api.dto.response.SubjectSimpleResponse;
 import com.eduhub.edu_hub.curriculum.application.facade.CurriculumFacade;
 import com.eduhub.edu_hub.curriculum.domain.model.Subject;
-import com.eduhub.edu_hub.people.api.dto.response.LecturerResponse;
+import com.eduhub.edu_hub.people.api.dto.response.LecturerDetailResponse;
 import com.eduhub.edu_hub.people.application.facade.PeopleFacade;
 import com.eduhub.edu_hub.people.domain.enums.StudentActivityStatus;
 import com.eduhub.edu_hub.people.domain.model.Lecturer;
@@ -309,7 +309,7 @@ class ModuleClassApplicationServiceTest {
                         .credits(3)
                         .build()));
         when(people.findLecturersByIds(Set.of(5001L)))
-                .thenReturn(List.of(LecturerResponse.builder()
+                .thenReturn(List.of(LecturerDetailResponse.builder()
                         .id(5001L)
                         .fullName("Giảng viên A")
                         .build()));

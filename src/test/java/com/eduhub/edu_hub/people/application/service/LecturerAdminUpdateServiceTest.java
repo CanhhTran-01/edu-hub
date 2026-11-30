@@ -78,6 +78,7 @@ class LecturerAdminUpdateServiceTest {
     void setUp() {
         Faculty faculty = new Faculty();
         faculty.setId(8L);
+        faculty.setFacultyCode("CNTT");
         lecturer = Lecturer.builder()
                 .lecturerCode("CNTT26001")
                 .userId(101L)
@@ -132,7 +133,8 @@ class LecturerAdminUpdateServiceTest {
         assertThat(response.getEmail()).isEqualTo("new@example.com");
         assertThat(response.getPhone()).isEqualTo("0912345678");
         assertThat(response.getLecturerCode()).isEqualTo("CNTT26001");
-        assertThat(response.getFacultyId()).isEqualTo(8L);
+        assertThat(response.getFacultyCode()).isEqualTo("CNTT");
+        assertThat(lecturer.getFaculty().getId()).isEqualTo(8L);
         assertThat(response.getRecruitmentYear()).isEqualTo(2026);
         assertThat(response.getStatus()).isEqualTo(LecturerStatus.INACTIVE);
         assertThat(lecturer.getUserId()).isEqualTo(101L);

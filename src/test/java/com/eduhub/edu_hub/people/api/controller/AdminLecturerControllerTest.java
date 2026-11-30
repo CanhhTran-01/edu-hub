@@ -18,7 +18,8 @@ import com.eduhub.edu_hub.people.api.dto.request.CreateLecturerRequest;
 import com.eduhub.edu_hub.people.api.dto.request.LecturerSearchRequest;
 import com.eduhub.edu_hub.people.api.dto.request.UpdateLecturerProfileRequest;
 import com.eduhub.edu_hub.people.api.dto.response.CreateLecturerResponse;
-import com.eduhub.edu_hub.people.api.dto.response.LecturerResponse;
+import com.eduhub.edu_hub.people.api.dto.response.LecturerDetailResponse;
+import com.eduhub.edu_hub.people.api.dto.response.LecturerSimpleResponse;
 import com.eduhub.edu_hub.people.api.exception.LecturerProfileExceptionHandler;
 import com.eduhub.edu_hub.people.application.exception.LecturerProfileException;
 import com.eduhub.edu_hub.people.application.exception.ProfileCreationException;
@@ -90,9 +91,10 @@ class AdminLecturerControllerTest {
     void createPassesPrincipalAndNewFieldsAndNormalizesEmailBeforeValidation() throws Exception {
         when(lecturerCreationService.createLecturer(eq(authenticatedJwt), any()))
                 .thenReturn(new CreateLecturerResponse(
-                        LecturerResponse.builder()
+                        LecturerDetailResponse.builder()
                                 .id(1L)
                                 .lecturerCode("CNTT26001")
+                                .facultyCode("CNTT")
                                 .recruitmentYear(2026)
                                 .build(),
                         List.of(),
@@ -102,12 +104,15 @@ class AdminLecturerControllerTest {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(validCreationJson()))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.lecturer.lecturerCode").value("CNTT26001"));
+                .andExpect(jsonPath("$.data.lecturer.lecturerCode").value("CNTT26001"))
+                .andExpect(jsonPath("$.data.lecturer.facultyCode").value("CNTT"))
+                .andExpect(jsonPath("$.data.lecturer.facultyId").doesNotExist());
         var requestCaptor = ArgumentCaptor.forClass(CreateLecturerRequest.class);
         verify(lecturerCreationService).createLecturer(eq(authenticatedJwt), requestCaptor.capture());
         assertThat(requestCaptor.getValue().getEmail()).isEqualTo("an@example.test");
         assertThat(requestCaptor.getValue().getRecruitmentYear()).isEqualTo(2026);
         assertThat(requestCaptor.getValue().getTeachingSubjectIds()).containsExactly(10L);
+        assertThat(requestCaptor.getValue().getFacultyId()).isEqualTo(1L);
     }
 
     @Test
@@ -158,9 +163,10 @@ class AdminLecturerControllerTest {
     @Test
     void updatePassesAuthenticatedPrincipalAndNewSubjectListWithNormalizedEmail() throws Exception {
         when(lecturerAdminUpdateService.updateLecturerProfile(eq(authenticatedJwt), eq(1L), any()))
-                .thenReturn(LecturerResponse.builder()
+                .thenReturn(LecturerDetailResponse.builder()
                         .id(1L)
                         .lecturerCode("CNTT26001")
+                        .facultyCode("CNTT")
                         .email("new@example.com")
                         .teachingSubjects(
                                 List.of(com.eduhub.edu_hub.curriculum.api.dto.response.SubjectSimpleResponse.builder()
@@ -178,6 +184,8 @@ class AdminLecturerControllerTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.id").value(1))
                 .andExpect(jsonPath("$.data.email").value("new@example.com"))
+                .andExpect(jsonPath("$.data.facultyCode").value("CNTT"))
+                .andExpect(jsonPath("$.data.facultyId").doesNotExist())
                 .andExpect(jsonPath("$.data.teachingSubjects[0].id").value(10));
         var requestCaptor = ArgumentCaptor.forClass(UpdateLecturerProfileRequest.class);
         verify(lecturerAdminUpdateService).updateLecturerProfile(eq(authenticatedJwt), eq(1L), requestCaptor.capture());
@@ -193,6 +201,7 @@ class AdminLecturerControllerTest {
                 "lecturerCode",
                 "userId",
                 "facultyId",
+                "facultyCode",
                 "recruitmentYear",
                 "status",
                 "password",
@@ -336,7 +345,7 @@ class AdminLecturerControllerTest {
     @EnumSource(LecturerStatus.class)
     void searchBindsStatusPaginationAndOtherFiltersIntoTheRequest(LecturerStatus lecturerStatus) throws Exception {
         when(lecturerApplicationService.search(any()))
-                .thenReturn(PageResponse.<LecturerResponse>builder()
+                .thenReturn(PageResponse.<LecturerSimpleResponse>builder()
                         .content(List.of())
                         .pageNumber(2)
                         .pageSize(5)
@@ -347,7 +356,7 @@ class AdminLecturerControllerTest {
                         .param("keyword", "An")
                         .param("lecturerCode", "GV")
                         .param("fullName", "Nguyen")
-                        .param("facultyId", "2")
+                        .param("facultyCode", " CnTt ")
                         .param("status", lecturerStatus.name())
                         .param("page", "2")
                         .param("size", "5"))
@@ -364,7 +373,7 @@ class AdminLecturerControllerTest {
         assertThat(request.getKeyword()).isEqualTo("An");
         assertThat(request.getLecturerCode()).isEqualTo("GV");
         assertThat(request.getFullName()).isEqualTo("Nguyen");
-        assertThat(request.getFacultyId()).isEqualTo(2L);
+        assertThat(request.getFacultyCode()).isEqualTo(" CnTt ");
         assertThat(request.getStatus()).isEqualTo(lecturerStatus.name());
         assertThat(request.getPage()).isEqualTo(2);
         assertThat(request.getSize()).isEqualTo(5);
@@ -372,10 +381,18 @@ class AdminLecturerControllerTest {
     }
 
     @Test
-    void searchUsesDefaultPaginationAndOmitsMessageForMatchingLecturers() throws Exception {
+    void searchReturnsOnlySimpleFieldsWithDefaultPaginationAndOmitsMessage() throws Exception {
         when(lecturerApplicationService.search(any()))
-                .thenReturn(PageResponse.<LecturerResponse>builder()
-                        .content(List.of(LecturerResponse.builder().id(1L).build()))
+                .thenReturn(PageResponse.<LecturerSimpleResponse>builder()
+                        .content(List.of(LecturerSimpleResponse.builder()
+                                .id(1L)
+                                .lecturerCode("CT26001")
+                                .fullName("Nguyễn Văn An")
+                                .email("an@example.com")
+                                .phone("0901234567")
+                                .facultyName("Công nghệ thông tin")
+                                .status(LecturerStatus.INACTIVE)
+                                .build()))
                         .pageSize(20)
                         .totalElements(1)
                         .totalPages(1)
@@ -385,13 +402,65 @@ class AdminLecturerControllerTest {
         mockMvc.perform(get("/api/v1/lecturers"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.message").doesNotExist())
-                .andExpect(jsonPath("$.data.content[0].id").value(1));
+                .andExpect(jsonPath("$.data.content[0].id").value(1))
+                .andExpect(jsonPath("$.data.content[0].lecturerCode").value("CT26001"))
+                .andExpect(jsonPath("$.data.content[0].fullName").value("Nguyễn Văn An"))
+                .andExpect(jsonPath("$.data.content[0].email").value("an@example.com"))
+                .andExpect(jsonPath("$.data.content[0].phone").value("0901234567"))
+                .andExpect(jsonPath("$.data.content[0].facultyName").value("Công nghệ thông tin"))
+                .andExpect(jsonPath("$.data.content[0].status").value("INACTIVE"))
+                .andExpect(jsonPath("$.data.content[0].length()").value(7));
 
         var requestCaptor = ArgumentCaptor.forClass(LecturerSearchRequest.class);
         verify(lecturerApplicationService).search(requestCaptor.capture());
         assertThat(requestCaptor.getValue().getPage()).isZero();
         assertThat(requestCaptor.getValue().getSize()).isEqualTo(20);
         assertThat(requestCaptor.getValue().getStatus()).isNull();
+        assertThat(requestCaptor.getValue().getFacultyCode()).isNull();
+    }
+
+    @Test
+    void detailReturnsFacultyCodeAndKeepsTheFullProfile() throws Exception {
+        when(lecturerApplicationService.findById(1L))
+                .thenReturn(LecturerDetailResponse.builder()
+                        .id(1L)
+                        .lecturerCode("CT26001")
+                        .fullName("Nguyễn Văn An")
+                        .email("an@example.com")
+                        .dateOfBirth(java.time.LocalDate.of(1980, 1, 1))
+                        .citizenId("012345678901")
+                        .facultyCode("CNTT")
+                        .facultyName("Công nghệ thông tin")
+                        .recruitmentYear(2026)
+                        .status(LecturerStatus.INACTIVE)
+                        .teachingSubjects(
+                                List.of(com.eduhub.edu_hub.curriculum.api.dto.response.SubjectSimpleResponse.builder()
+                                        .id(10L)
+                                        .build()))
+                        .build());
+
+        mockMvc.perform(get("/api/v1/lecturers/1"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.id").value(1))
+                .andExpect(jsonPath("$.data.facultyCode").value("CNTT"))
+                .andExpect(jsonPath("$.data.facultyName").value("Công nghệ thông tin"))
+                .andExpect(jsonPath("$.data.facultyId").doesNotExist())
+                .andExpect(jsonPath("$.data.dateOfBirth").value("1980-01-01"))
+                .andExpect(jsonPath("$.data.citizenId").value("012345678901"))
+                .andExpect(jsonPath("$.data.recruitmentYear").value(2026))
+                .andExpect(jsonPath("$.data.teachingSubjects[0].id").value(10));
+        verify(lecturerApplicationService).findById(1L);
+    }
+
+    @Test
+    void missingDetailStillReturnsTheLecturerNotFoundContract() throws Exception {
+        when(lecturerApplicationService.findById(1L))
+                .thenThrow(new LecturerProfileException(ErrorCode.LECTURER_NOT_FOUND));
+
+        mockMvc.perform(get("/api/v1/lecturers/1"))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.code").value(4102))
+                .andExpect(jsonPath("$.path").value("/api/v1/lecturers/1"));
     }
 
     @Test

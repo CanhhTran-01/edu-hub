@@ -6,7 +6,7 @@ import com.eduhub.edu_hub.enrollment.api.dto.response.StudentLearningHistoryResp
 import com.eduhub.edu_hub.enrollment.application.facade.EnrollmentFacade;
 import com.eduhub.edu_hub.identity.application.facade.IdentityFacade;
 import com.eduhub.edu_hub.identity.domain.enums.AccessTokenPurpose;
-import com.eduhub.edu_hub.people.api.dto.response.LecturerResponse;
+import com.eduhub.edu_hub.people.api.dto.response.LecturerDetailResponse;
 import com.eduhub.edu_hub.people.application.facade.PeopleFacade;
 import com.eduhub.edu_hub.scheduling.api.dto.request.ModuleClassWeeklyTimetableRequest;
 import com.eduhub.edu_hub.scheduling.api.dto.request.WeeklyTimetableRequest;
@@ -185,7 +185,7 @@ public class PersonalTimetableQueryService {
         var lecturerNamesById = lecturerIds.isEmpty()
                 ? Map.<Long, String>of()
                 : lecturerFacade.findLecturersByIds(lecturerIds).stream()
-                        .collect(Collectors.toMap(LecturerResponse::getId, LecturerResponse::getFullName));
+                        .collect(Collectors.toMap(LecturerDetailResponse::getId, LecturerDetailResponse::getFullName));
         return lecturerNamesById;
     }
 

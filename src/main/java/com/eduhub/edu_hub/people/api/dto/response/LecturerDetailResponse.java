@@ -8,7 +8,7 @@ import lombok.Data;
 
 @Data
 @Builder
-public class LecturerResponse {
+public class LecturerDetailResponse {
     private Long id;
     private String lecturerCode;
     private String fullName;
@@ -16,7 +16,7 @@ public class LecturerResponse {
     private String phone;
     private java.time.LocalDate dateOfBirth;
     private String citizenId;
-    private Long facultyId;
+    private String facultyCode;
     private String facultyName;
     private LecturerStatus status;
     private Integer recruitmentYear;

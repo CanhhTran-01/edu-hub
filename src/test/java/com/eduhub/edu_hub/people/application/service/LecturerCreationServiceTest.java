@@ -84,6 +84,7 @@ class LecturerCreationServiceTest {
         assertThat(response.notificationStatus()).isEqualTo("FAILED");
         assertThat(response.notificationError()).isEqualTo("EMAIL_SEND_FAILED");
         assertThat(response.lecturer().getLecturerCode()).isEqualTo("CNTT26001");
+        assertThat(response.lecturer().getFacultyCode()).isEqualTo("CNTT");
         assertThat(response.lecturer().getRecruitmentYear()).isEqualTo(2026);
         assertThat(response.lecturer().getTeachingSubjects())
                 .extracting(SubjectSimpleResponse::getId)

@@ -7,7 +7,7 @@ import com.eduhub.edu_hub.identity.api.dto.response.AccountNotificationResponse;
 import com.eduhub.edu_hub.identity.application.facade.IdentityFacade;
 import com.eduhub.edu_hub.people.api.dto.request.CreateLecturerRequest;
 import com.eduhub.edu_hub.people.api.dto.response.CreateLecturerResponse;
-import com.eduhub.edu_hub.people.api.dto.response.LecturerResponse;
+import com.eduhub.edu_hub.people.api.dto.response.LecturerDetailResponse;
 import com.eduhub.edu_hub.people.api.mapper.LecturerResponseMapper;
 import com.eduhub.edu_hub.people.application.exception.ProfileCreationException;
 import com.eduhub.edu_hub.people.domain.enums.AccountNotificationStatus;
@@ -133,7 +133,7 @@ public class LecturerCreationService {
 
         // Dựng response từ dữ liệu đã tải; sau commit không tải lại hồ sơ hoặc ghi kết quả gửi.
         return new CreatedLecturer(
-                lecturerResponseMapper.toLecturerResponse(savedLecturer, email, teachingSubjects),
+                lecturerResponseMapper.toLecturerDetailResponse(savedLecturer, email, teachingSubjects),
                 userId,
                 warnings,
                 reason);
@@ -167,7 +167,8 @@ public class LecturerCreationService {
         }
     }
 
-    private record CreatedLecturer(LecturerResponse lecturer, Long userId, List<String> warnings, String reason) {}
+    private record CreatedLecturer(
+            LecturerDetailResponse lecturer, Long userId, List<String> warnings, String reason) {}
 
     private Lecturer buildLecturer(
             CreateLecturerRequest request,

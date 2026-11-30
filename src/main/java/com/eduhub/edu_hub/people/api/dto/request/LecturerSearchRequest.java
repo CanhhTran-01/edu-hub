@@ -7,7 +7,7 @@ public class LecturerSearchRequest {
     private String keyword;
     private String lecturerCode;
     private String fullName;
-    private Long facultyId;
+    private String facultyCode;
     private String status;
     private int page = 0;
     private int size = 20;

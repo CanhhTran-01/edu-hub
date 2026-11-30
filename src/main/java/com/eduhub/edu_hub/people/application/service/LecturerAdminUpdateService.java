@@ -4,7 +4,7 @@ import com.eduhub.edu_hub.curriculum.api.dto.response.SubjectSimpleResponse;
 import com.eduhub.edu_hub.curriculum.application.facade.CurriculumFacade;
 import com.eduhub.edu_hub.identity.application.facade.IdentityFacade;
 import com.eduhub.edu_hub.people.api.dto.request.UpdateLecturerProfileRequest;
-import com.eduhub.edu_hub.people.api.dto.response.LecturerResponse;
+import com.eduhub.edu_hub.people.api.dto.response.LecturerDetailResponse;
 import com.eduhub.edu_hub.people.api.mapper.LecturerResponseMapper;
 import com.eduhub.edu_hub.people.application.exception.LecturerProfileException;
 import com.eduhub.edu_hub.people.domain.model.Lecturer;
@@ -42,7 +42,7 @@ public class LecturerAdminUpdateService {
     private final Clock clock;
 
     @Transactional
-    public LecturerResponse updateLecturerProfile(
+    public LecturerDetailResponse updateLecturerProfile(
             Jwt authenticatedJwt, Long lecturerId, UpdateLecturerProfileRequest request) {
         if (authenticatedJwt == null) throw new LecturerProfileException(ErrorCode.UNAUTHENTICATED);
 
@@ -97,7 +97,7 @@ public class LecturerAdminUpdateService {
                 lecturerId,
                 updateReason);
 
-        return lecturerResponseMapper.toLecturerResponse(lecturer, accountEmail, teachingSubjects);
+        return lecturerResponseMapper.toLecturerDetailResponse(lecturer, accountEmail, teachingSubjects);
     }
 
     private void validateUniqueProfileChanges(Long lecturerId, String citizenId, String email) {

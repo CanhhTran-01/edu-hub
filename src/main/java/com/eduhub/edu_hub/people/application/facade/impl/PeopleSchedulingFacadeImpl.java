@@ -1,6 +1,6 @@
 package com.eduhub.edu_hub.people.application.facade.impl;
 
-import com.eduhub.edu_hub.people.api.dto.response.LecturerResponse;
+import com.eduhub.edu_hub.people.api.dto.response.LecturerDetailResponse;
 import com.eduhub.edu_hub.people.api.dto.response.TimetableLecturerResponse;
 import com.eduhub.edu_hub.people.application.exception.LecturerProfileException;
 import com.eduhub.edu_hub.people.application.facade.PeopleFacade;
@@ -108,7 +108,7 @@ public class PeopleSchedulingFacadeImpl implements PeopleFacade.Scheduling {
     }
 
     @Override
-    public List<LecturerResponse> findLecturersByIds(Set<Long> ids) {
+    public List<LecturerDetailResponse> findLecturersByIds(Set<Long> ids) {
         return lecturers.findByIds(ids);
     }
 }

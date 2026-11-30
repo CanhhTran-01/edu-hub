@@ -19,7 +19,7 @@ public final class LecturerSpecification {
                 matchesKeyword(request.getKeyword()),
                 hasLecturerCodeContaining(request.getLecturerCode()),
                 hasFullNameContaining(request.getFullName()),
-                belongsToFaculty(request.getFacultyId()),
+                hasFacultyCode(request.getFacultyCode()),
                 hasStatus(status));
     }
 
@@ -49,11 +49,15 @@ public final class LecturerSpecification {
                 : builder.like(builder.lower(root.get("fullName")), containsPattern(fullName));
     }
 
-    public static Specification<Lecturer> belongsToFaculty(Long facultyId) {
+    public static Specification<Lecturer> hasFacultyCode(String facultyCode) {
         return (root, query, builder) -> {
-            if (facultyId == null) return null;
+            if (facultyCode == null || facultyCode.isBlank()) return null;
             Join<Lecturer, Faculty> faculty = root.join("faculty", JoinType.INNER);
-            return builder.and(builder.equal(faculty.get("id"), facultyId), builder.isFalse(faculty.get("deleted")));
+            return builder.and(
+                    builder.equal(
+                            builder.lower(faculty.get("facultyCode")),
+                            facultyCode.trim().toLowerCase(Locale.ROOT)),
+                    builder.isFalse(faculty.get("deleted")));
         };
     }
 
