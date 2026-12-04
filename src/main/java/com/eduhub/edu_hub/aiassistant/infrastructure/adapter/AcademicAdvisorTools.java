@@ -13,6 +13,8 @@ import com.eduhub.edu_hub.aiassistant.application.service.AdvisorToolService.Kno
 import com.eduhub.edu_hub.enrollment.api.dto.response.MinimumExamScoreResponse;
 import java.math.BigDecimal;
 import java.util.List;
+
+import lombok.RequiredArgsConstructor;
 import org.springframework.ai.tool.annotation.Tool;
 import org.springframework.ai.tool.annotation.ToolParam;
 
@@ -20,6 +22,7 @@ import org.springframework.ai.tool.annotation.ToolParam;
  * Khai báo các tool học vụ cho Spring AI. Mỗi lượt chat tạo một instance riêng để giữ execution và principal
  * phía server, không đưa chúng vào tham số do model cung cấp hoặc chia sẻ giữa các sinh viên.
  */
+@RequiredArgsConstructor
 public final class AcademicAdvisorTools {
     static final String PROFILE_TOOL = "getAcademicProfile";
     static final String KNOWLEDGE_TOOL = "searchAcademicKnowledge";
@@ -32,15 +35,9 @@ public final class AcademicAdvisorTools {
     private final AdvisorToolService toolService;
     private final AdvisorChatExecution execution;
 
-    public AcademicAdvisorTools(AdvisorToolService toolService, AdvisorChatExecution execution) {
-        this.toolService = toolService;
-        this.execution = execution;
-    }
-
     @Tool(
             name = PROFILE_TOOL,
-            description =
-                    "Đọc GPA, tín chỉ, mục tiêu và độ đầy đủ lịch sử của chính sinh viên hiện tại. Không nhận danh tính.")
+            description = "Read the student's current GPA, credits, profile goals, and history completeness.")
     public AdvisorAcademicProfileResponse getAcademicProfile() {
         return toolService.getAcademicProfile(execution);
     }
@@ -48,9 +45,8 @@ public final class AcademicAdvisorTools {
     @Tool(
             name = PROGRESS_TOOL,
             description =
-                    "Đọc kết quả thật để đánh giá học tập: GPA từng kỳ, xu hướng hai kỳ đã kết thúc và đủ điểm, "
-                            + "tín chỉ, lượt mới nhất chưa đạt và số môn có nhiều lượt học. Không nhận danh tính. "
-                            + "Phân biệt kỳ thiếu điểm/lịch sử chưa đủ; không tự kết luận cảnh báo chính thức, độ khó môn hoặc ngày tốt nghiệp.")
+                    "Assess actual semester GPAs, credits, latest failed attempts, and counts of courses with multiple attempts. "
+                            + "Distinguish missing grades from incomplete history; trends require complete history and two ended, fully graded semesters.")
     public AcademicProgressResponse getAcademicProgress() {
         return toolService.getAcademicProgress(execution);
     }
@@ -58,22 +54,22 @@ public final class AcademicAdvisorTools {
     @Tool(
             name = GRADUATION_TOOL,
             description =
-                    "Phân tích mục tiêu GPA tốt nghiệp đã lưu tại Profile bằng lịch sử/CTĐT/thang thật. "
-                            + "BE dựng môn bắt buộc còn lại và lượt đang học, thay lượt cũ khi học lại; trả mốc trung bình và cận cao nhất. "
-                            + "Nếu có tự chọn, chỉ xác nhận tập môn khi người dùng đã nêu rõ; không tự chọn toàn bộ danh mục. "
-                            + "electiveCourseReferences là toàn bộ lựa chọn thay thế khi có thay đổi; [] giữ lựa chọn cũ nếu resetPlan=false. "
-                            + "resetPlan=true bắt đầu lại; [] kèm xác nhận cho phép chọn không thêm tự chọn. "
-                            + "Thiếu/mơ hồ cần hỏi lại; không đổi mục tiêu, không đảm bảo đủ mọi điều kiện hoặc lịch tốt nghiệp.")
+                    "Graduation-GPA bounds for the saved Profile goal. Backend loads history/curriculum/scale, builds remaining "
+                            + "required/current courses, replaces prior attempts on retakes, and returns required average/upper bound. "
+                            + "Never auto-select electives. Plan-specific GPA only: no guarantee of elective groups, certificates, "
+                            + "equivalencies, course offerings, or graduation eligibility. Missing credits are not the GPA denominator.")
     public GraduationGoalResponse analyzeGraduationGoal(
             @ToolParam(
                             description =
-                                    "Mã/tên toàn bộ môn tự chọn dự định học; [] khi không đổi hoặc bắt đầu chưa có lựa chọn.")
+                                    "Full elective codes/names; changes replace the set. [] preserves prior selections if resetPlan=false, otherwise starts empty.")
                     List<String> electiveCourseReferences,
             @ToolParam(
                             description =
-                                    "Chỉ true khi sinh viên đã xác nhận rõ toàn bộ tập tự chọn, kể cả không chọn thêm.")
+                                    "true only after the student explicitly confirms the entire elective set, including [].")
                     boolean electiveSelectionConfirmed,
-            @ToolParam(description = "Chỉ true khi sinh viên yêu cầu bỏ kế hoạch tự chọn cũ hoặc bắt đầu lại.")
+            @ToolParam(
+                            description =
+                                    "true only when the student requests discarding the old elective plan or starting over.")
                     boolean resetPlan) {
         return toolService.analyzeGraduationGoal(
                 execution, electiveCourseReferences, electiveSelectionConfirmed, resetPlan);
@@ -81,51 +77,41 @@ public final class AcademicAdvisorTools {
 
     @Tool(
             name = PREREQUISITE_TOOL,
-            description = "Đọc tiên quyết của sinh viên theo dữ liệu thật ở kỳ hiện tại. "
-                    + "SEMESTER_OVERVIEW phân tích độc lập mọi môn đã đăng ký, courseReferences=[]. "
-                    + "COURSE_IMPACT phân tích một hoặc nhiều mã/tên môn trong CTĐT hoặc kỳ hiện tại. "
-                    + "Phân biệt điều kiện trước kỳ với ảnh hưởng trực tiếp/gián tiếp khi không đạt; "
-                    + "môn đã đạt không bị mất và chặn lan truyền. Thiếu/mơ hồ trả câu hỏi làm rõ, không đoán. "
-                    + "Không gán F toàn kỳ, không sửa điều kiện GPA, không khẳng định lùi kỳ/ngày tốt nghiệp.")
+            description =
+                    "Current-semester prerequisites from actual records. SEMESTER_OVERVIEW analyzes registered courses independently; "
+                            + "COURSE_IMPACT covers curriculum/current-semester courses, including unregistered ones. Separate pre-semester "
+                            + "eligibility from direct/indirect failure impacts; passed results stay valid and stop propagation. "
+                            + "No semester-wide F assumptions, GPA-condition changes, or claims of semester delays.")
     public PrerequisiteImpactResponse analyzePrerequisiteImpact(
-            @ToolParam(description = "SEMESTER_OVERVIEW hoặc COURSE_IMPACT.") PrerequisiteAnalysisScope scope,
-            @ToolParam(
-                            description =
-                                    "Mã/tên môn cần phân tích; [] cho toàn kỳ. Dựng đầy đủ tham chiếu từ ngữ cảnh khi hỏi tiếp.")
+            @ToolParam(description = "SEMESTER_OVERVIEW or COURSE_IMPACT.") PrerequisiteAnalysisScope scope,
+            @ToolParam(description = "Full course codes/names from context for follow-ups; [] for SEMESTER_OVERVIEW.")
                     List<String> courseReferences) {
         return toolService.analyzePrerequisiteImpact(execution, scope, courseReferences);
     }
 
     @Tool(
             name = EXAM_SCORE_TOOL,
-            description = "Tính điểm thi tối thiểu để đạt ngưỡng điểm chữ từ TP1 và TP2 người dùng nhập. "
-                    + "Đây là tính thử, tên môn chỉ là nhãn, không bắt buộc môn đang đăng ký; không tự lấy điểm thật thay đầu vào. "
-                    + "BE dùng thang và phép tính/làm tròn Enrollment, trả ngưỡng 0,001 và mức an toàn cho hai chữ số thập phân. "
-                    + "Để field thiếu là null, không tự điền 0 hoặc tự suy điểm; còn dấu ... thì hỏi lại. "
-                    + "Khi hỏi tiếp cùng môn, chỉ truyền phần thay đổi và resetInputs=false. "
-                    + "Khi bắt đầu câu hỏi/mẫu tính mới, resetInputs=true; đổi môn cần gửi đủ điểm.")
+            description =
+                    "Trial minimum exam score for a target letter from entered TP1/TP2; the course is a label, with no registration, semester, or GPA goal required. "
+                            + "Missing inputs/... require clarification; never infer or fetch grades. Backend uses Enrollment scale/rounding, "
+                            + "returning 0.001-step and safe two-decimal thresholds. UNREACHABLE only if backend confirms exam=10 still fails. "
+                            + "Same-course follow-ups send changed fields only; a new course/template needs complete inputs.")
     public MinimumExamScoreResponse solveExamScore(
-            @ToolParam(
-                            description = "Tên môn do người dùng nhập; null khi giữ môn của lần tính trước.",
-                            required = false)
+            @ToolParam(description = "Course label; null preserves the previous course.", required = false)
                     String subjectName,
             @ToolParam(
-                            description =
-                                    "TP1 dạng số, 0..10, tối đa ba chữ số thập phân; null nếu chưa có hoặc giữ đầu vào cũ.",
+                            description = "TP1: number 0..10, at most 3 decimals; null if missing/unchanged.",
                             required = false)
                     BigDecimal componentScore1,
             @ToolParam(
-                            description =
-                                    "TP2 dạng số, 0..10, tối đa ba chữ số thập phân; null nếu chưa có hoặc giữ đầu vào cũ.",
+                            description = "TP2: number 0..10, at most 3 decimals; null if missing/unchanged.",
                             required = false)
                     BigDecimal componentScore2,
-            @ToolParam(
-                            description = "Điểm chữ mục tiêu, như A, A+, B; null nếu thiếu hoặc giữ mục tiêu cũ.",
-                            required = false)
+            @ToolParam(description = "Target letter (e.g. A, A+, B); null if missing/unchanged.", required = false)
                     String targetGradeLetter,
             @ToolParam(
                             description =
-                                    "true khi bắt đầu mẫu tính mới; false khi tiếp tục cùng môn và giữ các đầu vào khác.")
+                                    "true for a new question/template/course; false for same-course follow-ups retaining other inputs.")
                     boolean resetInputs) {
         return toolService.solveExamScore(
                 execution, subjectName, componentScore1, componentScore2, targetGradeLetter, resetInputs);
@@ -134,31 +120,30 @@ public final class AcademicAdvisorTools {
     @Tool(
             name = GPA_GOAL_TOOL,
             description =
-                    "Tìm phương án GPA kỳ hiện tại theo mục tiêu đã lưu tại Profile. "
-                            + "BE tự lấy kỳ, môn, thang và mục tiêu. Gửi mọi điều kiện mới trong cùng lần gọi; "
-                            + "EXACT là đúng điểm, AT_MOST là tối đa, AT_LEAST là ít nhất, REMOVE gỡ điều kiện môn, "
-                            + "UNSPECIFIED khi câu 'đạt B' chưa rõ nghĩa để BE hỏi lại. Không tự đoán môn hoặc mức điểm. "
-                            + "Các điều kiện cũ được giữ, môn có thay đổi thay toàn bộ điều kiện cũ của môn đó. "
-                            + "Khi trả lời câu hỏi làm rõ, gửi đủ pendingConditions đã được làm rõ. Không lấy điểm phương án cũ làm điều kiện.")
+                    "Find a current-semester GPA plan for the saved Profile goal; backend loads semester/courses/scale. "
+                            + "Send all new conditions together; changes replace that course's prior conditions while other courses persist. "
+                            + "For clarification, resend all pendingConditions, changing only clarified parts. Never adopt solver-proposed grades as conditions.")
     public GpaGoalResponse solveGpaGoal(
             @ToolParam(
-                            description = "Các điều kiện cần thêm/đổi/gỡ; [] khi không thay đổi. Mỗi điều kiện có "
-                                    + "courseReference là mã/tên môn, enrollmentId chỉ dùng khi BE đã cung cấp, "
-                                    + "comparison và gradeLetter; REMOVE không cần gradeLetter.")
+                            description =
+                                    "Changes using courseReference (code/name), backend-supplied enrollmentId only, comparison, gradeLetter. "
+                                            + "EXACT=exact grade; AT_MOST/AT_LEAST=upper/lower bound; REMOVE=drop conditions (no gradeLetter); "
+                                            + "UNSPECIFIED=ambiguous 'get B'. [] preserves conditions.")
                     List<CourseGradeConditionRequest> conditionChanges,
             @ToolParam(
                             description =
-                                    "Chỉ true khi sinh viên yêu cầu bỏ toàn bộ điều kiện hoặc bắt đầu lại ở kỳ hiện tại.")
+                                    "true only when the student requests clearing all conditions or restarting the current semester.")
                     boolean resetConditions) {
         return toolService.solveGpaGoal(execution, conditionChanges, resetConditions);
     }
 
     @Tool(
             name = KNOWLEDGE_TOOL,
-            description = "Tra cứu quy chế, quy định và thủ tục học vụ, trả đoạn trích cùng mã nguồn. "
-                    + "Dựng query đầy đủ từ ngữ cảnh; thiếu đối tượng thì hỏi rõ, không tự đoán.")
+            description = "Retrieve academic regulations/procedures with excerpts and citation references.")
     public List<KnowledgePassage> searchAcademicKnowledge(
-            @ToolParam(description = "Câu hỏi tra cứu đầy đủ ngữ cảnh, không trống và tối đa 2.000 ký tự.")
+            @ToolParam(
+                            description =
+                                    "Complete contextual question, nonblank, at most 2000 characters; clarify missing subjects first.")
                     String query) {
         return toolService.searchAcademicKnowledge(execution, query);
     }
