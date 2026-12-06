@@ -36,6 +36,22 @@ class KnowledgeSourceIngestionServiceTest {
     }
 
     @Test
+    void claimRecordsTheCurrentModelForAnUploadQueuedBeforeChangingProviders() {
+        source.setProcessingToken(null);
+        source.setEmbeddingModel("gemini-embedding-001");
+        source.setEmbeddingModelVersion("001");
+
+        var claimedTask = service.claimSource(9L);
+
+        assertThat(claimedTask.processingToken())
+                .isEqualTo(source.getProcessingToken())
+                .isNotBlank();
+        assertThat(source.getEmbeddingModel()).isEqualTo("bge-m3");
+        assertThat(source.getEmbeddingModelVersion()).isNull();
+        verify(chunkPort).deleteUnpublishedChunks(9L);
+    }
+
+    @Test
     void activatesOnlyCompleteIndexAndThenDisablesDuePreviousVersion() {
         when(chunkPort.countChunks(9L)).thenReturn(3L);
         when(chunkPort.hasCompleteIndex(9L)).thenReturn(true);

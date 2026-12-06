@@ -37,6 +37,9 @@ public class KnowledgeSourceIngestionService {
         String processingToken = UUID.randomUUID().toString();
         source.setProcessingToken(processingToken);
         source.setProcessingStartedAt(LocalDateTime.now(clock));
+        // Nguồn đang chờ có thể được tạo trước khi backend đổi model. Ghi nhận model khi worker nhận việc.
+        source.setEmbeddingModel(properties.getEmbeddingModel());
+        source.setEmbeddingModelVersion(null);
         chunkPort.deleteUnpublishedChunks(sourceId);
         return new IngestionTask(
                 sourceId, processingToken, source.getOriginalFilename(), sourceRepository.findOriginalFile(sourceId));

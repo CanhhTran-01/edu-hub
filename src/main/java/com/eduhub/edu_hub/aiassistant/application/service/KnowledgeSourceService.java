@@ -169,7 +169,7 @@ public class KnowledgeSourceService {
         source.setProcessingStartedAt(null);
         source.setErrorMessage(null);
         source.setEmbeddingModel(properties.getEmbeddingModel());
-        source.setEmbeddingModelVersion(properties.getEmbeddingModelVersion());
+        source.setEmbeddingModelVersion(null);
         log.info("Yêu cầu xử lý lại nguồn tri thức: actorId={}, sourceId={}", actorId, sourceId);
         return response(source);
     }
@@ -282,7 +282,6 @@ public class KnowledgeSourceService {
                 .expiryDate(request.getExpiryDate())
                 .status(KnowledgeSourceStatus.PROCESSING)
                 .embeddingModel(properties.getEmbeddingModel())
-                .embeddingModelVersion(properties.getEmbeddingModelVersion())
                 .build());
         sourceRepository.storeOriginalFile(source.getId(), originalFile);
         return source;

@@ -2,6 +2,7 @@ package com.eduhub.edu_hub.aiassistant.infrastructure.config;
 
 import jakarta.validation.constraints.*;
 import java.time.Duration;
+import java.util.Locale;
 import lombok.Getter;
 import lombok.Setter;
 import org.springframework.boot.context.properties.ConfigurationProperties;
@@ -13,6 +14,11 @@ import org.springframework.validation.annotation.Validated;
 @ConfigurationProperties(prefix = "eduhub.ai.rag")
 @Validated
 public class AiRagProperties {
+    private static final String BGE_M3 = "bge-m3";
+    private static final String EMBEDDING_GEMMA = "embeddinggemma";
+    private static final int BGE_M3_DIMENSIONS = 1024;
+    private static final int EMBEDDING_GEMMA_DIMENSIONS = 768;
+
     @Min(1)
     @Max(100)
     private int topK = 3;
@@ -35,10 +41,9 @@ public class AiRagProperties {
     private String fallbackMessage;
 
     @NotBlank
-    private String embeddingModel = "gemini-embedding-001";
+    private String embeddingModel = BGE_M3;
 
-    @NotBlank
-    private String embeddingModelVersion = "001";
+    private int embeddingDimensions = BGE_M3_DIMENSIONS;
 
     @Min(1)
     @Max(20)
@@ -68,6 +73,32 @@ public class AiRagProperties {
 
     @NotNull
     private Duration ingestionTimeout = Duration.ofMinutes(10);
+
+    @AssertTrue(message = "Model embedding phải là bge-m3 với 1024 chiều hoặc embeddinggemma với 768 chiều")
+    public boolean isEmbeddingConfigurationValid() {
+        return switch (embeddingModelFamily(embeddingModel)) {
+            case BGE_M3 -> embeddingDimensions == BGE_M3_DIMENSIONS;
+            case EMBEDDING_GEMMA -> embeddingDimensions == EMBEDDING_GEMMA_DIMENSIONS;
+            default -> false;
+        };
+    }
+
+    public boolean usesEmbeddingGemma() {
+        return EMBEDDING_GEMMA.equals(embeddingModelFamily(embeddingModel));
+    }
+
+    public static boolean isSupportedEmbeddingModel(String modelName) {
+        String family = embeddingModelFamily(modelName);
+        return BGE_M3.equals(family) || EMBEDDING_GEMMA.equals(family);
+    }
+
+    private static String embeddingModelFamily(String modelName) {
+        if (modelName == null) return "";
+        String nameWithTag = modelName.substring(modelName.lastIndexOf('/') + 1);
+        int tagSeparator = nameWithTag.indexOf(':');
+        String name = tagSeparator < 0 ? nameWithTag : nameWithTag.substring(0, tagSeparator);
+        return name.toLowerCase(Locale.ROOT);
+    }
 
     @AssertTrue(message = "Thời hạn AI phải dương và dung lượng tệp phải từ 1 byte đến 20 MB")
     public boolean isResourceConfigurationValid() {

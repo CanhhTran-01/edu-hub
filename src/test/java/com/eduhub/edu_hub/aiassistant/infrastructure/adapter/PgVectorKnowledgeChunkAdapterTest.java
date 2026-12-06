@@ -9,18 +9,21 @@ import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
 import com.eduhub.edu_hub.aiassistant.application.port.KnowledgeChunkPort.ChunkContent;
 import com.eduhub.edu_hub.aiassistant.infrastructure.config.AiRagProperties;
-import com.google.genai.errors.ApiException;
 import java.sql.SQLException;
 import java.time.*;
 import java.util.*;
 import org.junit.jupiter.api.*;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.ArgumentCaptor;
 import org.slf4j.LoggerFactory;
 import org.springframework.ai.embedding.*;
-import org.springframework.ai.google.genai.text.GoogleGenAiTextEmbeddingOptions;
+import org.springframework.ai.ollama.api.OllamaEmbeddingOptions;
 import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.*;
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
+import org.springframework.web.client.HttpClientErrorException;
 
 class PgVectorKnowledgeChunkAdapterTest {
     JdbcTemplate jdbc = mock(JdbcTemplate.class);
@@ -62,24 +65,43 @@ class PgVectorKnowledgeChunkAdapterTest {
                         "replacement.prev_source_id");
     }
 
-    @Test
+    @ParameterizedTest
+    @CsvSource({"bge-m3, 1024", "embeddinggemma:300m, 768"})
     @SuppressWarnings({"rawtypes", "unchecked"})
-    void queryUsesQueryTaskAndBindsSameModelProfileAsDocuments() {
+    void queryUsesTheConfiguredEmbeddingAndGuardsTheDimensionSpecificCosineSearch(
+            String embeddingModelName, int dimensions) {
+        properties.setEmbeddingModel(embeddingModelName);
+        properties.setEmbeddingDimensions(dimensions);
         when(namedJdbc.queryForObject(anyString(), anyMap(), eq(Boolean.class))).thenReturn(true);
         when(model.call(any())).thenReturn(response());
         when(namedJdbc.query(anyString(), anyMap(), any(RowMapper.class))).thenReturn(List.of());
         adapter.findRelevantChunks("Quy chế?", LocalDate.now(clock));
         var request = ArgumentCaptor.forClass(EmbeddingRequest.class);
         verify(model).call(request.capture());
-        var options = (GoogleGenAiTextEmbeddingOptions) request.getValue().getOptions();
-        assertThat(options.getModel()).isEqualTo(properties.getEmbeddingModel());
-        assertThat(options.getDimensions()).isEqualTo(768);
-        assertThat(options.getTaskType()).isEqualTo(GoogleGenAiTextEmbeddingOptions.TaskType.RETRIEVAL_QUERY);
+        var options = (OllamaEmbeddingOptions) request.getValue().getOptions();
+        assertThat(options.getModel()).isEqualTo(embeddingModelName);
+        assertThat(options.getTruncate()).isFalse();
+        assertThat(request.getValue().getInstructions())
+                .containsExactly(dimensions == 768 ? "task: search result | query: Quy chế?" : "Quy chế?");
+
+        var sql = ArgumentCaptor.forClass(String.class);
+        var parameters = ArgumentCaptor.forClass(Map.class);
+        verify(namedJdbc).query(sql.capture(), parameters.capture(), any(RowMapper.class));
+        assertThat(sql.getValue())
+                .contains(
+                        "source.embedding_model = :model",
+                        "chunk.embedding_model = :model",
+                        "(case when vector_dims(chunk.embedding) = %1$d then chunk.embedding end)::vector(%1$d)"
+                                .formatted(dimensions))
+                .doesNotContain("embedding_model_version");
+        assertThat(parameters.getValue()).containsEntry("model", embeddingModelName);
     }
 
     @Test
     @SuppressWarnings({"rawtypes", "unchecked"})
     void insertKeepsSourceProcessingTokenAndVectorsOnTheSameChunkRow() {
+        properties.setEmbeddingModel("embeddinggemma:300m");
+        properties.setEmbeddingDimensions(768);
         when(model.call(any())).thenReturn(response());
         adapter.storeChunks(9L, "attempt", List.of(new ChunkContent("Nội dung quy chế.", 2, 10)));
         var sql = ArgumentCaptor.forClass(String.class);
@@ -90,31 +112,32 @@ class PgVectorKnowledgeChunkAdapterTest {
                         "insert into knowledge_chunks",
                         "source.status = 'PROCESSING'",
                         "source.processing_token = ?",
+                        "source.embedding_model = ?",
                         "for share of source")
-                .doesNotContain("section_title");
+                .doesNotContain("section_title", "embedding_model_version");
         Object[] chunkParameters = (Object[]) parameters.getValue().getFirst();
-        assertThat(chunkParameters).hasSize(12);
-        assertThat(chunkParameters[0]).isEqualTo(9L);
-        assertThat(chunkParameters[4]).isEqualTo(properties.getEmbeddingModel());
-        assertThat(chunkParameters[6]).isEqualTo(10);
-        assertThat(chunkParameters[7]).isEqualTo(2);
-        assertThat(chunkParameters[10]).isEqualTo(9L);
-        assertThat(chunkParameters[11]).isEqualTo("attempt");
+        assertThat(chunkParameters).hasSize(10);
+        assertThat(chunkParameters[0]).isEqualTo(0);
+        assertThat(chunkParameters[1]).isEqualTo("Nội dung quy chế.");
+        assertThat(chunkParameters[3]).isEqualTo(10);
+        assertThat(chunkParameters[4]).isEqualTo(2);
+        assertThat(chunkParameters[7]).isEqualTo(9L);
+        assertThat(chunkParameters[8]).isEqualTo("attempt");
+        assertThat(chunkParameters[9]).isEqualTo(properties.getEmbeddingModel());
         var request = ArgumentCaptor.forClass(EmbeddingRequest.class);
         verify(model).call(request.capture());
-        assertThat(((GoogleGenAiTextEmbeddingOptions) request.getValue().getOptions()).getTaskType())
-                .isEqualTo(GoogleGenAiTextEmbeddingOptions.TaskType.RETRIEVAL_DOCUMENT);
+        assertThat(request.getValue().getInstructions()).containsExactly("title: none | text: Nội dung quy chế.");
     }
 
     @Test
     @SuppressWarnings({"rawtypes", "unchecked"})
     void chunkIndicesAndProcessingIdentityRemainContinuousAcrossEmbeddingBatches() {
         properties.setEmbeddingBatchSize(2);
-        float[] firstVector = new float[768];
+        float[] firstVector = new float[properties.getEmbeddingDimensions()];
         firstVector[0] = 1;
-        float[] secondVector = new float[768];
+        float[] secondVector = new float[properties.getEmbeddingDimensions()];
         secondVector[0] = 2;
-        float[] thirdVector = new float[768];
+        float[] thirdVector = new float[properties.getEmbeddingDimensions()];
         thirdVector[0] = 3;
         when(model.call(any()))
                 .thenReturn(
@@ -136,25 +159,54 @@ class PgVectorKnowledgeChunkAdapterTest {
                 .flatMap(batch -> batch.stream())
                 .map(parameters -> (Object[]) parameters)
                 .toList();
-        assertThat(chunkParameters).extracting(parameters -> parameters[1]).containsExactly(0, 1, 2);
+        assertThat(chunkParameters).extracting(parameters -> parameters[0]).containsExactly(0, 1, 2);
         assertThat(chunkParameters)
-                .extracting(parameters -> parameters[2])
+                .extracting(parameters -> parameters[1])
                 .containsExactly("Quy chế đầu", "Quy chế tiếp", "Quy chế cuối");
         assertThat(chunkParameters).allSatisfy(parameters -> {
-            assertThat(parameters[0]).isEqualTo(9L);
-            assertThat(parameters[10]).isEqualTo(9L);
-            assertThat(parameters[11]).isEqualTo("attempt");
+            assertThat(parameters[7]).isEqualTo(9L);
+            assertThat(parameters[8]).isEqualTo("attempt");
+            assertThat(parameters[9]).isEqualTo(properties.getEmbeddingModel());
         });
         for (int index = 0; index < chunkParameters.size(); index++) {
-            assertThat((String) chunkParameters.get(index)[3]).startsWith("[" + (index + 1) + ".0,");
+            assertThat((String) chunkParameters.get(index)[2]).startsWith("[" + (index + 1) + ".0,");
         }
+    }
+
+    @Test
+    void invalidVectorDimensionsAreRejectedBeforeWritingAChunk() {
+        var wrongVector = new float[768];
+        wrongVector[0] = 1;
+        when(model.call(any())).thenReturn(new EmbeddingResponse(List.of(new Embedding(wrongVector, 0))));
+
+        assertThatThrownBy(() -> adapter.storeChunks(9L, "attempt", List.of(new ChunkContent("Quy chế", 1, 10))))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("Số chiều vector");
+
+        verifyNoInteractions(jdbc);
+    }
+
+    @Test
+    void completeIndexRequiresTheConfiguredSourceModelAndMatchingChunkDimension() {
+        when(jdbc.queryForObject(anyString(), eq(Boolean.class), eq(1024), eq(9L), eq("bge-m3")))
+                .thenReturn(true);
+        assertThat(adapter.hasCompleteIndex(9L)).isTrue();
+
+        var sql = ArgumentCaptor.forClass(String.class);
+        verify(jdbc).queryForObject(sql.capture(), eq(Boolean.class), eq(1024), eq(9L), eq("bge-m3"));
+        assertThat(sql.getValue())
+                .contains(
+                        "source.embedding_model = ?",
+                        "chunk.embedding_model = source.embedding_model",
+                        "vector_dims(chunk.embedding) = ?")
+                .doesNotContain("embedding_model_version");
     }
 
     @Test
     void logsWrappedProviderStatusWithoutDocumentOrExceptionContentAndDoesNotWriteChunks() {
         String privateDocumentContent = "Nội dung tài liệu không được ghi vào log";
         String privateProviderContent = "Nội dung phản hồi provider không được ghi vào log";
-        var providerFailure = new ApiException(429, "RESOURCE_EXHAUSTED", privateProviderContent);
+        var providerFailure = new HttpClientErrorException(HttpStatus.TOO_MANY_REQUESTS, privateProviderContent);
         var embeddingFailure = new IllegalStateException(privateProviderContent, providerFailure);
         when(model.call(any())).thenThrow(embeddingFailure);
 
@@ -171,7 +223,7 @@ class PgVectorKnowledgeChunkAdapterTest {
                             "chunkOffset=0",
                             "chunkCount=1",
                             "httpStatus=429",
-                            "rootCauseType=com.google.genai.errors.ApiException")
+                            "rootCauseType=org.springframework.web.client.HttpClientErrorException")
                     .doesNotContain(privateDocumentContent, privateProviderContent);
             assertThat(event.getThrowableProxy()).isNull();
         });
@@ -199,7 +251,7 @@ class PgVectorKnowledgeChunkAdapterTest {
     }
 
     private EmbeddingResponse response() {
-        float[] vector = new float[768];
+        float[] vector = new float[properties.getEmbeddingDimensions()];
         vector[0] = 1;
         return new EmbeddingResponse(List.of(new Embedding(vector, 0)));
     }
