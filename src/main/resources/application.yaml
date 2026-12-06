@@ -112,6 +112,20 @@ notification:
     login-url: ${NOTIFICATION_MAIL_LOGIN_URL:}
     support-email: ${NOTIFICATION_MAIL_SUPPORT_EMAIL:}
 
+telemetry:
+  outbox:
+    # Công tắc chỉ điều khiển relay. Sự kiện đã phát trong transaction vẫn được lưu.
+    enabled: ${TELEMETRY_OUTBOX_ENABLED:false}
+    source: ${TELEMETRY_SOURCE:eduhub-system}
+    base-url: ${TELEMETRY_BASE_URL:}
+    api-key: ${TELEMETRY_API_KEY:}
+    connect-timeout: ${TELEMETRY_CONNECT_TIMEOUT:5s}
+    read-timeout: ${TELEMETRY_READ_TIMEOUT:10s}
+    fixed-delay: ${TELEMETRY_OUTBOX_FIXED_DELAY:5s}
+    batch-size: ${TELEMETRY_OUTBOX_BATCH_SIZE:50}
+    max-attempts: ${TELEMETRY_OUTBOX_MAX_ATTEMPTS:5}
+    retry-delays: ${TELEMETRY_OUTBOX_RETRY_DELAYS:}
+
 enrollment:
   grading:
     # Ví dụ 14d, 30d, 12h; 0 để khóa ngay. Đổi cấu hình chỉ áp dụng lượt công bố mới sau khi khởi động lại.
