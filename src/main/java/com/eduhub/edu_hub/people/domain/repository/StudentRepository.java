@@ -33,6 +33,9 @@ public interface StudentRepository extends JpaRepository<Student, Long>, JpaSpec
     @Query("select student.fullName from Student student where student.userId = :userId and student.deleted = false")
     Optional<String> findFullNameByUserId(@Param("userId") Long userId);
 
+    @Query("select student.studentCode from Student student where student.userId = :userId and student.deleted = false")
+    Optional<String> findStudentCodeByUserId(@Param("userId") Long userId);
+
     @Query(
             "select new com.eduhub.edu_hub.people.api.dto.response.AccountProfileContactResponse(student.fullName, student.phone) "
                     + "from Student student where student.userId = :userId and student.deleted = false")

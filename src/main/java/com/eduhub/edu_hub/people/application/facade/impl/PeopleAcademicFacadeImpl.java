@@ -6,6 +6,7 @@ import com.eduhub.edu_hub.people.application.exception.StudentProfileException;
 import com.eduhub.edu_hub.people.application.facade.PeopleFacade;
 import com.eduhub.edu_hub.people.domain.repository.StudentRepository;
 import com.eduhub.edu_hub.shared.exception.ErrorCode;
+import java.util.Optional;
 import java.util.Set;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
@@ -17,6 +18,11 @@ import org.springframework.transaction.annotation.Transactional;
 public class PeopleAcademicFacadeImpl implements PeopleFacade.Academic {
     private final StudentRepository studentRepository;
     private final CurriculumFacade.ReferenceData curriculumReferenceData;
+
+    @Override
+    public Optional<String> findStudentCodeByUserId(Long userId) {
+        return studentRepository.findStudentCodeByUserId(userId);
+    }
 
     @Override
     public StudentAcademicProfileResponse findStudentByUserId(Long userId) {

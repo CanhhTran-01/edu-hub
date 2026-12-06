@@ -19,12 +19,14 @@ import com.eduhub.edu_hub.aiassistant.application.exception.AiAssistantException
 import com.eduhub.edu_hub.aiassistant.application.port.AiAdvisorModelPort.ConversationMessage;
 import com.eduhub.edu_hub.aiassistant.application.service.*;
 import com.eduhub.edu_hub.aiassistant.application.service.AdvisorChatExecution.AdvisorExecutionStoppedException;
+import com.eduhub.edu_hub.aiassistant.application.service.AdvisorChatExecution.ModelUsage;
 import com.eduhub.edu_hub.aiassistant.domain.enums.AdvisorRequestState;
 import com.eduhub.edu_hub.aiassistant.infrastructure.config.AiAdvisorProperties;
 import com.eduhub.edu_hub.enrollment.api.dto.response.MinimumExamScoreResponse;
 import com.eduhub.edu_hub.enrollment.domain.enums.MinimumExamScoreStatus;
 import com.eduhub.edu_hub.shared.exception.ErrorCode;
 import java.math.BigDecimal;
+import java.net.SocketTimeoutException;
 import java.time.*;
 import java.util.*;
 import org.junit.jupiter.api.BeforeEach;
@@ -35,6 +37,8 @@ import org.junit.jupiter.params.provider.NullAndEmptySource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.springframework.ai.chat.messages.*;
+import org.springframework.ai.chat.metadata.ChatResponseMetadata;
+import org.springframework.ai.chat.metadata.DefaultUsage;
 import org.springframework.ai.chat.model.*;
 import org.springframework.ai.chat.prompt.ChatOptions;
 import org.springframework.ai.chat.prompt.Prompt;
@@ -160,12 +164,14 @@ class SpringAiAdvisorModelAdapterTest {
     @Test
     void missingKnowledgeQueryIsRejectedAfterFrameworkNormalizesNullArguments() {
         // Spring AI chuẩn hóa arguments null thành {}; tool tra cứu vẫn phải từ chối vì thiếu query.
+        var observedExecution = spy(execution);
         when(model.call(any(Prompt.class)))
                 .thenReturn(responseWithTool("k1", "searchAcademicKnowledge", null), finalResponse());
 
-        assertThat(adapter.answer(execution, List.of()).content()).isEqualTo("Đã tra cứu.");
+        assertThat(adapter.answer(observedExecution, List.of()).content()).isEqualTo("Đã tra cứu.");
 
         verifyNoInteractions(tools);
+        verify(observedExecution, never()).recordToolCallStarted(anyString());
         assertThat(eventNames).isEmpty();
         var prompts = ArgumentCaptor.forClass(Prompt.class);
         verify(model, times(2)).call(prompts.capture());
@@ -467,13 +473,17 @@ class SpringAiAdvisorModelAdapterTest {
 
     @Test
     void businessFailureFromAnnotatedToolKeepsItsOriginalCodeAndAllowsTheModelToContinue() {
-        when(tools.getAcademicProfile(execution))
+        var observedExecution = spy(execution);
+        when(tools.getAcademicProfile(observedExecution))
                 .thenThrow(new AiAssistantException(ErrorCode.ENROLLMENT_DATA_INCOMPLETE));
         when(model.call(any(Prompt.class)))
                 .thenReturn(responseWithTool("p1", "getAcademicProfile", "{}"), finalResponse());
 
-        assertThat(adapter.answer(execution, List.of()).content()).isEqualTo("Đã tra cứu.");
+        assertThat(adapter.answer(observedExecution, List.of()).content()).isEqualTo("Đã tra cứu.");
 
+        var callOrder = inOrder(observedExecution, tools);
+        callOrder.verify(observedExecution).recordToolCallStarted("getAcademicProfile");
+        callOrder.verify(tools).getAcademicProfile(observedExecution);
         assertThat(eventNames).containsExactly("tool.started", "tool.failed", "agent.synthesizing");
         assertThat(((Map<?, ?>) events.get(1).data()).get("code"))
                 .isEqualTo(ErrorCode.ENROLLMENT_DATA_INCOMPLETE.getCode());
@@ -498,12 +508,14 @@ class SpringAiAdvisorModelAdapterTest {
 
     @Test
     void repeatedCallsStopBeforeExceedingToolBudget() {
+        var observedExecution = spy(execution);
         when(model.call(any(Prompt.class))).thenReturn(responseWithTool("p1", "getAcademicProfile", "{}"));
-        assertThatThrownBy(() -> adapter.answer(execution, List.of()))
+        assertThatThrownBy(() -> adapter.answer(observedExecution, List.of()))
                 .isInstanceOf(AdvisorExecutionStoppedException.class);
-        verify(tools, times(2)).getAcademicProfile(execution);
+        verify(tools, times(2)).getAcademicProfile(observedExecution);
+        verify(observedExecution, times(2)).recordToolCallStarted("getAcademicProfile");
         verify(model, times(3)).call(any(Prompt.class));
-        assertThat(execution.getStatus().state()).isEqualTo(AdvisorRequestState.LIMIT_REACHED);
+        assertThat(observedExecution.getStatus().state()).isEqualTo(AdvisorRequestState.LIMIT_REACHED);
         assertThat(eventNames.getLast()).isEqualTo("agent.limit_reached");
     }
 
@@ -604,6 +616,40 @@ class SpringAiAdvisorModelAdapterTest {
         when(model.call(any(Prompt.class)))
                 .thenReturn(new ChatResponse(List.of(new Generation(new AssistantMessage(comment)))));
         assertThatThrownBy(() -> adapter.commentOnSimulation("{}")).isInstanceOf(AiAssistantException.class);
+    }
+
+    @Test
+    void capturesOllamaUsageEvenWhenChatWasCancelledWhileTheModelWasRunning() {
+        var observedExecution = spy(execution);
+        var totalDuration = Duration.ofMillis(1200);
+        var evalDuration = Duration.ofMillis(600);
+        var response = new ChatResponse(
+                finalResponse().getResults(),
+                ChatResponseMetadata.builder()
+                        .usage(new DefaultUsage(20, 7))
+                        .keyValue("total-duration", totalDuration)
+                        .keyValue("eval-duration", evalDuration)
+                        .build());
+        when(model.call(any(Prompt.class))).thenAnswer(invocation -> {
+            observedExecution.cancel("USER_REQUEST");
+            return response;
+        });
+
+        assertThatThrownBy(() -> adapter.answer(observedExecution, List.of()))
+                .isInstanceOf(AdvisorExecutionStoppedException.class);
+
+        verify(observedExecution).recordModelUsage(new ModelUsage(20, 7, totalDuration, evalDuration));
+    }
+
+    @Test
+    void recordsWrappedModelTransportTimeoutAndPropagatesTheFailure() {
+        var observedExecution = spy(execution);
+        var failure = new IllegalStateException("Không gọi được model", new SocketTimeoutException());
+        when(model.call(any(Prompt.class))).thenThrow(failure);
+
+        assertThatThrownBy(() -> adapter.answer(observedExecution, List.of())).isSameAs(failure);
+
+        verify(observedExecution).recordModelTimeout();
     }
 
     private ChatResponse finalResponse() {

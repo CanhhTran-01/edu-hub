@@ -24,6 +24,8 @@ import org.springframework.security.oauth2.jwt.Jwt;
  * Cùng một khóa bảo vệ hủy và chốt lịch sử, không giữ khóa này trong lúc gọi model hoặc tool.
  */
 public final class AdvisorChatExecution {
+    static final String DEADLINE_STOP_REASON = "DEADLINE";
+
     // Định danh request và thông tin người dùng
     @Getter
     private final UUID requestId = UUID.randomUUID();
@@ -70,7 +72,7 @@ public final class AdvisorChatExecution {
 
     // Quản lý vòng đời, trạng thái kết thúc và lỗi của request
     private AdvisorRequestState state = AdvisorRequestState.RUNNING;
-    private LocalDateTime finishedAt;
+    private Instant finishedInstant;
     private String stopReason;
     private Integer errorCode;
 
@@ -80,6 +82,10 @@ public final class AdvisorChatExecution {
     private int toolCalls;
     private boolean hasToolResultsSinceLastModelCall;
     private int reservedTokens;
+
+    private final List<ModelUsage> reportedModelUsages = new ArrayList<>();
+    private final List<StartedToolCall> startedToolCalls = new ArrayList<>();
+    private boolean modelTimedOut;
 
     // Lưu hồ sơ học tập và phản hồi của AI
     private AdvisorAcademicProfileResponse academicProfile;
@@ -301,7 +307,7 @@ public final class AdvisorChatExecution {
     public synchronized void checkCanContinue() {
         if (state != AdvisorRequestState.RUNNING) throw new AdvisorExecutionStoppedException();
         if (!clock.instant().isBefore(deadline)) {
-            limit("DEADLINE");
+            limit(DEADLINE_STOP_REASON);
             throw new AdvisorExecutionStoppedException();
         }
         if (Thread.currentThread().isInterrupted()) {
@@ -330,6 +336,33 @@ public final class AdvisorChatExecution {
         reservedTokens += (int) reservation;
     }
 
+    public synchronized void recordModelUsage(ModelUsage usage) {
+        // Phản hồi của model đến sau khi lượt bị hủy vẫn có thể chứa số token đã dùng.
+        reportedModelUsages.add(usage);
+    }
+
+    public synchronized void recordModelTimeout() {
+        modelTimedOut = true;
+    }
+
+    synchronized ChatUsageSnapshot snapshotChatUsage() {
+        if (modelCalls == 0 || finishedInstant == null) return null;
+        return new ChatUsageSnapshot(
+                requestId,
+                userId,
+                chatModel,
+                thinkingEnabled,
+                finishedInstant,
+                state,
+                stopReason,
+                errorCode,
+                modelCalls,
+                toolCalls,
+                modelTimedOut,
+                List.copyOf(reportedModelUsages),
+                List.copyOf(startedToolCalls));
+    }
+
     public synchronized void startTool(String toolCallId, String toolName, String canonicalArguments, String label) {
         checkCanContinue();
         String signature = toolName + ":" + canonicalArguments;
@@ -342,6 +375,11 @@ public final class AdvisorChatExecution {
         toolCalls++;
         identicalToolCalls.put(signature, identicalCount + 1);
         publish("tool.started", Map.of("toolCallId", toolCallId, "toolName", toolName, "displayMessage", label));
+    }
+
+    public synchronized void recordToolCallStarted(String toolName) {
+        // Chốt giờ ngay trước khi chạy callback để lượt lỗi hoặc hủy vẫn giữ mốc bắt đầu thực tế.
+        startedToolCalls.add(new StartedToolCall(UUID.randomUUID(), toolName, clock.instant()));
     }
 
     public synchronized void completeTool(String toolCallId, String toolName) {
@@ -396,7 +434,7 @@ public final class AdvisorChatExecution {
         // nếu hủy thắng trước đó, supplier không được gọi và không có lượt trả lời thành công muộn.
         response = saveExchange.get();
         state = AdvisorRequestState.COMPLETED;
-        finishedAt = LocalDateTime.now(clock);
+        finishedInstant = clock.instant();
         stopReason = "COMPLETED";
         cancelScheduledTasks();
         writeCompletedComponents();
@@ -480,7 +518,7 @@ public final class AdvisorChatExecution {
         state = terminalState;
         stopReason = reason;
         errorCode = code;
-        finishedAt = LocalDateTime.now(clock);
+        finishedInstant = clock.instant();
         cancelScheduledTasks();
         writeEvent(
                 eventName,
@@ -528,7 +566,7 @@ public final class AdvisorChatExecution {
                 sessionId,
                 state,
                 LocalDateTime.ofInstant(startedInstant, clock.getZone()),
-                finishedAt,
+                finishedInstant == null ? null : LocalDateTime.ofInstant(finishedInstant, clock.getZone()),
                 sequence,
                 modelCalls,
                 toolCalls,
@@ -538,6 +576,26 @@ public final class AdvisorChatExecution {
                 response,
                 academicProfile);
     }
+
+    public record ModelUsage(
+            Integer promptTokens, Integer completionTokens, Duration totalDuration, Duration evalDuration) {}
+
+    record StartedToolCall(UUID eventId, String toolName, Instant occurredAt) {}
+
+    record ChatUsageSnapshot(
+            UUID requestId,
+            Long userId,
+            String model,
+            boolean thinkingEnabled,
+            Instant finishedAt,
+            AdvisorRequestState state,
+            String stopReason,
+            Integer errorCode,
+            int modelCalls,
+            int toolCalls,
+            boolean modelTimedOut,
+            List<ModelUsage> reportedModelUsages,
+            List<StartedToolCall> startedToolCalls) {}
 
     @FunctionalInterface
     public interface EventWriter {

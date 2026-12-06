@@ -24,13 +24,18 @@ import com.eduhub.edu_hub.aiassistant.application.port.AiAdvisorModelPort;
 import com.eduhub.edu_hub.aiassistant.application.port.AiAdvisorModelPort.*;
 import com.eduhub.edu_hub.aiassistant.application.service.AdvisorChatExecution;
 import com.eduhub.edu_hub.aiassistant.application.service.AdvisorChatExecution.AdvisorExecutionStoppedException;
+import com.eduhub.edu_hub.aiassistant.application.service.AdvisorChatExecution.ModelUsage;
 import com.eduhub.edu_hub.aiassistant.application.service.AdvisorToolService;
 import com.eduhub.edu_hub.aiassistant.domain.policy.AiContentPolicy;
 import com.eduhub.edu_hub.aiassistant.infrastructure.config.AiAdvisorProperties;
 import com.eduhub.edu_hub.enrollment.api.dto.response.MinimumExamScoreResponse;
 import com.eduhub.edu_hub.shared.exception.BaseException;
 import com.eduhub.edu_hub.shared.exception.ErrorCode;
+import java.net.SocketTimeoutException;
+import java.net.http.HttpTimeoutException;
+import java.time.Duration;
 import java.util.*;
+import java.util.concurrent.TimeoutException;
 import org.jspecify.annotations.NonNull;
 import org.springframework.ai.chat.messages.*;
 import org.springframework.ai.chat.model.*;
@@ -157,13 +162,49 @@ public class SpringAiAdvisorModelAdapter implements AiAdvisorModelPort {
     private ChatResponse callModel(
             AdvisorChatExecution execution, Prompt prompt, List<ToolCallback> tools, boolean offerTools) {
         execution.beforeModelCall(serializeBudgetContext(prompt.getInstructions(), offerTools ? tools : List.of()));
-        ChatResponse modelResponse = chatModel.call(prompt);
+        ChatResponse modelResponse;
+        try {
+            modelResponse = chatModel.call(prompt);
+        } catch (RuntimeException exception) {
+            if (isModelTimeout(exception)) execution.recordModelTimeout();
+            throw exception;
+        }
+        recordModelUsage(execution, modelResponse);
         execution.checkCanContinue();
         // 6. Kiểm tra tính hợp lệ của Model Response.
         // NOTE: Annotation của SDK không thay kiểm tra runtime tại ranh giới nhận dữ liệu bên ngoài.
         if (modelResponse == null || modelResponse.getResults().isEmpty())
             throw new AiAssistantException(ErrorCode.AI_SERVICE_UNAVAILABLE);
         return modelResponse;
+    }
+
+    private void recordModelUsage(AdvisorChatExecution execution, ChatResponse response) {
+        if (response == null || response.getMetadata() == null) return;
+        var metadata = response.getMetadata();
+        var usage = metadata.getUsage();
+        execution.recordModelUsage(new ModelUsage(
+                usage == null ? null : reportedTokenCount(usage.getPromptTokens()),
+                usage == null ? null : reportedTokenCount(usage.getCompletionTokens()),
+                reportedDuration(metadata.get("total-duration")),
+                reportedDuration(metadata.get("eval-duration"))));
+    }
+
+    private Integer reportedTokenCount(Integer tokenCount) {
+        // SDK Ollama cũng trả 0 khi thiếu bộ đếm, nên chỉ gửi số dương đã đo được.
+        return tokenCount != null && tokenCount > 0 ? tokenCount : null;
+    }
+
+    private Duration reportedDuration(Object metadataDuration) {
+        return metadataDuration instanceof Duration duration && duration.isPositive() ? duration : null;
+    }
+
+    private boolean isModelTimeout(Throwable failure) {
+        for (Throwable cause = failure; cause != null; cause = cause.getCause()) {
+            if (cause instanceof HttpTimeoutException
+                    || cause instanceof SocketTimeoutException
+                    || cause instanceof TimeoutException) return true;
+        }
+        return false;
     }
 
     private List<Message> executeModelTools(
@@ -433,6 +474,7 @@ public class SpringAiAdvisorModelAdapter implements AiAdvisorModelPort {
         private String executeToolCall(String traceCallId, String toolName, String canonicalArguments) {
             // 4. Thực thi Tool tương ứng để lấy dữ liệu học vụ.
             try {
+                execution.recordToolCallStarted(toolName);
                 // 5. Kiểm tra trạng thái, serialize kết quả và ghi nhận Tool hoàn thành.
                 String toolJson = toolCallback.call(canonicalArguments);
                 execution.checkCanContinue();

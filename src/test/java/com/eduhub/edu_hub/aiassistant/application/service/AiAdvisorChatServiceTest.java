@@ -21,6 +21,7 @@ import com.eduhub.edu_hub.aiassistant.api.dto.response.AdvisorChatConfigResponse
 import com.eduhub.edu_hub.aiassistant.api.dto.response.ChatResponse;
 import com.eduhub.edu_hub.aiassistant.application.exception.AiAssistantException;
 import com.eduhub.edu_hub.aiassistant.application.port.*;
+import com.eduhub.edu_hub.aiassistant.application.service.AdvisorChatExecution.ModelUsage;
 import com.eduhub.edu_hub.aiassistant.domain.enums.AdvisorRequestState;
 import com.eduhub.edu_hub.aiassistant.infrastructure.adapter.AiTokenCounter;
 import com.eduhub.edu_hub.aiassistant.infrastructure.adapter.OllamaChatModelCatalog;
@@ -28,8 +29,10 @@ import com.eduhub.edu_hub.aiassistant.infrastructure.config.*;
 import com.eduhub.edu_hub.enrollment.api.dto.response.MinimumExamScoreResponse;
 import com.eduhub.edu_hub.enrollment.domain.enums.MinimumExamScoreStatus;
 import com.eduhub.edu_hub.identity.api.dto.response.UserInfoResponse;
+import com.eduhub.edu_hub.people.application.facade.PeopleFacade;
 import com.eduhub.edu_hub.scheduling.api.dto.response.SemesterResponse;
 import com.eduhub.edu_hub.shared.exception.ErrorCode;
+import com.eduhub.edu_hub.shared.outbox.TelemetryEvent;
 import java.math.BigDecimal;
 import java.time.*;
 import java.util.*;
@@ -37,6 +40,8 @@ import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.Semaphore;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.core.task.AsyncTaskExecutor;
 import org.springframework.scheduling.TaskScheduler;
 import org.springframework.security.oauth2.jwt.Jwt;
@@ -45,6 +50,8 @@ class AiAdvisorChatServiceTest {
     AiAccessService access = mock(AiAccessService.class);
     ChatHistoryService history = mock(ChatHistoryService.class);
     AiAdvisorModelPort model = mock(AiAdvisorModelPort.class);
+    ApplicationEventPublisher telemetryEvents = mock(ApplicationEventPublisher.class);
+    PeopleFacade.Academic peopleAcademic = mock(PeopleFacade.Academic.class);
     OllamaChatModelCatalog modelCatalog = mock(OllamaChatModelCatalog.class);
     AiQuestionRateLimiter limiter = mock(AiQuestionRateLimiter.class);
     AiTokenCounter counter = mock(AiTokenCounter.class);
@@ -65,6 +72,7 @@ class AiAdvisorChatServiceTest {
     void prepare() {
         when(clock.instant()).thenReturn(Instant.parse("2026-11-25T17:00:00Z"));
         when(clock.getZone()).thenReturn(ZoneId.of("Asia/Ho_Chi_Minh"));
+        when(peopleAcademic.findStudentCodeByUserId(7L)).thenReturn(Optional.of("CT070101"));
         ragSettings.setFallbackMessage("Chưa đủ căn cứ.");
         when(modelCatalog.findChatModel(settings.getDefaultChatModel()))
                 .thenReturn(Optional.of(new ChatModelResponse(settings.getDefaultChatModel(), true)));
@@ -103,6 +111,7 @@ class AiAdvisorChatServiceTest {
                 access,
                 history,
                 model,
+                new AiUsageTelemetryPublisher(telemetryEvents, peopleAcademic),
                 modelCatalog,
                 limiter,
                 settings,
@@ -112,6 +121,174 @@ class AiAdvisorChatServiceTest {
                 executor,
                 scheduler,
                 capacity);
+    }
+
+    @Test
+    void publishesOneChatUsageEventWithStudentCodeAndTotalsAcrossModelCalls() {
+        when(model.answer(any(), anyList())).thenAnswer(invocation -> {
+            AdvisorChatExecution execution = invocation.getArgument(0);
+            execution.beforeModelCall("context");
+            execution.recordModelUsage(new ModelUsage(20, 12, Duration.ofMillis(1500), Duration.ofMillis(600)));
+            execution.beforeModelCall("context");
+            execution.recordModelUsage(new ModelUsage(45, 8, Duration.ofMillis(750), Duration.ofMillis(400)));
+            return new AiAdvisorModelPort.Answer("Xin chào", List.of());
+        });
+
+        var execution = start(request());
+        workers.removeFirst().run();
+
+        var event = captureUsageEvent();
+        assertThat(event.eventId()).isEqualTo(execution.getRequestId());
+        assertThat(event.traceId()).isEqualTo(execution.getRequestId().toString());
+        assertThat(event.eventType()).isEqualTo("ai.usage");
+        assertThat(event.schemaVersion()).isEqualTo(1);
+        assertThat(event.occurredAt()).isEqualTo(clock.instant());
+        assertThat(event.payload().get("userId")).isEqualTo("CT070101");
+        assertThat(event.payload().get("feature")).isEqualTo("chat");
+        assertThat(event.payload().get("model")).isEqualTo(execution.getChatModel());
+        assertThat(event.payload().get("status")).isEqualTo("SUCCESS");
+        assertThat(event.payload().get("promptTokens")).isEqualTo(65L);
+        assertThat(event.payload().get("completionTokens")).isEqualTo(20L);
+        assertThat(event.payload().get("totalDurationMs")).isEqualTo(2250L);
+        assertThat(event.payload().get("evalDurationMs")).isEqualTo(1000L);
+        assertThat(event.payload().get("tokensPerSecond")).isEqualTo(20.0);
+        assertThat(event.payload().get("extra"))
+                .isEqualTo(Map.of(
+                        "modelCalls",
+                        2,
+                        "toolCalls",
+                        0,
+                        "thinking",
+                        execution.isThinkingEnabled(),
+                        "stopReason",
+                        "COMPLETED",
+                        "usageIncomplete",
+                        false));
+        assertThat(event.payload()).doesNotContainKeys("question", "answer", "reservedTokens");
+        verify(peopleAcademic).findStudentCodeByUserId(7L);
+    }
+
+    @Test
+    void publishesEachStartedToolWithItsOwnIdAndTimestampWhenTheTurnIsCancelled() {
+        Instant firstToolStartedAt = clock.instant().plusSeconds(1);
+        Instant secondToolStartedAt = firstToolStartedAt.plusSeconds(1);
+        Instant chatFinishedAt = secondToolStartedAt.plusSeconds(1);
+        when(model.answer(any(), anyList())).thenAnswer(invocation -> {
+            AdvisorChatExecution execution = invocation.getArgument(0);
+            execution.beforeModelCall("context");
+            when(clock.instant()).thenReturn(firstToolStartedAt);
+            execution.startTool("profile-1", "getAcademicProfile", "{}", "Đang tra cứu hồ sơ");
+            execution.recordToolCallStarted("getAcademicProfile");
+            execution.completeTool("profile-1", "getAcademicProfile");
+
+            when(clock.instant()).thenReturn(secondToolStartedAt);
+            execution.startTool("profile-2", "getAcademicProfile", "{}", "Đang tra cứu hồ sơ");
+            execution.recordToolCallStarted("getAcademicProfile");
+
+            when(clock.instant()).thenReturn(chatFinishedAt);
+            execution.cancel("USER_REQUEST");
+            return new AiAdvisorModelPort.Answer("Kết quả đến muộn.", List.of());
+        });
+
+        var execution = start(request());
+        workers.removeFirst().run();
+
+        var eventCaptor = ArgumentCaptor.forClass(TelemetryEvent.class);
+        verify(telemetryEvents, times(3)).publishEvent(eventCaptor.capture());
+        var publishedEvents = eventCaptor.getAllValues();
+        assertThat(publishedEvents).extracting(TelemetryEvent::eventId).doesNotHaveDuplicates();
+        assertThat(publishedEvents)
+                .extracting(TelemetryEvent::traceId)
+                .containsOnly(execution.getRequestId().toString());
+        assertThat(publishedEvents).extracting(TelemetryEvent::schemaVersion).containsOnly(1);
+
+        var usageEvent = publishedEvents.stream()
+                .filter(event -> event.eventType().equals("ai.usage"))
+                .findFirst()
+                .orElseThrow();
+        assertThat(usageEvent.eventId()).isEqualTo(execution.getRequestId());
+        assertThat(usageEvent.occurredAt()).isEqualTo(chatFinishedAt);
+        assertThat(usageEvent.payload().get("status")).isEqualTo("CANCELLED");
+
+        var toolEvents = publishedEvents.stream()
+                .filter(event -> event.eventType().equals("ai.tool_call"))
+                .toList();
+        assertThat(toolEvents)
+                .extracting(TelemetryEvent::occurredAt)
+                .containsExactly(firstToolStartedAt, secondToolStartedAt);
+        toolEvents.forEach(event -> assertThat(event.payload()).isEqualTo(Map.of("toolName", "getAcademicProfile")));
+    }
+
+    @Test
+    void keepsMeasuredUsageWhenDeadlineStopsTheNextModelCall() {
+        when(model.answer(any(), anyList())).thenAnswer(invocation -> {
+            AdvisorChatExecution execution = invocation.getArgument(0);
+            execution.beforeModelCall("context");
+            execution.recordModelUsage(new ModelUsage(24, 5, Duration.ofMillis(900), Duration.ofMillis(400)));
+            execution.beforeModelCall("context");
+            execution.limit(AdvisorChatExecution.DEADLINE_STOP_REASON);
+            return new AiAdvisorModelPort.Answer("Kết quả đến sau hạn.", List.of());
+        });
+
+        var execution = start(request());
+        workers.removeFirst().run();
+
+        var payload = captureUsageEvent().payload();
+        assertThat(execution.getStatus().state()).isEqualTo(AdvisorRequestState.LIMIT_REACHED);
+        assertThat(payload.get("status")).isEqualTo("TIMEOUT");
+        assertThat(payload.get("errorMessage")).isEqualTo("DEADLINE");
+        assertThat(payload.get("promptTokens")).isEqualTo(24L);
+        assertThat(payload.get("completionTokens")).isEqualTo(5L);
+        assertThat(payload).doesNotContainKey("tokensPerSecond");
+        assertThat(((Map<?, ?>) payload.get("extra")).get("usageIncomplete")).isEqualTo(true);
+    }
+
+    @Test
+    void publishesTimeoutWithoutStudentCodeOrUsageWhenTheyAreUnavailable() {
+        when(peopleAcademic.findStudentCodeByUserId(7L)).thenReturn(Optional.empty());
+        when(model.answer(any(), anyList())).thenAnswer(invocation -> {
+            AdvisorChatExecution execution = invocation.getArgument(0);
+            execution.beforeModelCall("context");
+            execution.recordModelTimeout();
+            throw new AiAssistantException(ErrorCode.AI_SERVICE_UNAVAILABLE);
+        });
+
+        var execution = start(request());
+        workers.removeFirst().run();
+
+        var payload = captureUsageEvent().payload();
+        assertThat(execution.getStatus().state()).isEqualTo(AdvisorRequestState.FAILED);
+        assertThat(payload.get("status")).isEqualTo("TIMEOUT");
+        assertThat(payload.get("errorMessage")).isEqualTo("MODEL_TIMEOUT");
+        assertThat(payload)
+                .doesNotContainKeys(
+                        "userId",
+                        "promptTokens",
+                        "completionTokens",
+                        "totalDurationMs",
+                        "evalDurationMs",
+                        "tokensPerSecond");
+        assertThat(((Map<?, ?>) payload.get("extra")).get("usageIncomplete")).isEqualTo(true);
+    }
+
+    @Test
+    void keepsSuccessfulChatAndReleasesWorkerCapacityIfRecordingUsageFails() {
+        when(model.answer(any(), anyList())).thenAnswer(invocation -> {
+            AdvisorChatExecution execution = invocation.getArgument(0);
+            execution.beforeModelCall("context");
+            return new AiAdvisorModelPort.Answer("Xin chào", List.of());
+        });
+        doThrow(new IllegalStateException("Không lưu được outbox"))
+                .when(telemetryEvents)
+                .publishEvent(any(TelemetryEvent.class));
+
+        var execution = start(request());
+        workers.removeFirst().run();
+
+        assertThat(execution.getStatus().state()).isEqualTo(AdvisorRequestState.COMPLETED);
+        assertThat(events).contains("agent.completed");
+        assertThat(capacity.availablePermits()).isEqualTo(settings.getMaximumConcurrentRequests());
+        captureUsageEvent();
     }
 
     @Test
@@ -200,7 +377,9 @@ class AiAdvisorChatServiceTest {
     void resultArrivingAfterCancellationDoesNotBecomeSuccessfulHistory() {
         when(model.answer(any(), anyList())).thenAnswer(invocation -> {
             AdvisorChatExecution execution = invocation.getArgument(0);
+            execution.beforeModelCall("context");
             execution.cancel("USER_REQUEST");
+            execution.recordModelUsage(new ModelUsage(17, 4, null, null));
             return new AiAdvisorModelPort.Answer("Kết quả đến muộn.", List.of());
         });
         var execution = start(request());
@@ -208,6 +387,9 @@ class AiAdvisorChatServiceTest {
         assertThat(execution.getStatus().state()).isEqualTo(AdvisorRequestState.CANCELLED);
         verify(history, never()).recordExchange(any(), any(), anyString(), anyString(), anyList());
         assertThat(events).containsExactly("agent.started", "agent.cancelled");
+        var payload = captureUsageEvent().payload();
+        assertThat(payload.get("status")).isEqualTo("CANCELLED");
+        assertThat(payload.get("promptTokens")).isEqualTo(17L);
     }
 
     @Test
@@ -386,6 +568,12 @@ class AiAdvisorChatServiceTest {
         workers.removeFirst().run();
         when(clock.instant()).thenReturn(Instant.parse("2026-11-25T17:11:00Z"));
         assertNotFound(() -> service.findRequestStatus(principal, execution.getRequestId()));
+    }
+
+    private TelemetryEvent captureUsageEvent() {
+        var event = ArgumentCaptor.forClass(TelemetryEvent.class);
+        verify(telemetryEvents).publishEvent(event.capture());
+        return event.getValue();
     }
 
     private AdvisorChatExecution start(AdvisorChatRequest request) {

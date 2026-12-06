@@ -20,6 +20,9 @@ public interface PeopleFacade {
 
     interface Academic {
         StudentAcademicProfileResponse findStudentByUserId(Long userId);
+
+        /** Chỉ đọc mã số sinh viên của hồ sơ chưa xóa theo User ID đã xác thực. */
+        Optional<String> findStudentCodeByUserId(Long userId);
     }
 
     interface Enrollment {

@@ -1,5 +1,7 @@
 package com.eduhub.edu_hub.aiassistant.application.service;
 
+import static com.eduhub.edu_hub.aiassistant.application.service.AdvisorChatExecution.DEADLINE_STOP_REASON;
+
 import com.eduhub.edu_hub.academic.api.dto.response.AcademicProgressResponse;
 import com.eduhub.edu_hub.academic.api.dto.response.AdvisorAcademicProfileResponse;
 import com.eduhub.edu_hub.academic.api.dto.response.GpaGoalResponse;
@@ -19,6 +21,7 @@ import com.eduhub.edu_hub.aiassistant.application.port.*;
 import com.eduhub.edu_hub.aiassistant.application.port.AiAdvisorModelPort.*;
 import com.eduhub.edu_hub.aiassistant.application.port.KnowledgeChunkPort.RetrievedChunk;
 import com.eduhub.edu_hub.aiassistant.application.service.AdvisorChatExecution.AdvisorExecutionStoppedException;
+import com.eduhub.edu_hub.aiassistant.application.service.AdvisorChatExecution.ChatUsageSnapshot;
 import com.eduhub.edu_hub.aiassistant.domain.policy.AiContentPolicy;
 import com.eduhub.edu_hub.aiassistant.infrastructure.adapter.AiTokenCounter;
 import com.eduhub.edu_hub.aiassistant.infrastructure.adapter.OllamaChatModelCatalog;
@@ -51,6 +54,7 @@ public class AiAdvisorChatService {
     private final AiAccessService accessService;
     private final ChatHistoryService historyService;
     private final AiAdvisorModelPort modelPort;
+    private final AiUsageTelemetryPublisher usagePublisher;
     private final OllamaChatModelCatalog chatModelCatalog;
     private final AiQuestionRateLimiter rateLimiter;
     private final AiAdvisorProperties properties;
@@ -68,6 +72,7 @@ public class AiAdvisorChatService {
             AiAccessService accessService,
             ChatHistoryService historyService,
             AiAdvisorModelPort modelPort,
+            AiUsageTelemetryPublisher usagePublisher,
             OllamaChatModelCatalog chatModelCatalog,
             AiQuestionRateLimiter rateLimiter,
             AiAdvisorProperties properties,
@@ -80,6 +85,7 @@ public class AiAdvisorChatService {
         this.accessService = accessService;
         this.historyService = historyService;
         this.modelPort = modelPort;
+        this.usagePublisher = usagePublisher;
         this.chatModelCatalog = chatModelCatalog;
         this.rateLimiter = rateLimiter;
         this.properties = properties;
@@ -183,7 +189,8 @@ public class AiAdvisorChatService {
         if (!execution.tryScheduleWorker()) return;
         try {
             execution.publish("agent.started", Map.of("clientRequestId", execution.getClientRequestId()));
-            execution.addScheduledTask(scheduler.schedule(() -> execution.limit("DEADLINE"), execution.getDeadline()));
+            execution.addScheduledTask(
+                    scheduler.schedule(() -> execution.limit(DEADLINE_STOP_REASON), execution.getDeadline()));
             execution.addScheduledTask(scheduler.scheduleWithFixedDelay(execution::heartbeat, Duration.ofSeconds(10)));
             executor.execute(() -> executeChat(execution));
         } catch (RuntimeException exception) {
@@ -476,17 +483,37 @@ public class AiAdvisorChatService {
     }
 
     private void finishWorkerExecution(AdvisorChatExecution execution) {
-        // Giữ suất đến khi worker thực sự dừng; cancel SDK có thể chưa giải phóng I/O ngay.
-        releaseActiveRequest(execution);
-        var status = execution.getStatus();
-        log.info(
-                "Lượt Advisor kết thúc: requestId={}, actorId={}, state={}, modelCalls={}, toolCalls={}, reservedTokens={}",
-                status.requestId(),
-                execution.getUserId(),
-                status.state(),
-                status.modelCalls(),
-                status.toolCalls(),
-                status.reservedTokens());
+        try {
+            var status = execution.getStatus();
+            log.info(
+                    "Lượt Advisor kết thúc: requestId={}, actorId={}, state={}, modelCalls={}, toolCalls={}, reservedTokens={}",
+                    status.requestId(),
+                    execution.getUserId(),
+                    status.state(),
+                    status.modelCalls(),
+                    status.toolCalls(),
+                    status.reservedTokens());
+            enqueueChatUsage(execution.snapshotChatUsage());
+        } finally {
+            // Giữ suất đến khi worker thực sự dừng; cancel SDK có thể chưa giải phóng I/O ngay.
+            releaseActiveRequest(execution);
+        }
+    }
+
+    private void enqueueChatUsage(ChatUsageSnapshot chatUsage) {
+        if (chatUsage == null) return;
+        // Hủy hoặc quá hạn có thể ngắt worker. Khôi phục cờ ngắt sau lần ghi outbox.
+        boolean wasInterrupted = Thread.interrupted();
+        try {
+            usagePublisher.publishChatUsage(chatUsage);
+        } catch (RuntimeException exception) {
+            log.warn(
+                    "Không lưu được usage Advisor vào outbox: requestId={}, errorType={}",
+                    chatUsage.requestId(),
+                    exception.getClass().getSimpleName());
+        } finally {
+            if (wasInterrupted) Thread.currentThread().interrupt();
+        }
     }
 
     public AdvisorRequestStatusResponse findRequestStatus(Jwt principal, UUID requestId) {
