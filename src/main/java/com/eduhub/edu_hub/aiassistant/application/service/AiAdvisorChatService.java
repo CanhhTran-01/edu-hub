@@ -11,6 +11,7 @@ import com.eduhub.edu_hub.academic.domain.enums.GpaGoalStatus;
 import com.eduhub.edu_hub.academic.domain.enums.GraduationGoalStatus;
 import com.eduhub.edu_hub.academic.domain.enums.PrerequisiteAnalysisStatus;
 import com.eduhub.edu_hub.aiassistant.api.dto.request.AdvisorChatRequest;
+import com.eduhub.edu_hub.aiassistant.api.dto.response.AdvisorChatConfigResponse;
 import com.eduhub.edu_hub.aiassistant.api.dto.response.AdvisorMessagePayloadResponse;
 import com.eduhub.edu_hub.aiassistant.api.dto.response.AdvisorRequestStatusResponse;
 import com.eduhub.edu_hub.aiassistant.application.exception.AiAssistantException;
@@ -20,6 +21,7 @@ import com.eduhub.edu_hub.aiassistant.application.port.KnowledgeChunkPort.Retrie
 import com.eduhub.edu_hub.aiassistant.application.service.AdvisorChatExecution.AdvisorExecutionStoppedException;
 import com.eduhub.edu_hub.aiassistant.domain.policy.AiContentPolicy;
 import com.eduhub.edu_hub.aiassistant.infrastructure.adapter.AiTokenCounter;
+import com.eduhub.edu_hub.aiassistant.infrastructure.adapter.OllamaChatModelCatalog;
 import com.eduhub.edu_hub.aiassistant.infrastructure.config.*;
 import com.eduhub.edu_hub.enrollment.api.dto.response.MinimumExamScoreResponse;
 import com.eduhub.edu_hub.enrollment.domain.enums.MinimumExamScoreStatus;
@@ -49,6 +51,7 @@ public class AiAdvisorChatService {
     private final AiAccessService accessService;
     private final ChatHistoryService historyService;
     private final AiAdvisorModelPort modelPort;
+    private final OllamaChatModelCatalog chatModelCatalog;
     private final AiQuestionRateLimiter rateLimiter;
     private final AiAdvisorProperties properties;
     private final AiRagProperties ragProperties;
@@ -65,6 +68,7 @@ public class AiAdvisorChatService {
             AiAccessService accessService,
             ChatHistoryService historyService,
             AiAdvisorModelPort modelPort,
+            OllamaChatModelCatalog chatModelCatalog,
             AiQuestionRateLimiter rateLimiter,
             AiAdvisorProperties properties,
             AiRagProperties ragProperties,
@@ -76,6 +80,7 @@ public class AiAdvisorChatService {
         this.accessService = accessService;
         this.historyService = historyService;
         this.modelPort = modelPort;
+        this.chatModelCatalog = chatModelCatalog;
         this.rateLimiter = rateLimiter;
         this.properties = properties;
         this.ragProperties = ragProperties;
@@ -86,15 +91,32 @@ public class AiAdvisorChatService {
         this.capacity = capacity;
     }
 
+    public AdvisorChatConfigResponse findChatConfig(Jwt principal) {
+        accessService.requireStudent(principal);
+        return chatModelCatalog.findChatConfig(properties.getDefaultChatModel(), properties.isThinkDefault());
+    }
+
     public AdvisorChatExecution prepareChat(Jwt principal, AdvisorChatRequest request) {
         Long userId = accessService.requireStudent(principal).getId();
         validateChatRequest(request);
         String question = AiContentPolicy.redactPromptText(AiContentPolicy.normalizeQuestion(request.getMessage()));
         // Ownership được kiểm tra trước khi mở SSE; model không có tham số User ID/Student ID.
         var conversation = historyService.loadConversation(userId, request.getSessionId());
+        var identity = new RequestIdentity(userId, request.getClientRequestId());
         synchronized (this) {
-            var identity = new RequestIdentity(userId, request.getClientRequestId());
-            acquireRequestCapacity(userId, identity);
+            checkRequestAvailability(userId, identity);
+        }
+        // Ollama có thể phản hồi chậm. Kiểm tra model ngoài khóa registry và trước khi mở SSE.
+        var chatModel = resolveChatModel(request.getModel());
+        if (Boolean.TRUE.equals(request.getThink()) && !chatModel.supportsThinking()) {
+            throw new AiAssistantException(
+                    ErrorCode.VALIDATION_ERROR, "think", "Model đã chọn không hỗ trợ bật chế độ suy nghĩ");
+        }
+        boolean thinkingEnabled = chatModel.supportsThinking()
+                && (request.getThink() != null ? request.getThink() : properties.isThinkDefault());
+        synchronized (this) {
+            checkRequestAvailability(userId, identity);
+            if (!capacity.tryAcquire()) throw new AiAssistantException(ErrorCode.AI_ADVISOR_CAPACITY_EXCEEDED);
             try {
                 rateLimiter.consumeQuestionAllowance(userId);
                 var execution = new AdvisorChatExecution(
@@ -103,6 +125,8 @@ public class AiAdvisorChatService {
                         principal,
                         question,
                         conversation,
+                        chatModel.name(),
+                        thinkingEnabled,
                         properties,
                         tokenCounter,
                         clock);
@@ -117,6 +141,21 @@ public class AiAdvisorChatService {
         }
     }
 
+    private AdvisorChatConfigResponse.ChatModelResponse resolveChatModel(String requestedModel) {
+        if (requestedModel != null && requestedModel.isBlank()) {
+            throw new AiAssistantException(ErrorCode.VALIDATION_ERROR, "model", "Model không được để trống");
+        }
+        String modelName = requestedModel == null ? properties.getDefaultChatModel() : requestedModel;
+        return chatModelCatalog
+                .findChatModel(modelName)
+                .orElseThrow(() -> requestedModel == null
+                        ? new AiAssistantException(ErrorCode.AI_SERVICE_UNAVAILABLE)
+                        : new AiAssistantException(
+                                ErrorCode.VALIDATION_ERROR,
+                                "model",
+                                "Model chưa cài hoặc không phù hợp với trợ lý học vụ"));
+    }
+
     private void validateChatRequest(AdvisorChatRequest request) {
         if (request == null
                 || request.getClientRequestId() == null
@@ -127,17 +166,17 @@ public class AiAdvisorChatService {
             throw new AiAssistantException(ErrorCode.VALIDATION_ERROR);
     }
 
-    private void acquireRequestCapacity(Long userId, RequestIdentity identity) {
-        // Kiểm tra registry và nhận suất trong cùng khóa của prepareChat để giữ giới hạn đồng thời.
+    private void checkRequestAvailability(Long userId, RequestIdentity identity) {
+        // Kiểm tra trước và sau I/O để giữ mã lỗi request trùng và tránh nhận hai lượt cùng sinh viên.
         removeExpiredRequests();
         UUID previousRequestId = requestIdsByClientIdentity.get(identity);
         if (previousRequestId != null) throw conflictingRequest(previousRequestId);
         var active = activeRequestsByUserId.get(userId);
         if (active != null) throw conflictingRequest(active.getRequestId());
         if (activeRequestsByUserId.size() >= properties.getMaximumConcurrentRequests()
-                || requestsById.size() >= properties.getMaximumTrackedRequests())
+                || requestsById.size() >= properties.getMaximumTrackedRequests()
+                || capacity.availablePermits() == 0)
             throw new AiAssistantException(ErrorCode.AI_ADVISOR_CAPACITY_EXCEEDED);
-        if (!capacity.tryAcquire()) throw new AiAssistantException(ErrorCode.AI_ADVISOR_CAPACITY_EXCEEDED);
     }
 
     public void startChat(AdvisorChatExecution execution) {

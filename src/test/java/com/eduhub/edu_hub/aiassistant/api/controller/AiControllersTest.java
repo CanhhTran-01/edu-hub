@@ -82,8 +82,8 @@ class AiControllersTest {
                 null,
                 KnowledgeSourceStatus.PROCESSING,
                 null,
-                "gemini-embedding-001",
-                "001",
+                "bge-m3",
+                null,
                 0);
         when(sources.upload(eq(principal), any())).thenReturn(response);
         mvc.perform(multipart("/api/v1/ai/documents")
@@ -94,6 +94,7 @@ class AiControllersTest {
                         .param("uploadedBy", "999"))
                 .andExpect(status().isAccepted())
                 .andExpect(jsonPath("$.data.status").value("PROCESSING"))
+                .andExpect(jsonPath("$.data.embeddingModel").value("bge-m3"))
                 .andExpect(jsonPath("$.data.uploadedBy").value(7))
                 .andExpect(jsonPath("$.data.fileHash").doesNotExist());
         var request = ArgumentCaptor.forClass(UploadKnowledgeSourceRequest.class);
@@ -355,6 +356,8 @@ class AiControllersTest {
                 principal,
                 "Quy chế học lại?",
                 new ChatHistoryService.ConversationContext(3L, 11L, List.of()),
+                "qwen3:8b",
+                false,
                 new AiAdvisorProperties(),
                 new AiTokenCounter(),
                 clock);
@@ -366,6 +369,10 @@ class AiControllersTest {
                 .build();
         when(advisor.prepareChat(eq(principal), any())).thenReturn(execution);
         doAnswer(invocation -> {
+                    execution.beforeModelCall("Quy chế học lại?");
+                    execution.startTool("knowledge", "searchAcademicKnowledge", "Quy chế học lại?", "Đang tra quy chế");
+                    execution.completeTool("knowledge", "searchAcademicKnowledge");
+                    execution.beforeModelCall("Kết quả tra quy chế");
                     execution.complete(() -> savedResponse);
                     return null;
                 })
@@ -386,8 +393,10 @@ class AiControllersTest {
                 .getResponse()
                 .getContentAsString(StandardCharsets.UTF_8);
         assertThat(body)
+                .containsSubsequence(
+                        "event:tool.completed", "event:agent.synthesizing", "event:text.delta", "event:agent.completed")
                 .contains(
-                        "event:agent.completed",
+                        "\"displayMessage\":\"Đang tổng hợp câu trả lời\"",
                         "\"sessionId\":\"3\"",
                         "\"messageId\":\"13\"",
                         "\"content\":\"Theo quy chế [K21].\"",
@@ -449,6 +458,8 @@ class AiControllersTest {
                 principal,
                 "GPA của tôi?",
                 new ChatHistoryService.ConversationContext(null, null, List.of()),
+                "qwen3:4b",
+                true,
                 new AiAdvisorProperties(),
                 new AiTokenCounter(),
                 clock);
@@ -464,7 +475,11 @@ class AiControllersTest {
         var stream = mvc.perform(post("/api/v1/ai/chat/stream")
                         .contentType("application/json")
                         .accept("text/event-stream")
-                        .content("{\"message\":\"GPA của tôi?\",\"clientRequestId\":\"" + clientRequestId + "\"}"))
+                        .content(
+                                """
+                                {"message":"GPA của tôi?","clientRequestId":"%s","model":"qwen3:4b","think":true}
+                                """
+                                        .formatted(clientRequestId)))
                 .andExpect(request().asyncStarted())
                 .andExpect(header().string("Cache-Control", "no-store"))
                 .andExpect(header().string("X-Accel-Buffering", "no"))
@@ -487,6 +502,40 @@ class AiControllersTest {
         var captured = ArgumentCaptor.forClass(AdvisorChatRequest.class);
         verify(advisor).prepareChat(eq(principal), captured.capture());
         assertThat(captured.getValue().getClientRequestId()).isEqualTo(clientRequestId);
+        assertThat(captured.getValue().getModel()).isEqualTo("qwen3:4b");
+        assertThat(captured.getValue().getThink()).isTrue();
+    }
+
+    @Test
+    void chatConfigReturnsLocalModelNamesAndUsesTheAuthenticatedPrincipal() throws Exception {
+        var chatConfig = new AdvisorChatConfigResponse(
+                "qwen3:8b", false, List.of(new AdvisorChatConfigResponse.ChatModelResponse("qwen3:8b", true)));
+        when(advisor.findChatConfig(principal)).thenReturn(chatConfig);
+
+        mvc.perform(get("/api/v1/ai/chat/config"))
+                .andExpect(status().isOk())
+                .andExpect(header().string("Cache-Control", "no-store"))
+                .andExpect(jsonPath("$.data.defaultModel").value("qwen3:8b"))
+                .andExpect(jsonPath("$.data.thinkDefault").value(false))
+                .andExpect(jsonPath("$.data.models[0].supportsThinking").value(true));
+        verify(advisor).findChatConfig(principal);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"\"true\"", "1", "{}"})
+    void chatRejectsNonBooleanThinkingWithFieldErrorBeforeOpeningStream(String thinkingJson) throws Exception {
+        mvc.perform(post("/api/v1/ai/chat/stream")
+                        .contentType("application/json")
+                        .accept("text/event-stream")
+                        .content(
+                                """
+                                {"message":"GPA?","clientRequestId":"%s","think":%s}
+                                """
+                                        .formatted(UUID.randomUUID(), thinkingJson)))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value(1001))
+                .andExpect(jsonPath("$.errors[0].field").value("think"));
+        verifyNoInteractions(advisor);
     }
 
     @Test

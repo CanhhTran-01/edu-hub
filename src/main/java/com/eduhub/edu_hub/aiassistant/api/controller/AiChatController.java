@@ -1,6 +1,7 @@
 package com.eduhub.edu_hub.aiassistant.api.controller;
 
 import com.eduhub.edu_hub.aiassistant.api.dto.request.AdvisorChatRequest;
+import com.eduhub.edu_hub.aiassistant.api.dto.response.AdvisorChatConfigResponse;
 import com.eduhub.edu_hub.aiassistant.api.dto.response.AdvisorRequestStatusResponse;
 import com.eduhub.edu_hub.aiassistant.application.service.AiAdvisorChatService;
 import com.eduhub.edu_hub.shared.common.ApiResponse;
@@ -30,6 +31,14 @@ public class AiChatController {
     private static final long STREAM_COMPLETION_GRACE_MILLIS = 1000;
     private final ApiResponseFactory apiResponseFactory;
     private final AiAdvisorChatService advisorChatService;
+
+    @GetMapping("/chat/config")
+    public ResponseEntity<ApiResponse<AdvisorChatConfigResponse>> findChatConfig(
+            @AuthenticationPrincipal Jwt authenticatedJwt) {
+        return ResponseEntity.ok()
+                .cacheControl(CacheControl.noStore())
+                .body(apiResponseFactory.success(advisorChatService.findChatConfig(authenticatedJwt)));
+    }
 
     @PostMapping(value = "/chat/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
     public ResponseEntity<SseEmitter> streamAdvisorChat(

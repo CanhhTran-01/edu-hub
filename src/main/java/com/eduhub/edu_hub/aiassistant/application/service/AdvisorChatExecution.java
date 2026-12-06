@@ -45,6 +45,12 @@ public final class AdvisorChatExecution {
     private final ChatHistoryService.ConversationContext conversation;
 
     // Cấu hình và các dependency hỗ trợ
+    @Getter
+    private final String chatModel;
+
+    @Getter
+    private final boolean thinkingEnabled;
+
     private final AiAdvisorProperties properties;
     private final AiTokenCounter tokenCounter;
     private final Clock clock;
@@ -72,6 +78,7 @@ public final class AdvisorChatExecution {
     private long sequence;
     private int modelCalls;
     private int toolCalls;
+    private boolean hasToolResultsSinceLastModelCall;
     private int reservedTokens;
 
     // Lưu hồ sơ học tập và phản hồi của AI
@@ -107,6 +114,8 @@ public final class AdvisorChatExecution {
             Jwt principal,
             String question,
             ChatHistoryService.ConversationContext conversation,
+            String chatModel,
+            boolean thinkingEnabled,
             AiAdvisorProperties properties,
             AiTokenCounter tokenCounter,
             Clock clock) {
@@ -115,6 +124,8 @@ public final class AdvisorChatExecution {
         this.principal = principal;
         this.question = question;
         this.conversation = conversation;
+        this.chatModel = chatModel;
+        this.thinkingEnabled = thinkingEnabled;
         this.properties = properties;
         this.tokenCounter = tokenCounter;
         this.clock = clock;
@@ -309,6 +320,11 @@ public final class AdvisorChatExecution {
             limit("MODEL_OR_TOKEN_BUDGET");
             throw new AdvisorExecutionStoppedException();
         }
+        // Một vòng có thể trả kết quả từ nhiều tool. Chỉ báo tổng hợp khi sắp chuyển lại cho model.
+        if (hasToolResultsSinceLastModelCall) {
+            publish("agent.synthesizing", Map.of("displayMessage", "Đang tổng hợp câu trả lời"));
+            hasToolResultsSinceLastModelCall = false;
+        }
         // Dự phòng toàn bộ output mỗi vòng; không hoàn lại theo usage thiếu để tránh tăng ngân sách ngầm.
         modelCalls++;
         reservedTokens += (int) reservation;
@@ -330,6 +346,7 @@ public final class AdvisorChatExecution {
 
     public synchronized void completeTool(String toolCallId, String toolName) {
         publish("tool.completed", Map.of("toolCallId", toolCallId, "toolName", toolName));
+        hasToolResultsSinceLastModelCall = true;
     }
 
     public synchronized void failTool(String toolCallId, String toolName, int code) {
@@ -344,6 +361,7 @@ public final class AdvisorChatExecution {
                         code,
                         "displayMessage",
                         "Không thể lấy dữ liệu cho công cụ này."));
+        hasToolResultsSinceLastModelCall = true;
     }
 
     public synchronized void recordAcademicProfile(AdvisorAcademicProfileResponse profile) {

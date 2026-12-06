@@ -17,11 +17,13 @@ import com.eduhub.edu_hub.academic.domain.enums.GraduationGoalStatus;
 import com.eduhub.edu_hub.academic.domain.enums.PrerequisiteAnalysisScope;
 import com.eduhub.edu_hub.academic.domain.enums.PrerequisiteAnalysisStatus;
 import com.eduhub.edu_hub.aiassistant.api.dto.request.AdvisorChatRequest;
+import com.eduhub.edu_hub.aiassistant.api.dto.response.AdvisorChatConfigResponse.ChatModelResponse;
 import com.eduhub.edu_hub.aiassistant.api.dto.response.ChatResponse;
 import com.eduhub.edu_hub.aiassistant.application.exception.AiAssistantException;
 import com.eduhub.edu_hub.aiassistant.application.port.*;
 import com.eduhub.edu_hub.aiassistant.domain.enums.AdvisorRequestState;
 import com.eduhub.edu_hub.aiassistant.infrastructure.adapter.AiTokenCounter;
+import com.eduhub.edu_hub.aiassistant.infrastructure.adapter.OllamaChatModelCatalog;
 import com.eduhub.edu_hub.aiassistant.infrastructure.config.*;
 import com.eduhub.edu_hub.enrollment.api.dto.response.MinimumExamScoreResponse;
 import com.eduhub.edu_hub.enrollment.domain.enums.MinimumExamScoreStatus;
@@ -43,6 +45,7 @@ class AiAdvisorChatServiceTest {
     AiAccessService access = mock(AiAccessService.class);
     ChatHistoryService history = mock(ChatHistoryService.class);
     AiAdvisorModelPort model = mock(AiAdvisorModelPort.class);
+    OllamaChatModelCatalog modelCatalog = mock(OllamaChatModelCatalog.class);
     AiQuestionRateLimiter limiter = mock(AiQuestionRateLimiter.class);
     AiTokenCounter counter = mock(AiTokenCounter.class);
     AsyncTaskExecutor executor = mock(AsyncTaskExecutor.class);
@@ -63,6 +66,8 @@ class AiAdvisorChatServiceTest {
         when(clock.instant()).thenReturn(Instant.parse("2026-11-25T17:00:00Z"));
         when(clock.getZone()).thenReturn(ZoneId.of("Asia/Ho_Chi_Minh"));
         ragSettings.setFallbackMessage("Chưa đủ căn cứ.");
+        when(modelCatalog.findChatModel(settings.getDefaultChatModel()))
+                .thenReturn(Optional.of(new ChatModelResponse(settings.getDefaultChatModel(), true)));
         when(access.requireStudent(any())).thenAnswer(invocation -> {
             Jwt jwt = invocation.getArgument(0);
             if (jwt == null) throw new AiAssistantException(ErrorCode.UNAUTHENTICATED);
@@ -95,7 +100,58 @@ class AiAdvisorChatServiceTest {
                 .when(executor)
                 .execute(any(Runnable.class));
         service = new AiAdvisorChatService(
-                access, history, model, limiter, settings, ragSettings, counter, clock, executor, scheduler, capacity);
+                access,
+                history,
+                model,
+                modelCatalog,
+                limiter,
+                settings,
+                ragSettings,
+                counter,
+                clock,
+                executor,
+                scheduler,
+                capacity);
+    }
+
+    @Test
+    void executionCapturesTheSelectedModelAndExplicitThinkingValue() {
+        settings.setThinkDefault(true);
+        when(modelCatalog.findChatModel("qwen3:4b")).thenReturn(Optional.of(new ChatModelResponse("qwen3:4b", true)));
+        var request = request();
+        request.setModel("qwen3:4b");
+        request.setThink(false);
+
+        var execution = service.prepareChat(principal, request);
+
+        assertThat(execution.getChatModel()).isEqualTo("qwen3:4b");
+        assertThat(execution.isThinkingEnabled()).isFalse();
+    }
+
+    @Test
+    void rejectsUnavailableModelAndUnsupportedThinkingBeforeTakingCapacity() {
+        var request = request();
+        request.setModel("bge-m3");
+        assertThatThrownBy(() -> service.prepareChat(principal, request))
+                .isInstanceOfSatisfying(AiAssistantException.class, exception -> {
+                    assertThat(exception.getErrorCode()).isEqualTo(ErrorCode.VALIDATION_ERROR);
+                    assertThat(exception.getFieldErrors().getFirst().getField()).isEqualTo("model");
+                });
+
+        request.setModel("local-chat");
+        request.setThink(true);
+        when(modelCatalog.findChatModel("local-chat"))
+                .thenReturn(Optional.of(new ChatModelResponse("local-chat", false)));
+        assertThatThrownBy(() -> service.prepareChat(principal, request))
+                .isInstanceOfSatisfying(AiAssistantException.class, exception -> {
+                    assertThat(exception.getErrorCode()).isEqualTo(ErrorCode.VALIDATION_ERROR);
+                    assertThat(exception.getFieldErrors().getFirst().getField()).isEqualTo("think");
+                });
+
+        verifyNoInteractions(limiter, executor);
+        var defaultExecution = service.prepareChat(principal, request());
+        assertThat(defaultExecution.getChatModel()).isEqualTo("qwen3:8b");
+        assertThat(defaultExecution.isThinkingEnabled()).isFalse();
     }
 
     @Test

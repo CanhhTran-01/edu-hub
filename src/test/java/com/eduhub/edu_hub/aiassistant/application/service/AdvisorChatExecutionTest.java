@@ -36,6 +36,8 @@ class AdvisorChatExecutionTest {
                         .build(),
                 "Học vụ?",
                 new ChatHistoryService.ConversationContext(null, null, List.of()),
+                "qwen3:8b",
+                false,
                 properties,
                 counter,
                 clock);
@@ -110,16 +112,37 @@ class AdvisorChatExecutionTest {
     }
 
     @Test
+    void announcesSynthesisOnceForTheEntireToolRoundBeforeCallingTheModelAgain() {
+        var execution = execution();
+        execution.beforeModelCall("Câu hỏi");
+        execution.startTool("profile", "getAcademicProfile", "{}", "Đang đọc hồ sơ");
+        execution.completeTool("profile", "getAcademicProfile");
+        execution.startTool("knowledge", "searchAcademicKnowledge", "Quy chế", "Đang tra quy chế");
+        execution.completeTool("knowledge", "searchAcademicKnowledge");
+
+        execution.beforeModelCall("Kết quả hồ sơ và quy chế");
+        execution.beforeModelCall("Vòng tiếp theo không có kết quả tool mới");
+
+        assertThat(eventNames)
+                .containsExactly(
+                        "tool.started", "tool.completed", "tool.started", "tool.completed", "agent.synthesizing");
+        assertThat(events.getLast().data()).isEqualTo(Map.of("displayMessage", "Đang tổng hợp câu trả lời"));
+    }
+
+    @Test
     void totalTokenBudgetReservesOutputAcrossCallsBeforeAcceptingAnotherCall() {
         properties.setMaximumContextTokens(2000);
         properties.setMaximumTotalTokens(5000);
         var execution = execution();
         execution.beforeModelCall("first");
+        execution.startTool("profile", "getAcademicProfile", "{}", "Đang đọc hồ sơ");
+        execution.completeTool("profile", "getAcademicProfile");
         assertThatThrownBy(() -> execution.beforeModelCall("second"))
                 .isInstanceOf(AdvisorExecutionStoppedException.class);
         assertThat(execution.getStatus().modelCalls()).isEqualTo(1);
         assertThat(execution.getStatus().reservedTokens()).isEqualTo(2512);
         assertThat(execution.getStatus().state()).isEqualTo(AdvisorRequestState.LIMIT_REACHED);
+        assertThat(eventNames).containsExactly("tool.started", "tool.completed", "agent.limit_reached");
     }
 
     @Test
@@ -134,6 +157,8 @@ class AdvisorChatExecutionTest {
                 execution().getPrincipal(),
                 "GPA?",
                 new ChatHistoryService.ConversationContext(null, null, List.of()),
+                "qwen3:8b",
+                false,
                 properties,
                 counter,
                 advancingClock);
@@ -170,6 +195,8 @@ class AdvisorChatExecutionTest {
                 execution.getPrincipal(),
                 "Học vụ?",
                 execution.getConversation(),
+                "qwen3:8b",
+                false,
                 properties,
                 counter,
                 clock);
