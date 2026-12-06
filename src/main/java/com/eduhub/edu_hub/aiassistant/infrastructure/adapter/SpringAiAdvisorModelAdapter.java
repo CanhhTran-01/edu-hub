@@ -35,8 +35,9 @@ import org.jspecify.annotations.NonNull;
 import org.springframework.ai.chat.messages.*;
 import org.springframework.ai.chat.model.*;
 import org.springframework.ai.chat.prompt.Prompt;
-import org.springframework.ai.model.tool.ToolCallingChatOptions;
 import org.springframework.ai.model.tool.ToolCallingManager;
+import org.springframework.ai.ollama.api.OllamaChatOptions;
+import org.springframework.ai.ollama.api.ThinkOption.ThinkBoolean;
 import org.springframework.ai.support.ToolCallbacks;
 import org.springframework.ai.tool.ToolCallback;
 import org.springframework.ai.tool.definition.ToolDefinition;
@@ -49,7 +50,7 @@ import tools.jackson.databind.ObjectMapper;
 
 /**
  * Vòng do ứng dụng điều khiển để kiểm tra ngân sách trước từng model/tool call.
- * Spring AI giữ protocol và metadata chữ ký Gemini; không bật thêm loop ChatClient.
+ * Spring AI chuyển cặp tool call và tool result sang giao thức Ollama.
  */
 @Component
 public class SpringAiAdvisorModelAdapter implements AiAdvisorModelPort {
@@ -62,6 +63,7 @@ public class SpringAiAdvisorModelAdapter implements AiAdvisorModelPort {
     private final AdvisorToolService toolService;
     private final ObjectMapper objectMapper;
     private final AiAdvisorProperties properties;
+    private final OllamaChatModelCatalog chatModelCatalog;
     private final ToolCallingManager toolCallingManager =
             ToolCallingManager.builder().build();
 
@@ -69,11 +71,13 @@ public class SpringAiAdvisorModelAdapter implements AiAdvisorModelPort {
             ChatModel chatModel,
             AdvisorToolService toolService,
             ObjectMapper objectMapper,
-            AiAdvisorProperties properties) {
+            AiAdvisorProperties properties,
+            OllamaChatModelCatalog chatModelCatalog) {
         this.chatModel = chatModel;
         this.toolService = toolService;
         this.objectMapper = objectMapper;
         this.properties = properties;
+        this.chatModelCatalog = chatModelCatalog;
     }
 
     @Override
@@ -126,21 +130,28 @@ public class SpringAiAdvisorModelAdapter implements AiAdvisorModelPort {
     private Prompt buildChatPrompt(
             AdvisorChatExecution execution, List<Message> messages, List<ToolCallback> tools, boolean offerTools) {
         // 5. Tạo Prompt, kiểm soát ngân sách và gọi Model.
-        var options = buildRequestOptions(execution.getMaximumOutputTokens(), offerTools ? tools : List.of());
+        var options = configureRequestOptions(
+                        execution.getChatModel(),
+                        execution.isThinkingEnabled(),
+                        execution.getMaximumOutputTokens(),
+                        offerTools ? tools : List.of())
+                .build();
         return new Prompt(messages, options);
     }
 
-    private ToolCallingChatOptions buildRequestOptions(int maximumOutputTokens, List<ToolCallback> toolCallbacks) {
-        if (!(chatModel.getOptions() instanceof ToolCallingChatOptions configuredOptions)) {
-            throw new AiAssistantConfigurationException("ChatModel của Advisor phải cung cấp ToolCallingChatOptions");
+    private OllamaChatOptions.Builder configureRequestOptions(
+            String modelName, boolean thinkingEnabled, int maximumOutputTokens, List<ToolCallback> toolCallbacks) {
+        if (!(chatModel.getOptions() instanceof OllamaChatOptions configuredOptions)) {
+            throw new AiAssistantConfigurationException("ChatModel của Advisor phải cung cấp OllamaChatOptions");
         }
-        // Giữ kiểu và cấu hình của provider; mỗi lượt tạo options riêng, thay rõ callback kể cả khi danh sách rỗng.
+        // Giữ cấu hình Ollama như kích thước cửa sổ. Spring AI dùng nguyên options đã có trong Prompt.
         return configuredOptions
                 .mutate()
+                .model(modelName)
+                .thinkOption(new ThinkBoolean(thinkingEnabled))
                 .temperature(0.0)
                 .maxTokens(maximumOutputTokens)
-                .toolCallbacks(toolCallbacks)
-                .build();
+                .toolCallbacks(toolCallbacks);
     }
 
     private ChatResponse callModel(
@@ -194,22 +205,9 @@ public class SpringAiAdvisorModelAdapter implements AiAdvisorModelPort {
 
     private String extractVisibleContent(ChatResponse modelResponse) {
         // 10. Xử lý nhánh Final Answer và loại bỏ nội dung suy luận của Model.
-        var visibleOutputs = modelResponse.getResults().stream()
-                .map(Generation::getOutput)
-                .filter(output -> !Boolean.TRUE.equals(output.getMetadata().get("isThought")))
-                .toList();
-        if (visibleOutputs.isEmpty()) throw new AiAssistantException(ErrorCode.AI_SERVICE_UNAVAILABLE);
         // 11. Ghép các phần nội dung thuộc cùng Candidate thành câu trả lời hoàn chỉnh.
-        var firstOutput = visibleOutputs.getFirst();
-        Object candidateIndex = firstOutput.getMetadata().get("candidateIndex");
-        return candidateIndex == null
-                ? Objects.requireNonNullElse(firstOutput.getText(), "")
-                : visibleOutputs.stream()
-                        .filter(output -> Objects.equals(
-                                candidateIndex, output.getMetadata().get("candidateIndex")))
-                        .map(AssistantMessage::getText)
-                        .filter(Objects::nonNull)
-                        .reduce("", String::concat);
+        // NOTE: Với Ollama, Spring AI đã trả một AssistantMessage có văn bản đầy đủ và thinking ở metadata riêng.
+        return Objects.requireNonNullElse(modelResponse.getResult().getOutput().getText(), "");
     }
 
     private String serializeBudgetContext(List<Message> messages, List<ToolCallback> tools) {
@@ -231,7 +229,13 @@ public class SpringAiAdvisorModelAdapter implements AiAdvisorModelPort {
 
     @Override
     public String commentOnSimulation(String verifiedSimulationJson) {
-        var options = buildRequestOptions(properties.getMaximumOutputTokens(), List.of());
+        var chatModelName = chatModelCatalog
+                .findChatModel(properties.getDefaultChatModel())
+                .orElseThrow(() -> new AiAssistantException(ErrorCode.AI_SERVICE_UNAVAILABLE))
+                .name();
+        var options = configureRequestOptions(chatModelName, false, properties.getMaximumOutputTokens(), List.of())
+                .format(null)
+                .build();
         var response = chatModel.call(new Prompt(
                 List.of(
                         new SystemMessage(properties.requireSimulationCommentPrompt()),

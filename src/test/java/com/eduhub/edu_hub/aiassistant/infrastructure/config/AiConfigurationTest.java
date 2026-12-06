@@ -85,6 +85,18 @@ class AiConfigurationTest {
     }
 
     @Test
+    void embeddingConfigurationRejectsMismatchedModelDimensions() {
+        var properties = new AiRagProperties();
+        assertThat(properties.isEmbeddingConfigurationValid()).isTrue();
+
+        properties.setEmbeddingModel("embeddinggemma:300m");
+        assertThat(properties.isEmbeddingConfigurationValid()).isFalse();
+
+        properties.setEmbeddingDimensions(768);
+        assertThat(properties.isEmbeddingConfigurationValid()).isTrue();
+    }
+
+    @Test
     void applicationYamlBindsValidAiSettingsWithoutStartingApplicationContext() throws Exception {
         var environment = new MockEnvironment();
         for (var source :
@@ -96,10 +108,16 @@ class AiConfigurationTest {
                 .orElseThrow(
                         () -> new IllegalStateException("Không bind được cấu hình eduhub.ai.rag từ application.yaml"));
         assertThat(properties.getFallbackMessage()).isNotBlank();
+        assertThat(properties.getEmbeddingModel()).isEqualTo("bge-m3");
+        assertThat(properties.getEmbeddingDimensions()).isEqualTo(1024);
+        assertThat(environment.getProperty("spring.ai.ollama.embedding.model")).isEqualTo("bge-m3");
         var advisor = Binder.get(environment)
                 .bind("eduhub.ai.advisor", AiAdvisorProperties.class)
                 .orElseThrow(() -> new IllegalStateException("Không bind được cấu hình eduhub.ai.advisor"));
         assertThat(advisor.requireSystemPrompt()).isNotBlank();
+        assertThat(advisor.getDefaultChatModel()).isEqualTo("qwen3:8b");
+        assertThat(advisor.isThinkDefault()).isFalse();
+        assertThat(environment.getProperty("spring.ai.ollama.chat.model")).isEqualTo("qwen3:8b");
         assertThat(advisor.requireSimulationCommentPrompt()).contains("What-If Simulator");
         try (var validatorFactory = Validation.buildDefaultValidatorFactory()) {
             assertThat(validatorFactory.getValidator().validate(properties)).isEmpty();

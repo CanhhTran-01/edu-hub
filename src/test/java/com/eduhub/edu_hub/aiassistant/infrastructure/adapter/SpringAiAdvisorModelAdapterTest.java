@@ -3,6 +3,8 @@ package com.eduhub.edu_hub.aiassistant.infrastructure.adapter;
 import static org.assertj.core.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
+import static org.springframework.test.web.client.match.MockRestRequestMatchers.*;
+import static org.springframework.test.web.client.response.MockRestResponseCreators.withSuccess;
 
 import com.eduhub.edu_hub.academic.api.dto.request.GpaGoalRequest.CourseGradeConditionRequest;
 import com.eduhub.edu_hub.academic.api.dto.response.AdvisorAcademicProfileResponse;
@@ -10,6 +12,7 @@ import com.eduhub.edu_hub.academic.api.dto.response.PrerequisiteImpactResponse;
 import com.eduhub.edu_hub.academic.domain.enums.CourseGradeComparison;
 import com.eduhub.edu_hub.academic.domain.enums.PrerequisiteAnalysisScope;
 import com.eduhub.edu_hub.academic.domain.enums.PrerequisiteAnalysisStatus;
+import com.eduhub.edu_hub.aiassistant.api.dto.response.AdvisorChatConfigResponse.ChatModelResponse;
 import com.eduhub.edu_hub.aiassistant.api.dto.response.AdvisorEventResponse;
 import com.eduhub.edu_hub.aiassistant.application.exception.AiAssistantConfigurationException;
 import com.eduhub.edu_hub.aiassistant.application.exception.AiAssistantException;
@@ -35,17 +38,24 @@ import org.springframework.ai.chat.messages.*;
 import org.springframework.ai.chat.model.*;
 import org.springframework.ai.chat.prompt.ChatOptions;
 import org.springframework.ai.chat.prompt.Prompt;
-import org.springframework.ai.google.genai.GoogleGenAiChatOptions;
 import org.springframework.ai.model.tool.ToolCallingChatOptions;
+import org.springframework.ai.ollama.OllamaChatModel;
+import org.springframework.ai.ollama.api.OllamaApi;
+import org.springframework.ai.ollama.api.OllamaChatOptions;
+import org.springframework.ai.ollama.api.ThinkOption.ThinkBoolean;
 import org.springframework.ai.tool.ToolCallback;
 import org.springframework.ai.tool.definition.ToolDefinition;
+import org.springframework.http.MediaType;
 import org.springframework.security.oauth2.jwt.Jwt;
+import org.springframework.test.web.client.MockRestServiceServer;
+import org.springframework.web.client.RestClient;
 import tools.jackson.databind.json.JsonMapper;
 
 class SpringAiAdvisorModelAdapterTest {
     ChatModel model = mock(ChatModel.class);
     ToolCallback configuredDefaultTool = mock(ToolCallback.class);
-    GoogleGenAiChatOptions configuredModelOptions;
+    OllamaChatOptions configuredModelOptions;
+    OllamaChatModelCatalog modelCatalog = mock(OllamaChatModelCatalog.class);
     AdvisorToolService tools = mock(AdvisorToolService.class);
     AiAdvisorProperties properties = new AiAdvisorProperties();
     AiTokenCounter counter = mock(AiTokenCounter.class);
@@ -64,14 +74,16 @@ class SpringAiAdvisorModelAdapterTest {
                         .description("Công cụ mặc định để kiểm tra phạm vi callback của từng lượt.")
                         .inputSchema("{}")
                         .build());
-        configuredModelOptions = GoogleGenAiChatOptions.builder()
-                .model("configured-gemini-model")
+        configuredModelOptions = OllamaChatOptions.builder()
+                .model("qwen3:8b")
                 .temperature(0.7)
                 .maxTokens(4096)
-                .candidateCount(2)
+                .numCtx(16384)
                 .toolCallbacks(List.of(configuredDefaultTool))
                 .build();
         when(model.getOptions()).thenReturn(configuredModelOptions);
+        when(modelCatalog.findChatModel(properties.getDefaultChatModel()))
+                .thenReturn(Optional.of(new ChatModelResponse(properties.getDefaultChatModel(), true)));
         execution = new AdvisorChatExecution(
                 UUID.randomUUID(),
                 7L,
@@ -81,6 +93,8 @@ class SpringAiAdvisorModelAdapterTest {
                         .build(),
                 "GPA?",
                 new ChatHistoryService.ConversationContext(null, null, List.of()),
+                "qwen3:4b",
+                true,
                 properties,
                 counter,
                 clock);
@@ -91,11 +105,11 @@ class SpringAiAdvisorModelAdapterTest {
                 },
                 () -> {});
         adapter = new SpringAiAdvisorModelAdapter(
-                model, tools, JsonMapper.builder().findAndAddModules().build(), properties);
+                model, tools, JsonMapper.builder().findAndAddModules().build(), properties, modelCatalog);
     }
 
     @Test
-    void chatPreservesGoogleOptionsAndConfiguredModelWithoutChangingProviderDefaults() {
+    void chatUsesTheSelectedModelAndThinkingAndPreservesTheConfiguredContextWindow() {
         when(model.call(any(Prompt.class))).thenReturn(finalResponse());
 
         adapter.answer(execution, List.of());
@@ -103,11 +117,12 @@ class SpringAiAdvisorModelAdapterTest {
         var prompts = ArgumentCaptor.forClass(Prompt.class);
         verify(model).call(prompts.capture());
         assertThat(prompts.getValue().getOptions())
-                .isInstanceOf(GoogleGenAiChatOptions.class)
+                .isInstanceOf(OllamaChatOptions.class)
                 .isNotSameAs(configuredModelOptions);
-        var requestOptions = (GoogleGenAiChatOptions) prompts.getValue().getOptions();
-        assertThat(requestOptions.getModel()).isEqualTo(configuredModelOptions.getModel());
-        assertThat(requestOptions.getCandidateCount()).isEqualTo(configuredModelOptions.getCandidateCount());
+        var requestOptions = (OllamaChatOptions) prompts.getValue().getOptions();
+        assertThat(requestOptions.getModel()).isEqualTo("qwen3:4b");
+        assertThat(requestOptions.getThinkOption()).isEqualTo(ThinkBoolean.ENABLED);
+        assertThat(requestOptions.getNumCtx()).isEqualTo(configuredModelOptions.getNumCtx());
         assertThat(requestOptions.getTemperature()).isEqualTo(0.0);
         assertThat(requestOptions.getMaxTokens()).isEqualTo(properties.getMaximumOutputTokens());
         assertThat(requestOptions.getToolCallbacks()).hasSize(7).doesNotContain(configuredDefaultTool);
@@ -117,12 +132,12 @@ class SpringAiAdvisorModelAdapterTest {
     }
 
     @Test
-    void optionsWithoutToolCallingAreRejectedBeforeCallingTheModel() {
+    void nonOllamaOptionsAreRejectedBeforeCallingTheModel() {
         when(model.getOptions()).thenReturn(ChatOptions.builder().build());
 
         assertThatThrownBy(() -> adapter.answer(execution, List.of()))
                 .isInstanceOf(AiAssistantConfigurationException.class)
-                .hasMessageContaining("ToolCallingChatOptions");
+                .hasMessageContaining("OllamaChatOptions");
 
         verify(model, never()).call(any(Prompt.class));
         verifyNoInteractions(tools);
@@ -173,20 +188,62 @@ class SpringAiAdvisorModelAdapterTest {
         assertThat(adapter.answer(execution, List.of()).content()).isEqualTo("Đã tra cứu.");
 
         verify(tools).getAcademicProfile(execution);
-        assertThat(eventNames).containsExactly("tool.started", "tool.completed");
+        assertThat(eventNames).containsExactly("tool.started", "tool.completed", "agent.synthesizing");
         String startedToolCallId = (String) ((Map<?, ?>) events.getFirst().data()).get("toolCallId");
-        String completedToolCallId = (String) ((Map<?, ?>) events.getLast().data()).get("toolCallId");
+        String completedToolCallId = (String) ((Map<?, ?>) events.get(1).data()).get("toolCallId");
         assertThatCode(() -> UUID.fromString(startedToolCallId)).doesNotThrowAnyException();
         assertThat(completedToolCallId).isEqualTo(startedToolCallId);
     }
 
     @Test
-    void frameworkKeepsToolIdsAndProviderSignaturesAcrossMultipleCalls() {
-        var signatures = List.of(new byte[] {1, 2});
+    void ollamaChatSendsTheAssistantToolCallAndResultTogetherOnTheNextRound() {
+        String ollamaUrl = "http://ollama.test";
+        var restClient = RestClient.builder();
+        var ollama = MockRestServiceServer.bindTo(restClient).build();
+        var ollamaModel = OllamaChatModel.builder()
+                .ollamaApi(OllamaApi.builder()
+                        .baseUrl(ollamaUrl)
+                        .restClientBuilder(restClient)
+                        .build())
+                .options(configuredModelOptions)
+                .build();
+        var ollamaAdapter = new SpringAiAdvisorModelAdapter(
+                ollamaModel, tools, JsonMapper.builder().findAndAddModules().build(), properties, modelCatalog);
+        ollama.expect(requestTo(ollamaUrl + "/api/chat"))
+                .andExpect(jsonPath("$.model").value("qwen3:4b"))
+                .andExpect(jsonPath("$.think").value(true))
+                .andExpect(jsonPath("$.options.num_ctx").value(16384))
+                .andExpect(jsonPath("$.tools[0].function.name").exists())
+                .andRespond(withSuccess(
+                        """
+                        {"model":"qwen3:4b","done":true,"message":{"role":"assistant","content":"",
+                         "tool_calls":[{"function":{"name":"getAcademicProfile","arguments":{}}}]}}
+                        """,
+                        MediaType.APPLICATION_JSON));
+        ollama.expect(requestTo(ollamaUrl + "/api/chat"))
+                .andExpect(jsonPath("$.model").value("qwen3:4b"))
+                .andExpect(jsonPath("$.think").value(true))
+                .andExpect(jsonPath("$.messages[2].tool_calls[0].function.name").value("getAcademicProfile"))
+                .andExpect(jsonPath("$.messages[3].role").value("tool"))
+                .andExpect(jsonPath("$.messages[3].content").exists())
+                .andExpect(request -> assertThat(eventNames).endsWith("tool.completed", "agent.synthesizing"))
+                .andRespond(withSuccess(
+                        """
+                        {"model":"qwen3:4b","done":true,"message":{"role":"assistant","thinking":"PRIVATE_REASONING",
+                         "content":"{\\"content\\":\\"Đã tra cứu.\\",\\"citationIds\\":[]}"}}
+                        """,
+                        MediaType.APPLICATION_JSON));
+
+        assertThat(ollamaAdapter.answer(execution, List.of()).content()).isEqualTo("Đã tra cứu.");
+        verify(tools).getAcademicProfile(execution);
+        ollama.verify();
+    }
+
+    @Test
+    void frameworkKeepsToolCallsAndResultsAcrossMultipleModelCalls() {
         var profileCall = AssistantMessage.builder()
                 .content("")
                 .toolCalls(List.of(new AssistantMessage.ToolCall("p1", "function", "getAcademicProfile", "{}")))
-                .properties(Map.of("thoughtSignatures", signatures))
                 .build();
         when(model.call(any(Prompt.class)))
                 .thenReturn(
@@ -206,7 +263,6 @@ class SpringAiAdvisorModelAdapterTest {
         assertThat(prompts.getAllValues().getFirst().getUserMessage().getText())
                 .contains("\"history\"", "\"role\":\"USER\"", "\"content\":\"Quy chế học lại?\"");
         assertThat(prompts.getAllValues().get(1).getInstructions()).contains(profileCall);
-        assertThat(profileCall.getMetadata().get("thoughtSignatures")).isSameAs(signatures);
         var toolResponses = prompts.getAllValues().get(2).getInstructions().stream()
                 .filter(ToolResponseMessage.class::isInstance)
                 .map(ToolResponseMessage.class::cast)
@@ -215,7 +271,14 @@ class SpringAiAdvisorModelAdapterTest {
         assertThat(toolResponses)
                 .extracting(ToolResponseMessage.ToolResponse::id)
                 .containsExactly("p1", "k1");
-        assertThat(eventNames).containsExactly("tool.started", "tool.completed", "tool.started", "tool.completed");
+        assertThat(eventNames)
+                .containsExactly(
+                        "tool.started",
+                        "tool.completed",
+                        "agent.synthesizing",
+                        "tool.started",
+                        "tool.completed",
+                        "agent.synthesizing");
     }
 
     @Test
@@ -319,7 +382,14 @@ class SpringAiAdvisorModelAdapterTest {
         adapter.answer(execution, List.of());
         verify(tools).getAcademicProgress(execution);
         verify(tools).analyzeGraduationGoal(execution, List.of("S2"), true, false);
-        assertThat(eventNames).containsExactly("tool.started", "tool.completed", "tool.started", "tool.completed");
+        assertThat(eventNames)
+                .containsExactly(
+                        "tool.started",
+                        "tool.completed",
+                        "agent.synthesizing",
+                        "tool.started",
+                        "tool.completed",
+                        "agent.synthesizing");
     }
 
     @ParameterizedTest
@@ -404,8 +474,8 @@ class SpringAiAdvisorModelAdapterTest {
 
         assertThat(adapter.answer(execution, List.of()).content()).isEqualTo("Đã tra cứu.");
 
-        assertThat(eventNames).containsExactly("tool.started", "tool.failed");
-        assertThat(((Map<?, ?>) events.getLast().data()).get("code"))
+        assertThat(eventNames).containsExactly("tool.started", "tool.failed", "agent.synthesizing");
+        assertThat(((Map<?, ?>) events.get(1).data()).get("code"))
                 .isEqualTo(ErrorCode.ENROLLMENT_DATA_INCOMPLETE.getCode());
         var prompts = ArgumentCaptor.forClass(Prompt.class);
         verify(model, times(2)).call(prompts.capture());
@@ -465,35 +535,12 @@ class SpringAiAdvisorModelAdapterTest {
     }
 
     @Test
-    void thoughtGenerationIsNotParsedOrReturnedAsAnswer() {
-        var thought = AssistantMessage.builder()
-                .content("PRIVATE_REASONING")
-                .properties(Map.of("isThought", true))
+    void ollamaThinkingMetadataIsNotParsedOrReturnedAsAnswer() {
+        var finalMessage = AssistantMessage.builder()
+                .content("{\"content\":\"Xin chào\",\"citationIds\":[]}")
+                .properties(Map.of("thinking", "PRIVATE_REASONING"))
                 .build();
-        when(model.call(any(Prompt.class)))
-                .thenReturn(new ChatResponse(List.of(
-                        new Generation(thought),
-                        new Generation(new AssistantMessage("{\"content\":\"Xin chào\",\"citationIds\":[]}")))));
-        assertThat(adapter.answer(execution, List.of()).content()).isEqualTo("Xin chào");
-    }
-
-    @Test
-    void finalJsonPartsAreCombinedOnlyWithinTheFirstVisibleCandidate() {
-        var firstPart = AssistantMessage.builder()
-                .content("{\"content\":\"Xin ")
-                .properties(Map.of("candidateIndex", 0))
-                .build();
-        var secondPart = AssistantMessage.builder()
-                .content("chào\",\"citationIds\":[]}")
-                .properties(Map.of("candidateIndex", 0))
-                .build();
-        var otherCandidate = AssistantMessage.builder()
-                .content("Không ghép candidate khác")
-                .properties(Map.of("candidateIndex", 1))
-                .build();
-        when(model.call(any(Prompt.class)))
-                .thenReturn(new ChatResponse(List.of(
-                        new Generation(firstPart), new Generation(secondPart), new Generation(otherCandidate))));
+        when(model.call(any(Prompt.class))).thenReturn(new ChatResponse(List.of(new Generation(finalMessage))));
         assertThat(adapter.answer(execution, List.of()).content()).isEqualTo("Xin chào");
     }
 
@@ -506,10 +553,11 @@ class SpringAiAdvisorModelAdapterTest {
         var prompts = ArgumentCaptor.forClass(Prompt.class);
         verify(model, times(2)).call(prompts.capture());
         assertThat(prompts.getAllValues()).allSatisfy(prompt -> {
-            assertThat(prompt.getOptions()).isInstanceOf(GoogleGenAiChatOptions.class);
-            assertThat(prompt.getOptions().getModel()).isEqualTo(configuredModelOptions.getModel());
+            var requestOptions = (OllamaChatOptions) prompt.getOptions();
+            assertThat(requestOptions.getModel()).isEqualTo(execution.getChatModel());
+            assertThat(requestOptions.getThinkOption()).isEqualTo(ThinkBoolean.ENABLED);
         });
-        assertThat(((GoogleGenAiChatOptions) prompts.getAllValues().getLast().getOptions()).getToolCallbacks())
+        assertThat(((OllamaChatOptions) prompts.getAllValues().getLast().getOptions()).getToolCallbacks())
                 .isEmpty();
         assertThat(configuredModelOptions.getToolCallbacks()).containsExactly(configuredDefaultTool);
     }
@@ -524,6 +572,7 @@ class SpringAiAdvisorModelAdapterTest {
     @Test
     void simulationCommentUsesItsOwnPromptWithoutToolsOrConversationHistory() {
         properties.setSimulationCommentPrompt("Chỉ nhận xét định tính cho popup.");
+        properties.setThinkDefault(true);
         when(model.call(any(Prompt.class)))
                 .thenReturn(new ChatResponse(List.of(new Generation(
                         new AssistantMessage("Hãy cân nhắc bộ giả định theo kế hoạch học tập của bạn.")))));
@@ -533,11 +582,12 @@ class SpringAiAdvisorModelAdapterTest {
         verify(model).call(prompts.capture());
         assertThat(prompts.getValue().getSystemMessage().getText()).isEqualTo("Chỉ nhận xét định tính cho popup.");
         assertThat(prompts.getValue().getOptions())
-                .isInstanceOf(GoogleGenAiChatOptions.class)
+                .isInstanceOf(OllamaChatOptions.class)
                 .isNotSameAs(configuredModelOptions);
-        var requestOptions = (GoogleGenAiChatOptions) prompts.getValue().getOptions();
-        assertThat(requestOptions.getModel()).isEqualTo(configuredModelOptions.getModel());
-        assertThat(requestOptions.getCandidateCount()).isEqualTo(configuredModelOptions.getCandidateCount());
+        var requestOptions = (OllamaChatOptions) prompts.getValue().getOptions();
+        assertThat(requestOptions.getModel()).isEqualTo(properties.getDefaultChatModel());
+        assertThat(requestOptions.getThinkOption()).isEqualTo(ThinkBoolean.DISABLED);
+        assertThat(requestOptions.getFormat()).isNull();
         assertThat(requestOptions.getTemperature()).isEqualTo(0.0);
         assertThat(requestOptions.getMaxTokens()).isEqualTo(properties.getMaximumOutputTokens());
         assertThat(requestOptions.getToolCallbacks()).isEmpty();
@@ -597,7 +647,7 @@ class SpringAiAdvisorModelAdapterTest {
                 .containsExactly(
                         new CourseGradeConditionRequest("X", null, CourseGradeComparison.EXACT, "B"),
                         new CourseGradeConditionRequest("Y", null, CourseGradeComparison.AT_MOST, "C"));
-        assertThat(eventNames).containsExactly("tool.started", "tool.completed");
+        assertThat(eventNames).containsExactly("tool.started", "tool.completed", "agent.synthesizing");
         assertThat(((Map<?, ?>) events.getFirst().data()).get("toolName")).isEqualTo("solveGpaGoal");
     }
 
@@ -642,7 +692,14 @@ class SpringAiAdvisorModelAdapterTest {
                         eq("A"),
                         eq(true));
         verify(tools).solveExamScore(execution, null, null, BigDecimal.ZERO, null, false);
-        assertThat(eventNames).containsExactly("tool.started", "tool.completed", "tool.started", "tool.completed");
+        assertThat(eventNames)
+                .containsExactly(
+                        "tool.started",
+                        "tool.completed",
+                        "agent.synthesizing",
+                        "tool.started",
+                        "tool.completed",
+                        "agent.synthesizing");
     }
 
     @Test
@@ -662,7 +719,7 @@ class SpringAiAdvisorModelAdapterTest {
         verify(tools)
                 .analyzePrerequisiteImpact(
                         execution, PrerequisiteAnalysisScope.COURSE_IMPACT, List.of("GT1", "Vật lý 1"));
-        assertThat(eventNames).containsExactly("tool.started", "tool.completed");
+        assertThat(eventNames).containsExactly("tool.started", "tool.completed", "agent.synthesizing");
     }
 
     @ParameterizedTest
@@ -724,6 +781,8 @@ class SpringAiAdvisorModelAdapterTest {
                 execution.getPrincipal(),
                 "TP2 là 8 thì sao?",
                 new ChatHistoryService.ConversationContext(3L, 11L, List.of(), null, priorPrerequisites, priorExam),
+                "qwen3:8b",
+                false,
                 properties,
                 counter,
                 clock);

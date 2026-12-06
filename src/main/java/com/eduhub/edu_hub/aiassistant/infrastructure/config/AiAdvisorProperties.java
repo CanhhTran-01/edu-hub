@@ -15,6 +15,11 @@ import org.springframework.validation.annotation.Validated;
 @ConfigurationProperties(prefix = "eduhub.ai.advisor")
 public class AiAdvisorProperties {
     @NotBlank
+    private String defaultChatModel = "qwen3:8b";
+
+    private boolean thinkDefault;
+
+    @NotBlank
     private String systemPrompt;
 
     private String simulationCommentPrompt;
@@ -50,7 +55,7 @@ public class AiAdvisorProperties {
 
     @Min(1)
     @Max(8)
-    private int maximumConcurrentRequests = 4;
+    private int maximumConcurrentRequests = 1;
 
     @Min(1)
     @Max(20)

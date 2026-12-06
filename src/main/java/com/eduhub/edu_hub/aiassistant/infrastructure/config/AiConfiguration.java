@@ -1,58 +1,51 @@
 package com.eduhub.edu_hub.aiassistant.infrastructure.config;
 
-import com.eduhub.edu_hub.aiassistant.application.exception.AiAssistantConfigurationException;
-import com.google.genai.Client;
-import com.google.genai.types.HttpOptions;
-import com.google.genai.types.HttpRetryOptions;
+import java.net.http.HttpClient;
+import java.time.Duration;
 import java.util.concurrent.Semaphore;
-import lombok.extern.slf4j.Slf4j;
-import org.springframework.ai.google.genai.embedding.GoogleGenAiEmbeddingConnectionDetails;
+import org.springframework.ai.model.ollama.autoconfigure.OllamaConnectionDetails;
+import org.springframework.ai.ollama.api.OllamaApi;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
-import org.springframework.core.env.Environment;
+import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.scheduling.annotation.EnableScheduling;
 import org.springframework.scheduling.concurrent.*;
+import org.springframework.web.client.DefaultResponseErrorHandler;
+import org.springframework.web.client.RestClient;
 
 @Configuration
 @EnableScheduling
 @EnableConfigurationProperties({AiRagProperties.class, AiAdvisorProperties.class})
-@Slf4j
 public class AiConfiguration {
-    private static final String GOOGLE_GENAI_API_KEY_PROPERTY = "spring.ai.google.genai.api-key";
+    private static final Duration OLLAMA_CONNECT_TIMEOUT = Duration.ofSeconds(5);
 
     @Bean
     Semaphore aiAdvisorCapacity(AiAdvisorProperties properties) {
         return new Semaphore(properties.getMaximumConcurrentRequests());
     }
 
-    @Bean(destroyMethod = "close")
-    Client googleGenAiClient(Environment environment, AiRagProperties properties) {
-        String apiKey;
-        try {
-            // Environment resolve cả tham chiếu GOOGLE_API_KEY từ YAML trước khi truyền khóa cho SDK.
-            apiKey = environment.getProperty(GOOGLE_GENAI_API_KEY_PROPERTY);
-        } catch (IllegalArgumentException exception) {
-            // Lỗi resolve có thể kèm giá trị cấu hình; không đưa nguyên nhân gốc chứa khóa vào log khởi động.
-            throw new AiAssistantConfigurationException(
-                    "Không resolve được cấu hình " + GOOGLE_GENAI_API_KEY_PROPERTY + "; kiểm tra GOOGLE_API_KEY");
-        }
-        if (apiKey == null || apiKey.isBlank()) {
-            throw new AiAssistantConfigurationException("Thiếu cấu hình GOOGLE_API_KEY cho dịch vụ AI");
-        }
-        return Client.builder()
-                .apiKey(apiKey)
-                .httpOptions(HttpOptions.builder()
-                        .timeout(Math.toIntExact(properties.getRequestTimeout().toMillis()))
-                        .retryOptions(HttpRetryOptions.builder().attempts(1).build())
-                        .build())
+    @Bean
+    RestClient ollamaRestClient(OllamaConnectionDetails connectionDetails, AiRagProperties properties) {
+        var httpClient =
+                HttpClient.newBuilder().connectTimeout(OLLAMA_CONNECT_TIMEOUT).build();
+        var requestFactory = new JdkClientHttpRequestFactory(httpClient);
+        requestFactory.setReadTimeout(properties.getRequestTimeout());
+        return RestClient.builder()
+                .baseUrl(connectionDetails.getBaseUrl())
+                .requestFactory(requestFactory)
                 .build();
     }
 
     @Bean
-    GoogleGenAiEmbeddingConnectionDetails googleGenAiEmbeddingConnectionDetails(Client googleGenAiClient) {
-        return GoogleGenAiEmbeddingConnectionDetails.builder()
-                .genAiClient(googleGenAiClient)
+    OllamaApi ollamaApi(
+            OllamaConnectionDetails connectionDetails, @Qualifier("ollamaRestClient") RestClient ollamaRestClient) {
+        // Chat, embedding và tra cứu model dùng chung URL và timeout của client HTTP.
+        return OllamaApi.builder()
+                .baseUrl(connectionDetails.getBaseUrl())
+                .restClientBuilder(ollamaRestClient.mutate())
+                .responseErrorHandler(new DefaultResponseErrorHandler())
                 .build();
     }
 
