@@ -7,6 +7,7 @@ import com.eduhub.edu_hub.academic.application.exception.StudentAcademicExceptio
 import com.eduhub.edu_hub.academic.domain.enums.*;
 import com.eduhub.edu_hub.academic.domain.policy.PrerequisiteImpactPolicy;
 import com.eduhub.edu_hub.curriculum.application.facade.CurriculumFacade;
+import com.eduhub.edu_hub.enrollment.api.dto.response.PassedSubjectSemesterResponse;
 import com.eduhub.edu_hub.enrollment.api.dto.response.StudentLearningHistoryResponse.LearningRecordResponse;
 import com.eduhub.edu_hub.enrollment.application.facade.EnrollmentFacade;
 import com.eduhub.edu_hub.identity.application.facade.IdentityFacade;
@@ -132,7 +133,7 @@ public class StudentPrerequisiteImpactService {
         // Giữ kỳ của cả kết quả đạt đã ẩn để không lấy kết quả cuối kỳ/tương lai mở tiên quyết đầu cùng kỳ.
         var passedSubjectSemesters = studentRecords.findPassedSubjectSemesters(student.studentId());
         var semesterIds = passedSubjectSemesters.stream()
-                .map(course -> course.semesterId())
+                .map(PassedSubjectSemesterResponse::semesterId)
                 .collect(Collectors.toSet());
         var semestersById = academicCalendar.findSemestersByIds(semesterIds).stream()
                 .collect(Collectors.toMap(SemesterResponse::getId, Function.identity()));

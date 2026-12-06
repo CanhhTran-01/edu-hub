@@ -142,6 +142,8 @@ class AdvisorToolServiceTest {
                 principal,
                 "Y tối đa C",
                 new ChatHistoryService.ConversationContext(3L, 11L, List.of(), previous),
+                "qwen3:8b",
+                false,
                 new AiAdvisorProperties(),
                 mock(AiTokenCounter.class),
                 clock);
@@ -247,6 +249,8 @@ class AdvisorToolServiceTest {
                 principal,
                 "TP1 là 0 thì sao?",
                 new ChatHistoryService.ConversationContext(3L, 11L, List.of(), null, null, previousExam()),
+                "qwen3:8b",
+                false,
                 new AiAdvisorProperties(),
                 mock(AiTokenCounter.class),
                 clock);

@@ -11,6 +11,8 @@ import com.eduhub.edu_hub.academic.domain.policy.GraduationGoalPolicy;
 import com.eduhub.edu_hub.curriculum.api.dto.response.StudentCurriculumResponse.PlannedSubjectResponse;
 import com.eduhub.edu_hub.curriculum.application.facade.CurriculumFacade;
 import com.eduhub.edu_hub.curriculum.domain.enums.SubjectType;
+import com.eduhub.edu_hub.enrollment.api.dto.response.CourseGradeScaleResponse;
+import com.eduhub.edu_hub.enrollment.api.dto.response.PassedSubjectSemesterResponse;
 import com.eduhub.edu_hub.enrollment.api.dto.response.StudentLearningHistoryResponse.LearningRecordResponse;
 import com.eduhub.edu_hub.enrollment.application.facade.EnrollmentFacade;
 import com.eduhub.edu_hub.enrollment.domain.enums.EnrollmentStatus;
@@ -40,8 +42,7 @@ import org.springframework.transaction.annotation.*;
 public class StudentGraduationGoalService {
     private static final int MAXIMUM_CURRICULUM_SUBJECTS = 2000;
     // TODO(GRADUATION_REQUIREMENTS): Bổ sung xét nhóm tự chọn, chứng chỉ và tương đương sau khi có quy chế/dữ liệu
-    // chính thức.
-    // Hiện chỉ kết luận GPA trên kế hoạch đã xác định, không thay việc xét đủ điều kiện tốt nghiệp.
+    //  chính thức. Hiện chỉ kết luận GPA trên kế hoạch đã xác định, không thay việc xét đủ điều kiện tốt nghiệp.
     private static final String ANALYSIS_SCOPE = "Chỉ xét GPA trên kế hoạch này theo dữ liệu hiện hành; "
             + "không xác nhận nhóm tự chọn, chứng chỉ, công nhận tương đương hoặc thời điểm tốt nghiệp. "
             + "Mốc trung bình là cận toán học; từng môn vẫn phải đạt mức điểm hợp lệ và hoàn thành tiên quyết.";
@@ -101,7 +102,7 @@ public class StudentGraduationGoalService {
         var passedThroughToday = passedSubjectSemesters.stream()
                 .filter(passed ->
                         !semestersById.get(passed.semesterId()).getStartDate().isAfter(today))
-                .map(passed -> passed.subjectId())
+                .map(PassedSubjectSemesterResponse::subjectId)
                 .collect(Collectors.toSet());
         observedCourses.stream()
                 .filter(course -> course.status() == EnrollmentStatus.COMPLETED)
@@ -248,7 +249,7 @@ public class StudentGraduationGoalService {
                     .build();
         var gradeScale = gradeScaleFacade.findCurrentGradeScale();
         BigDecimal maximumGrade4 = gradeScale.bands().stream()
-                .map(band -> band.grade4())
+                .map(CourseGradeScaleResponse.GradeBandResponse::grade4)
                 .max(BigDecimal::compareTo)
                 .orElseThrow();
         var analysis = GraduationGoalPolicy.analyze(

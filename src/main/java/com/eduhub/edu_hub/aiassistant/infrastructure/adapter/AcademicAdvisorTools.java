@@ -13,7 +13,6 @@ import com.eduhub.edu_hub.aiassistant.application.service.AdvisorToolService.Kno
 import com.eduhub.edu_hub.enrollment.api.dto.response.MinimumExamScoreResponse;
 import java.math.BigDecimal;
 import java.util.List;
-
 import lombok.RequiredArgsConstructor;
 import org.springframework.ai.tool.annotation.Tool;
 import org.springframework.ai.tool.annotation.ToolParam;
