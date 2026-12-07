@@ -24,7 +24,7 @@ app:
 
 spring:
   application:
-    name: edu-hub
+    name: edu-hub-system
   config:
     import: "optional:file:.env[.properties]"
 
