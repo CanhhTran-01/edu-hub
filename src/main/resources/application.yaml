@@ -22,6 +22,10 @@ app:
       password: ${APP_INIT_SYSTEM_ADMIN_PASSWORD:}
       email: ${APP_INIT_SYSTEM_ADMIN_EMAIL:systemadmin123@eduhub.edu.vn}
 
+logging:
+  pattern:
+    dateformat: "dd/MM/yyyy HH:mm:ss"
+
 spring:
   application:
     name: edu-hub-system
