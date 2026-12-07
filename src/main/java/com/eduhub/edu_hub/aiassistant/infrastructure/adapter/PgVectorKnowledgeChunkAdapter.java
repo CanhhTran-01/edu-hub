@@ -1,5 +1,7 @@
 package com.eduhub.edu_hub.aiassistant.infrastructure.adapter;
 
+import static com.eduhub.edu_hub.aiassistant.application.service.AdvisorToolService.ADVISOR_REQUEST_ID_LOG_KEY;
+
 import com.eduhub.edu_hub.aiassistant.application.port.KnowledgeChunkPort;
 import com.eduhub.edu_hub.aiassistant.infrastructure.config.AiRagProperties;
 import java.sql.SQLException;
@@ -9,8 +11,10 @@ import java.util.*;
 import java.util.stream.Collectors;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.slf4j.MDC;
 import org.springframework.ai.embedding.*;
 import org.springframework.ai.ollama.api.OllamaEmbeddingOptions;
+import org.springframework.core.NestedExceptionUtils;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.stereotype.Component;
@@ -138,17 +142,50 @@ public class PgVectorKnowledgeChunkAdapter implements KnowledgeChunkPort {
     @Override
     public List<RetrievedChunk> findRelevantChunks(String question, LocalDate onDate) {
         // Không gọi embedding khi chưa có nguồn khả dụng; đây vẫn là nhánh không đủ căn cứ của UC-29.
+        String requestId = MDC.get(ADVISOR_REQUEST_ID_LOG_KEY);
+        String embeddingModelName = properties.getEmbeddingModel();
         var parameters = profileParameters(onDate);
         int dimensions = properties.getEmbeddingDimensions();
+        log.info(
+                "Kiểm tra nguồn cho tra cứu tri thức Advisor: requestId={}, embeddingModel={}, dimensions={}",
+                requestId,
+                embeddingModelName,
+                dimensions);
         String availableSource = AVAILABLE_SOURCE.formatted(dimensions);
         Boolean hasSource = namedJdbcTemplate.queryForObject(
                 "select exists(select 1 from knowledge_chunks chunk join knowledge_sources source on source.id = chunk.source_id where "
                         + availableSource + ")",
                 parameters,
                 Boolean.class);
-        if (!Boolean.TRUE.equals(hasSource)) return List.of();
+        if (!Boolean.TRUE.equals(hasSource)) {
+            log.info("Bỏ qua embedding vì chưa có đoạn tri thức khả dụng: requestId={}", requestId);
+            return List.of();
+        }
         String queryText = properties.usesEmbeddingGemma() ? "task: search result | query: " + question : question;
-        parameters.put("embedding", vectorLiteral(embedTexts(List.of(queryText)).getFirst()));
+        log.info(
+                "Gọi embedding cho truy vấn tri thức Advisor: requestId={}, embeddingModel={}",
+                requestId,
+                embeddingModelName);
+        long embeddingStartedNanos = System.nanoTime();
+        float[] queryEmbedding;
+        try {
+            queryEmbedding = embedTexts(List.of(queryText)).getFirst();
+        } catch (RuntimeException exception) {
+            var rootCause = NestedExceptionUtils.getMostSpecificCause(exception);
+            log.warn(
+                    "Embedding truy vấn tri thức Advisor gặp lỗi: requestId={}, embeddingModel={}, durationMs={}, exceptionType={}, rootCauseType={}",
+                    requestId,
+                    embeddingModelName,
+                    Duration.ofNanos(System.nanoTime() - embeddingStartedNanos).toMillis(),
+                    exception.getClass().getName(),
+                    rootCause.getClass().getName());
+            throw exception;
+        }
+        log.info(
+                "Tạo embedding truy vấn tri thức Advisor hoàn tất: requestId={}, durationMs={}",
+                requestId,
+                Duration.ofNanos(System.nanoTime() - embeddingStartedNanos).toMillis());
+        parameters.put("embedding", vectorLiteral(queryEmbedding));
         parameters.put("minimumScore", properties.getSimilarityThreshold());
         parameters.put("topK", properties.getTopK());
         // Khớp biểu thức HNSW và chỉ cast vector đúng chiều, kể cả khi PostgreSQL quét bảng.

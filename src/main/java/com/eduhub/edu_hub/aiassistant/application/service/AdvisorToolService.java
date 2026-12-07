@@ -22,12 +22,15 @@ import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.util.List;
 import lombok.RequiredArgsConstructor;
+import org.slf4j.MDC;
 import org.springframework.stereotype.Service;
 
 /** Capability đọc/tính dùng principal trong execution phía server, không nhận danh tính từ arguments của model. */
 @Service
 @RequiredArgsConstructor
 public class AdvisorToolService {
+    public static final String ADVISOR_REQUEST_ID_LOG_KEY = "advisorRequestId";
+
     private final AiAccessService accessService;
     private final AcademicFacade.Advisor academicFacade;
     private final AcademicKnowledgeSearchService knowledgeSearchService;
@@ -162,17 +165,21 @@ public class AdvisorToolService {
 
     public List<KnowledgePassage> searchAcademicKnowledge(AdvisorChatExecution execution, String query) {
         accessService.requireStudent(execution.getPrincipal());
-        var chunks = knowledgeSearchService.findRelevantKnowledge(query);
-        execution.recordKnowledgeChunks(chunks);
-        return chunks.stream()
-                .map(chunk -> new KnowledgePassage(
-                        "K" + chunk.chunkId(),
-                        chunk.chunkId(),
-                        chunk.sourceTitle(),
-                        chunk.pageNumber(),
-                        chunk.effectiveDate(),
-                        AiContentPolicy.redactPromptText(chunk.content())))
-                .toList();
+        // Gắn mã lượt vào các log truy xuất và dọn MDC trước khi worker xử lý lượt khác.
+        try (var requestLogContext = MDC.putCloseable(
+                ADVISOR_REQUEST_ID_LOG_KEY, execution.getRequestId().toString())) {
+            var chunks = knowledgeSearchService.findRelevantKnowledge(query);
+            execution.recordKnowledgeChunks(chunks);
+            return chunks.stream()
+                    .map(chunk -> new KnowledgePassage(
+                            "K" + chunk.chunkId(),
+                            chunk.chunkId(),
+                            chunk.sourceTitle(),
+                            chunk.pageNumber(),
+                            chunk.effectiveDate(),
+                            AiContentPolicy.redactPromptText(chunk.content())))
+                    .toList();
+        }
     }
 
     public record KnowledgePassage(

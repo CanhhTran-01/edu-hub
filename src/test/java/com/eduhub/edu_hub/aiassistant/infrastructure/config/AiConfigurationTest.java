@@ -48,7 +48,7 @@ class AiConfigurationTest {
 
     @ParameterizedTest
     @NullSource
-    @ValueSource(strings = {"PT0S", "PT0.999S", "PT2M0.000000001S"})
+    @ValueSource(strings = {"PT0S", "PT0.999S", "PT14M59.000000001S"})
     void advisorRejectsMissingOrUnsupportedExecutionTimeout(String configuredTimeout) {
         var properties = new AiAdvisorProperties();
         properties.setExecutionTimeout(configuredTimeout == null ? null : Duration.parse(configuredTimeout));
@@ -65,7 +65,7 @@ class AiConfigurationTest {
     }
 
     @ParameterizedTest
-    @CsvSource({"PT1S, PT1M", "PT2M, PT1H"})
+    @CsvSource({"PT1S, PT1M", "PT14M59S, PT1H"})
     void advisorAcceptsSupportedDurationBoundaries(String configuredTimeout, String configuredRetention) {
         var properties = new AiAdvisorProperties();
         properties.setExecutionTimeout(Duration.parse(configuredTimeout));
@@ -110,6 +110,7 @@ class AiConfigurationTest {
         assertThat(properties.getFallbackMessage()).isNotBlank();
         assertThat(properties.getEmbeddingModel()).isEqualTo("bge-m3");
         assertThat(properties.getEmbeddingDimensions()).isEqualTo(1024);
+        assertThat(properties.getRequestTimeout()).isEqualTo(Duration.ofMinutes(10));
         assertThat(environment.getProperty("spring.ai.ollama.embedding.model")).isEqualTo("bge-m3");
         var advisor = Binder.get(environment)
                 .bind("eduhub.ai.advisor", AiAdvisorProperties.class)
@@ -117,6 +118,7 @@ class AiConfigurationTest {
         assertThat(advisor.requireSystemPrompt()).isNotBlank();
         assertThat(advisor.getDefaultChatModel()).isEqualTo("qwen3:8b");
         assertThat(advisor.isThinkDefault()).isFalse();
+        assertThat(advisor.getExecutionTimeout()).isEqualTo(Duration.ofSeconds(899));
         assertThat(environment.getProperty("spring.ai.ollama.chat.model")).isEqualTo("qwen3:8b");
         assertThat(advisor.requireSimulationCommentPrompt()).contains("What-If Simulator");
         try (var validatorFactory = Validation.buildDefaultValidatorFactory()) {

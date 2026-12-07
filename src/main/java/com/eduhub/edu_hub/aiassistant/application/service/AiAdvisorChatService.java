@@ -18,10 +18,11 @@ import com.eduhub.edu_hub.aiassistant.api.dto.response.AdvisorMessagePayloadResp
 import com.eduhub.edu_hub.aiassistant.api.dto.response.AdvisorRequestStatusResponse;
 import com.eduhub.edu_hub.aiassistant.application.exception.AiAssistantException;
 import com.eduhub.edu_hub.aiassistant.application.port.*;
-import com.eduhub.edu_hub.aiassistant.application.port.AiAdvisorModelPort.*;
+import com.eduhub.edu_hub.aiassistant.application.port.AiAdvisorModelPort.ConversationMessage;
 import com.eduhub.edu_hub.aiassistant.application.port.KnowledgeChunkPort.RetrievedChunk;
 import com.eduhub.edu_hub.aiassistant.application.service.AdvisorChatExecution.AdvisorExecutionStoppedException;
 import com.eduhub.edu_hub.aiassistant.application.service.AdvisorChatExecution.ChatUsageSnapshot;
+import com.eduhub.edu_hub.aiassistant.domain.enums.AdvisorRequestState;
 import com.eduhub.edu_hub.aiassistant.domain.policy.AiContentPolicy;
 import com.eduhub.edu_hub.aiassistant.infrastructure.adapter.AiTokenCounter;
 import com.eduhub.edu_hub.aiassistant.infrastructure.adapter.OllamaChatModelCatalog;
@@ -37,6 +38,7 @@ import java.util.concurrent.Semaphore;
 import java.util.stream.Collectors;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.core.NestedExceptionUtils;
 import org.springframework.core.task.AsyncTaskExecutor;
 import org.springframework.scheduling.TaskScheduler;
 import org.springframework.security.oauth2.jwt.Jwt;
@@ -47,6 +49,7 @@ import org.springframework.stereotype.Service;
 @Slf4j
 public class AiAdvisorChatService {
     private static final int MAXIMUM_ACADEMIC_TEXT_CHARACTERS = 18000;
+    private static final int MAXIMUM_KNOWLEDGE_TEXT_CHARACTERS = 20000;
     private static final String CAPABILITIES_MESSAGE =
             "Xin chào! Hiện tôi hỗ trợ tra cứu quy chế, xem tổng quan học vụ, tìm phương án GPA kỳ hiện tại, "
                     + "phân tích tiên quyết, tính điểm thi tối thiểu từ TP1/TP2 bạn nhập, đánh giá học tập "
@@ -200,14 +203,17 @@ public class AiAdvisorChatService {
     }
 
     private void executeChat(AdvisorChatExecution execution) {
+        String processingStage = "MODEL_ANSWER";
         try {
             // 1. Đăng ký worker thread và gọi AI Agent để xử lý câu hỏi.
             execution.registerWorkerThread();
-            var modelAnswer = modelPort.answer(
+            String modelAnswerText = modelPort.answer(
                     execution, selectHistory(execution.getConversation().messages()));
             execution.checkCanContinue();
 
-            completeVerifiedAnswer(execution, modelAnswer);
+            processingStage = "VERIFY_AND_SAVE";
+            execution.publish("agent.verifying", Map.of("displayMessage", "Đang tổng hợp các nguồn thông tin…"));
+            completeVerifiedAnswer(execution, modelAnswerText);
 
             // 7. Xử lý trường hợp execution bị hủy hoặc vượt giới hạn.
         } catch (AdvisorExecutionStoppedException exception) {
@@ -219,6 +225,16 @@ public class AiAdvisorChatService {
                     ? businessException.getErrorCode().getCode()
                     : ErrorCode.AI_SERVICE_UNAVAILABLE.getCode();
             execution.fail(code);
+            if (execution.getStatus().state() == AdvisorRequestState.FAILED) {
+                var rootCause = NestedExceptionUtils.getMostSpecificCause(exception);
+                log.warn(
+                        "Lượt Advisor gặp lỗi: requestId={}, stage={}, errorCode={}, exceptionType={}, rootCauseType={}",
+                        execution.getRequestId(),
+                        processingStage,
+                        code,
+                        exception.getClass().getName(),
+                        rootCause.getClass().getName());
+            }
 
             // 9. Giải phóng suất thực thi và ghi log tổng kết request.
         } finally {
@@ -226,15 +242,15 @@ public class AiAdvisorChatService {
         }
     }
 
-    private void completeVerifiedAnswer(AdvisorChatExecution execution, Answer modelAnswer) {
-        var citedChunks = selectVerifiedCitations(execution, modelAnswer);
+    private void completeVerifiedAnswer(AdvisorChatExecution execution, String modelAnswerText) {
+        var citedChunks = selectVerifiedCitations(execution, modelAnswerText);
         // 5. Xác định nội dung câu trả lời cuối cùng dựa trên dữ liệu đã xác minh.
-        var answer = selectAnswerContent(execution, modelAnswer, !citedChunks.isEmpty());
+        var answer = selectAnswerContent(execution, modelAnswerText, !citedChunks.isEmpty());
         answer = combineAcademicAnswers(execution, answer);
-        if (execution.getAcademicProgress() != null || execution.getGraduationGoal() != null) {
+        if ((execution.getAcademicProgress() != null || execution.getGraduationGoal() != null)
+                && !AiContentPolicy.hasCitationMarker(modelAnswerText)) {
             String comment = AiContentPolicy.normalizeAcademicComment(
-                    modelAnswer == null ? null : modelAnswer.academicComment(),
-                    properties.getMaximumSimulationCommentCharacters());
+                    modelAnswerText, properties.getMaximumSimulationCommentCharacters());
             if (comment != null)
                 answer = new AnswerContent(
                         limitAcademicText(answer.content() + "\n\nNhận xét tư vấn: " + comment),
@@ -266,27 +282,23 @@ public class AiAdvisorChatService {
                         payload));
     }
 
-    private List<RetrievedChunk> selectVerifiedCitations(AdvisorChatExecution execution, Answer modelAnswer) {
+    private List<RetrievedChunk> selectVerifiedCitations(AdvisorChatExecution execution, String modelAnswerText) {
         // 2. Thu thập các tài liệu học vụ đã được cung cấp cho AI.
         var suppliedChunks = execution.getRetrievedChunks();
         var suppliedChunkIds =
                 suppliedChunks.stream().map(RetrievedChunk::chunkId).collect(Collectors.toSet());
         // 3. Kiểm tra tính hợp lệ của câu trả lời và các nguồn trích dẫn.
-        boolean hasValidKnowledgeAnswer = modelAnswer != null
-                && modelAnswer.content() != null
-                && modelAnswer.content().length() <= 20000
-                && AiContentPolicy.hasValidCitations(
-                        modelAnswer.content(), modelAnswer.citationIds(), suppliedChunkIds);
+        if (modelAnswerText == null || modelAnswerText.length() > MAXIMUM_KNOWLEDGE_TEXT_CHARACTERS) return List.of();
+        var citedChunkIds = AiContentPolicy.findVerifiedCitationIds(modelAnswerText, suppliedChunkIds);
         // 4. Lọc các tài liệu thực sự được AI trích dẫn hợp lệ.
-        var citedChunkIds = hasValidKnowledgeAnswer ? new HashSet<>(modelAnswer.citationIds()) : Set.<Long>of();
         return suppliedChunks.stream()
                 .filter(chunk -> citedChunkIds.contains(chunk.chunkId()))
                 .toList();
     }
 
     private AnswerContent selectAnswerContent(
-            AdvisorChatExecution execution, Answer modelAnswer, boolean hasValidKnowledgeAnswer) {
-        boolean isClarification = isSafeClarification(modelAnswer);
+            AdvisorChatExecution execution, String modelAnswerText, boolean hasValidKnowledgeAnswer) {
+        boolean isClarification = isSafeClarification(modelAnswerText);
         if (execution.getGpaGoal() != null)
             return new AnswerContent(
                     renderGpaGoal(execution.getGpaGoal()),
@@ -296,14 +308,13 @@ public class AiAdvisorChatService {
                     "Chưa thể xác minh phương án GPA kỳ hiện tại. "
                             + "Hãy kiểm tra kỳ học/dữ liệu khả dụng rồi yêu cầu tính lại; chưa có căn cứ kết luận không thể đạt.",
                     false);
-        if (isClarification) return new AnswerContent(AiContentPolicy.redactPromptText(modelAnswer.content()), true);
+        if (isClarification) return new AnswerContent(AiContentPolicy.redactPromptText(modelAnswerText), true);
         if (execution.getAcademicProfile() != null) {
             // Chỉ template BE phát số liệu cá nhân; text model không được tự thêm GPA/tín chỉ.
             return new AnswerContent(renderAcademicProfile(execution.getAcademicProfile()), false);
         }
         // Sử dụng câu trả lời của AI nếu nội dung và trích dẫn hợp lệ.
-        if (hasValidKnowledgeAnswer)
-            return new AnswerContent(AiContentPolicy.redactPromptText(modelAnswer.content()), false);
+        if (hasValidKnowledgeAnswer) return new AnswerContent(AiContentPolicy.redactPromptText(modelAnswerText), false);
         // Xử lý trường hợp AI chưa thực thi bất kỳ Tool nào.
         if (execution.getStatus().toolCalls() == 0) {
             // Chỉ nhận câu hỏi làm rõ không chứa số khi chưa có bằng chứng; còn lại giới thiệu capability thật.
@@ -486,13 +497,15 @@ public class AiAdvisorChatService {
         try {
             var status = execution.getStatus();
             log.info(
-                    "Lượt Advisor kết thúc: requestId={}, actorId={}, state={}, modelCalls={}, toolCalls={}, reservedTokens={}",
+                    "Lượt Advisor kết thúc: requestId={}, actorId={}, state={}, modelCalls={}, toolCalls={}, reservedTokens={}, stopReason={}, errorCode={}",
                     status.requestId(),
                     execution.getUserId(),
                     status.state(),
                     status.modelCalls(),
                     status.toolCalls(),
-                    status.reservedTokens());
+                    status.reservedTokens(),
+                    status.stopReason(),
+                    status.errorCode());
             enqueueChatUsage(execution.snapshotChatUsage());
         } finally {
             // Giữ suất đến khi worker thực sự dừng; cancel SDK có thể chưa giải phóng I/O ngay.
@@ -579,18 +592,16 @@ public class AiAdvisorChatService {
         return List.copyOf(selected);
     }
 
-    private boolean isSafeClarification(AiAdvisorModelPort.Answer answer) {
-        return answer != null
-                && answer.content() != null
-                && !answer.content().isBlank()
-                && answer.content().length() <= 2000
-                && answer.content().strip().endsWith("?")
-                && answer.content().codePoints().noneMatch(Character::isDigit)
-                && !answer.content().contains("<")
-                && !answer.content().contains(">")
-                && !answer.content().contains("```")
-                && answer.citationIds() != null
-                && answer.citationIds().isEmpty();
+    private boolean isSafeClarification(String modelAnswerText) {
+        return modelAnswerText != null
+                && !modelAnswerText.isBlank()
+                && modelAnswerText.length() <= 2000
+                && modelAnswerText.strip().endsWith("?")
+                && modelAnswerText.codePoints().noneMatch(Character::isDigit)
+                && !modelAnswerText.contains("<")
+                && !modelAnswerText.contains(">")
+                && !modelAnswerText.contains("```")
+                && !AiContentPolicy.hasCitationMarker(modelAnswerText);
     }
 
     private String renderGpaGoal(GpaGoalResponse goal) {

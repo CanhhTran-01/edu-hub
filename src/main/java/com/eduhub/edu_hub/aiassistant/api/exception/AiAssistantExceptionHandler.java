@@ -12,6 +12,7 @@ import com.eduhub.edu_hub.shared.common.FieldErrorDetail;
 import com.eduhub.edu_hub.shared.exception.ErrorCode;
 import jakarta.servlet.http.HttpServletRequest;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.core.Ordered;
 import org.springframework.core.annotation.Order;
 import org.springframework.dao.DataIntegrityViolationException;
@@ -21,6 +22,7 @@ import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.context.request.async.AsyncRequestNotUsableException;
 import org.springframework.web.multipart.MaxUploadSizeExceededException;
 import org.springframework.web.multipart.MultipartException;
 import org.springframework.web.multipart.support.MissingServletRequestPartException;
@@ -34,6 +36,7 @@ import org.springframework.web.multipart.support.MissingServletRequestPartExcept
         })
 @Order(Ordered.HIGHEST_PRECEDENCE)
 @RequiredArgsConstructor
+@Slf4j
 public class AiAssistantExceptionHandler {
     private static final String ADVISOR_RETRY_AFTER_SECONDS = "10";
     private final ApiResponseFactory apiResponseFactory;
@@ -128,5 +131,10 @@ public class AiAssistantExceptionHandler {
         }
         return ResponseEntity.status(error.getHttpStatus())
                 .body(apiResponseFactory.error(error, request.getRequestURI()));
+    }
+
+    @ExceptionHandler(AsyncRequestNotUsableException.class)
+    public void handleClientDisconnect(AsyncRequestNotUsableException ex) {
+        log.debug("Client ngắt kết nối SSE: {}", ex.getMessage());
     }
 }

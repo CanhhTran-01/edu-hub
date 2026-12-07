@@ -3,8 +3,6 @@ package com.eduhub.edu_hub.aiassistant.infrastructure.adapter;
 import static org.assertj.core.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
-import static org.springframework.test.web.client.match.MockRestRequestMatchers.*;
-import static org.springframework.test.web.client.response.MockRestResponseCreators.withSuccess;
 
 import com.eduhub.edu_hub.academic.api.dto.request.GpaGoalRequest.CourseGradeConditionRequest;
 import com.eduhub.edu_hub.academic.api.dto.response.AdvisorAcademicProfileResponse;
@@ -22,6 +20,7 @@ import com.eduhub.edu_hub.aiassistant.application.service.AdvisorChatExecution.A
 import com.eduhub.edu_hub.aiassistant.application.service.AdvisorChatExecution.ModelUsage;
 import com.eduhub.edu_hub.aiassistant.domain.enums.AdvisorRequestState;
 import com.eduhub.edu_hub.aiassistant.infrastructure.config.AiAdvisorProperties;
+import com.eduhub.edu_hub.aiassistant.infrastructure.config.AiRagProperties;
 import com.eduhub.edu_hub.enrollment.api.dto.response.MinimumExamScoreResponse;
 import com.eduhub.edu_hub.enrollment.domain.enums.MinimumExamScoreStatus;
 import com.eduhub.edu_hub.shared.exception.ErrorCode;
@@ -29,6 +28,9 @@ import java.math.BigDecimal;
 import java.net.SocketTimeoutException;
 import java.time.*;
 import java.util.*;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -49,10 +51,17 @@ import org.springframework.ai.ollama.api.OllamaChatOptions;
 import org.springframework.ai.ollama.api.ThinkOption.ThinkBoolean;
 import org.springframework.ai.tool.ToolCallback;
 import org.springframework.ai.tool.definition.ToolDefinition;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
+import org.springframework.mock.http.client.reactive.MockClientHttpRequest;
 import org.springframework.security.oauth2.jwt.Jwt;
-import org.springframework.test.web.client.MockRestServiceServer;
-import org.springframework.web.client.RestClient;
+import org.springframework.web.reactive.function.client.ClientResponse;
+import org.springframework.web.reactive.function.client.ExchangeStrategies;
+import org.springframework.web.reactive.function.client.WebClient;
+import reactor.core.publisher.Flux;
+import reactor.core.publisher.Mono;
+import reactor.core.publisher.Sinks;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
 class SpringAiAdvisorModelAdapterTest {
@@ -62,6 +71,8 @@ class SpringAiAdvisorModelAdapterTest {
     OllamaChatModelCatalog modelCatalog = mock(OllamaChatModelCatalog.class);
     AdvisorToolService tools = mock(AdvisorToolService.class);
     AiAdvisorProperties properties = new AiAdvisorProperties();
+    AiRagProperties ragProperties = new AiRagProperties();
+    LinkedBlockingQueue<AdvisorEventResponse> previewFrames = new LinkedBlockingQueue<>();
     AiTokenCounter counter = mock(AiTokenCounter.class);
     Clock clock = Clock.fixed(Instant.parse("2026-11-25T17:00:00Z"), ZoneId.of("Asia/Ho_Chi_Minh"));
     AdvisorChatExecution execution;
@@ -71,7 +82,7 @@ class SpringAiAdvisorModelAdapterTest {
 
     @BeforeEach
     void prepare() {
-        properties.setSystemPrompt("Chỉ dùng dữ liệu công cụ và trả JSON content/citationIds.");
+        properties.setSystemPrompt("Chỉ dùng dữ liệu công cụ và trả văn bản có trích dẫn trong nội dung.");
         when(configuredDefaultTool.getToolDefinition())
                 .thenReturn(ToolDefinition.builder()
                         .name("configuredDefaultTool")
@@ -83,6 +94,7 @@ class SpringAiAdvisorModelAdapterTest {
                 .temperature(0.7)
                 .maxTokens(4096)
                 .numCtx(16384)
+                .format("json")
                 .toolCallbacks(List.of(configuredDefaultTool))
                 .build();
         when(model.getOptions()).thenReturn(configuredModelOptions);
@@ -104,22 +116,37 @@ class SpringAiAdvisorModelAdapterTest {
                 clock);
         execution.connect(
                 (name, event) -> {
+                    if ("text.preview".equals(name)) {
+                        previewFrames.add(event);
+                        return;
+                    }
                     eventNames.add(name);
                     events.add(event);
                 },
                 () -> {});
         adapter = new SpringAiAdvisorModelAdapter(
-                model, tools, JsonMapper.builder().findAndAddModules().build(), properties, modelCatalog);
+                model,
+                tools,
+                JsonMapper.builder().findAndAddModules().build(),
+                properties,
+                modelCatalog,
+                ragProperties);
+    }
+
+    private void streamResponses(ChatResponse firstResponse, ChatResponse... subsequentResponses) {
+        var modelStream = when(model.stream(any(Prompt.class)))
+                .thenReturn(Mono.justOrEmpty(firstResponse).flux());
+        for (var response : subsequentResponses) modelStream.thenReturn(Flux.just(response));
     }
 
     @Test
     void chatUsesTheSelectedModelAndThinkingAndPreservesTheConfiguredContextWindow() {
-        when(model.call(any(Prompt.class))).thenReturn(finalResponse());
+        streamResponses(finalResponse());
 
         adapter.answer(execution, List.of());
 
         var prompts = ArgumentCaptor.forClass(Prompt.class);
-        verify(model).call(prompts.capture());
+        verify(model).stream(prompts.capture());
         assertThat(prompts.getValue().getOptions())
                 .isInstanceOf(OllamaChatOptions.class)
                 .isNotSameAs(configuredModelOptions);
@@ -136,6 +163,26 @@ class SpringAiAdvisorModelAdapterTest {
     }
 
     @Test
+    void acceptsPlainTextOnTheFirstCallAndStillOffersTheKnowledgeTool() {
+        String answerText = "Theo quy chế [K21], cần đăng ký học lại.";
+        streamResponses(new ChatResponse(List.of(new Generation(new AssistantMessage(answerText)))));
+
+        assertThat(adapter.answer(execution, List.of())).isEqualTo(answerText);
+
+        var prompts = ArgumentCaptor.forClass(Prompt.class);
+        verify(model).stream(prompts.capture());
+        var toolRoundOptions = (OllamaChatOptions) prompts.getValue().getOptions();
+        assertThat(toolRoundOptions.getToolCallbacks())
+                .extracting(callback -> callback.getToolDefinition().name())
+                .contains("searchAcademicKnowledge");
+        assertThat(toolRoundOptions.getFormat()).isNull();
+
+        assertThat(configuredModelOptions.getFormat()).isEqualTo("json");
+        assertThat(execution.getStatus().modelCalls()).isEqualTo(1);
+        verifyNoInteractions(tools);
+    }
+
+    @Test
     void nonOllamaOptionsAreRejectedBeforeCallingTheModel() {
         when(model.getOptions()).thenReturn(ChatOptions.builder().build());
 
@@ -143,14 +190,14 @@ class SpringAiAdvisorModelAdapterTest {
                 .isInstanceOf(AiAssistantConfigurationException.class)
                 .hasMessageContaining("OllamaChatOptions");
 
-        verify(model, never()).call(any(Prompt.class));
+        verify(model, never()).stream(any(Prompt.class));
         verifyNoInteractions(tools);
         assertThat(execution.getStatus().modelCalls()).isZero();
     }
 
     @Test
     void missingModelResponseBecomesAnAiServiceErrorWithoutExecutingTools() {
-        when(model.call(any(Prompt.class))).thenReturn((ChatResponse) null);
+        streamResponses((ChatResponse) null);
 
         assertThatThrownBy(() -> adapter.answer(execution, List.of()))
                 .isInstanceOfSatisfying(AiAssistantException.class, exception -> assertThat(exception.getErrorCode())
@@ -165,16 +212,15 @@ class SpringAiAdvisorModelAdapterTest {
     void missingKnowledgeQueryIsRejectedAfterFrameworkNormalizesNullArguments() {
         // Spring AI chuẩn hóa arguments null thành {}; tool tra cứu vẫn phải từ chối vì thiếu query.
         var observedExecution = spy(execution);
-        when(model.call(any(Prompt.class)))
-                .thenReturn(responseWithTool("k1", "searchAcademicKnowledge", null), finalResponse());
+        streamResponses(responseWithTool("k1", "searchAcademicKnowledge", null), finalResponse());
 
-        assertThat(adapter.answer(observedExecution, List.of()).content()).isEqualTo("Đã tra cứu.");
+        assertThat(adapter.answer(observedExecution, List.of())).isEqualTo("Đã tra cứu.");
 
         verifyNoInteractions(tools);
         verify(observedExecution, never()).recordToolCallStarted(anyString());
         assertThat(eventNames).isEmpty();
         var prompts = ArgumentCaptor.forClass(Prompt.class);
-        verify(model, times(2)).call(prompts.capture());
+        verify(model, times(2)).stream(prompts.capture());
         var toolResponses = prompts.getAllValues().getLast().getInstructions().stream()
                 .filter(ToolResponseMessage.class::isInstance)
                 .map(ToolResponseMessage.class::cast)
@@ -188,10 +234,9 @@ class SpringAiAdvisorModelAdapterTest {
     @NullAndEmptySource
     @ValueSource(strings = {" "})
     void missingToolCallIdUsesTheSameGeneratedTraceIdForStartedAndCompletedEvents(String providerToolCallId) {
-        when(model.call(any(Prompt.class)))
-                .thenReturn(responseWithTool(providerToolCallId, "getAcademicProfile", "{}"), finalResponse());
+        streamResponses(responseWithTool(providerToolCallId, "getAcademicProfile", "{}"), finalResponse());
 
-        assertThat(adapter.answer(execution, List.of()).content()).isEqualTo("Đã tra cứu.");
+        assertThat(adapter.answer(execution, List.of())).isEqualTo("Đã tra cứu.");
 
         verify(tools).getAcademicProfile(execution);
         assertThat(eventNames).containsExactly("tool.started", "tool.completed", "agent.synthesizing");
@@ -204,45 +249,113 @@ class SpringAiAdvisorModelAdapterTest {
     @Test
     void ollamaChatSendsTheAssistantToolCallAndResultTogetherOnTheNextRound() {
         String ollamaUrl = "http://ollama.test";
-        var restClient = RestClient.builder();
-        var ollama = MockRestServiceServer.bindTo(restClient).build();
-        var ollamaModel = OllamaChatModel.builder()
+        var requestBodies = new ArrayList<JsonNode>();
+        var mapper = JsonMapper.builder().findAndAddModules().build();
+        var modelReplies = new ArrayDeque<>(
+                List.of(
+                        """
+                {"model":"qwen3:4b","done":false,"message":{"role":"assistant","content":"","thinking":"Phân tích "}}
+                {"model":"qwen3:4b","done":false,"message":{"role":"assistant","content":"","thinking":"hồ sơ."}}
+                {"model":"qwen3:4b","done":false,"message":{"role":"assistant","content":"",
+                 "tool_calls":[{"function":{"name":"getAcademicProfile","arguments":{}}}]}}
+                {"model":"qwen3:4b","done":true,"done_reason":"stop","message":{"role":"assistant","content":""}}
+                """,
+                        """
+                {"model":"qwen3:4b","done":false,"message":{"role":"assistant","content":"Đã "}}
+                {"model":"qwen3:4b","done":true,"done_reason":"stop","message":{"role":"assistant","content":"tra cứu.","thinking":"PRIVATE_REASONING"}}
+                """));
+        var webClient = WebClient.builder().exchangeFunction(request -> {
+            assertThat(request.url().toString()).isEqualTo(ollamaUrl + "/api/chat");
+            var mockRequest = new MockClientHttpRequest(request.method(), request.url());
+            return request.writeTo(mockRequest, ExchangeStrategies.withDefaults())
+                    .then(Mono.defer(mockRequest::getBodyAsString))
+                    .map(body -> {
+                        requestBodies.add(mapper.readTree(body));
+                        return ClientResponse.create(HttpStatus.OK)
+                                .header("Content-Type", MediaType.APPLICATION_NDJSON_VALUE)
+                                .body(modelReplies.removeFirst())
+                                .build();
+                    });
+        });
+        var ollamaModel = spy(OllamaChatModel.builder()
                 .ollamaApi(OllamaApi.builder()
                         .baseUrl(ollamaUrl)
-                        .restClientBuilder(restClient)
+                        .webClientBuilder(webClient)
                         .build())
                 .options(configuredModelOptions)
-                .build();
-        var ollamaAdapter = new SpringAiAdvisorModelAdapter(
-                ollamaModel, tools, JsonMapper.builder().findAndAddModules().build(), properties, modelCatalog);
-        ollama.expect(requestTo(ollamaUrl + "/api/chat"))
-                .andExpect(jsonPath("$.model").value("qwen3:4b"))
-                .andExpect(jsonPath("$.think").value(true))
-                .andExpect(jsonPath("$.options.num_ctx").value(16384))
-                .andExpect(jsonPath("$.tools[0].function.name").exists())
-                .andRespond(withSuccess(
-                        """
-                        {"model":"qwen3:4b","done":true,"message":{"role":"assistant","content":"",
-                         "tool_calls":[{"function":{"name":"getAcademicProfile","arguments":{}}}]}}
-                        """,
-                        MediaType.APPLICATION_JSON));
-        ollama.expect(requestTo(ollamaUrl + "/api/chat"))
-                .andExpect(jsonPath("$.model").value("qwen3:4b"))
-                .andExpect(jsonPath("$.think").value(true))
-                .andExpect(jsonPath("$.messages[2].tool_calls[0].function.name").value("getAcademicProfile"))
-                .andExpect(jsonPath("$.messages[3].role").value("tool"))
-                .andExpect(jsonPath("$.messages[3].content").exists())
-                .andExpect(request -> assertThat(eventNames).endsWith("tool.completed", "agent.synthesizing"))
-                .andRespond(withSuccess(
-                        """
-                        {"model":"qwen3:4b","done":true,"message":{"role":"assistant","thinking":"PRIVATE_REASONING",
-                         "content":"{\\"content\\":\\"Đã tra cứu.\\",\\"citationIds\\":[]}"}}
-                        """,
-                        MediaType.APPLICATION_JSON));
+                .build());
+        var ollamaAdapter =
+                new SpringAiAdvisorModelAdapter(ollamaModel, tools, mapper, properties, modelCatalog, ragProperties);
 
-        assertThat(ollamaAdapter.answer(execution, List.of()).content()).isEqualTo("Đã tra cứu.");
+        assertThat(ollamaAdapter.answer(execution, List.of())).isEqualTo("Đã tra cứu.");
         verify(tools).getAcademicProfile(execution);
-        ollama.verify();
+        assertThat(requestBodies).hasSize(2).allSatisfy(body -> {
+            assertThat(body.path("model").asString()).isEqualTo("qwen3:4b");
+            assertThat(body.path("stream").asBoolean()).isTrue();
+            assertThat(body.path("think").asBoolean()).isTrue();
+            assertThat(body.path("options").path("num_ctx").asInt()).isEqualTo(16384);
+            assertThat(body.path("format").isMissingNode()).isTrue();
+        });
+        assertThat(requestBodies.getFirst().path("tools").size()).isPositive();
+        var secondRoundMessages = requestBodies.getLast().path("messages");
+        assertThat(secondRoundMessages
+                        .path(2)
+                        .path("tool_calls")
+                        .path(0)
+                        .path("function")
+                        .path("name")
+                        .asString())
+                .isEqualTo("getAcademicProfile");
+        var prompts = ArgumentCaptor.forClass(Prompt.class);
+        verify(ollamaModel, times(2)).stream(prompts.capture());
+        // Spring AI giữ thinking trong metadata, OllamaApi chỉ gửi content và tool call của AssistantMessage.
+        var assistantMetadata =
+                prompts.getAllValues().getLast().getInstructions().get(2).getMetadata();
+        assertThat(assistantMetadata.get("thinking")).isEqualTo("Phân tích hồ sơ.");
+        assertThat(secondRoundMessages.path(3).path("role").asString()).isEqualTo("tool");
+        assertThat(eventNames).endsWith("tool.completed", "agent.synthesizing");
+    }
+
+    @Test
+    void previewsVisibleModelTextBeforeTheOllamaStreamFinishes() throws Exception {
+        var modelChunks = Sinks.many().unicast().<ChatResponse>onBackpressureBuffer();
+        when(model.stream(any(Prompt.class))).thenReturn(modelChunks.asFlux());
+        var answer = CompletableFuture.supplyAsync(() -> adapter.answer(execution, List.of()));
+        try {
+            modelChunks.emitNext(
+                    new ChatResponse(List.of(new Generation(new AssistantMessage("Đang tra cứu ")))),
+                    Sinks.EmitFailureHandler.FAIL_FAST);
+            var preview = previewFrames.poll(3, TimeUnit.SECONDS);
+            assertThat(preview).isNotNull();
+            assertThat(preview.data()).isEqualTo(Map.of("text", "Đang tra cứu ", "replace", false));
+            assertThat(answer).isNotDone();
+            modelChunks.emitNext(
+                    new ChatResponse(List.of(new Generation(new AssistantMessage("tài liệu.")))),
+                    Sinks.EmitFailureHandler.FAIL_FAST);
+        } finally {
+            modelChunks.tryEmitComplete();
+        }
+        assertThat(answer.get(3, TimeUnit.SECONDS)).isEqualTo("Đang tra cứu tài liệu.");
+    }
+
+    @Test
+    void redactsSplitSensitiveTextAndClearsTheDraftBeforeExecutingATool() {
+        when(model.stream(any(Prompt.class)))
+                .thenReturn(
+                        Flux.just(
+                                new ChatResponse(List.of(new Generation(new AssistantMessage("Email sv@")))),
+                                new ChatResponse(List.of(new Generation(new AssistantMessage("example.edu.vn ")))),
+                                responseWithTool("p1", "getAcademicProfile", "{}")),
+                        Flux.just(finalResponse()));
+
+        assertThat(adapter.answer(execution, List.of())).isEqualTo("Đã tra cứu.");
+        verify(tools).getAcademicProfile(execution);
+        assertThat(previewFrames)
+                .extracting(AdvisorEventResponse::data)
+                .containsSubsequence(
+                        Map.of("text", "Email ", "replace", false),
+                        Map.of("text", "[đã ẩn email] ", "replace", false),
+                        Map.of("text", "", "replace", true));
     }
 
     @Test
@@ -251,21 +364,20 @@ class SpringAiAdvisorModelAdapterTest {
                 .content("")
                 .toolCalls(List.of(new AssistantMessage.ToolCall("p1", "function", "getAcademicProfile", "{}")))
                 .build();
-        when(model.call(any(Prompt.class)))
-                .thenReturn(
-                        new ChatResponse(List.of(new Generation(profileCall))),
-                        responseWithTool("k1", "searchAcademicKnowledge", "{\"query\":\"Quy chế học lại?\"}"),
-                        finalResponse());
+        streamResponses(
+                new ChatResponse(List.of(new Generation(profileCall))),
+                responseWithTool("k1", "searchAcademicKnowledge", "{\"query\":\"Quy chế học lại?\"}"),
+                finalResponse());
         when(tools.searchAcademicKnowledge(execution, "Quy chế học lại?")).thenReturn(List.of());
 
         var history = List.of(new ConversationMessage("USER", "Quy chế học lại?"));
         var answer = adapter.answer(execution, history);
 
-        assertThat(answer.content()).isEqualTo("Đã tra cứu.");
+        assertThat(answer).isEqualTo("Đã tra cứu.");
         verify(tools).getAcademicProfile(execution);
         verify(tools).searchAcademicKnowledge(execution, "Quy chế học lại?");
         var prompts = ArgumentCaptor.forClass(Prompt.class);
-        verify(model, times(3)).call(prompts.capture());
+        verify(model, times(3)).stream(prompts.capture());
         assertThat(prompts.getAllValues().getFirst().getUserMessage().getText())
                 .contains("\"history\"", "\"role\":\"USER\"", "\"content\":\"Quy chế học lại?\"");
         assertThat(prompts.getAllValues().get(1).getInstructions()).contains(profileCall);
@@ -289,8 +401,7 @@ class SpringAiAdvisorModelAdapterTest {
 
     @Test
     void modelCannotSupplyStudentIdentityAsProfileArguments() {
-        when(model.call(any(Prompt.class)))
-                .thenReturn(responseWithTool("p1", "getAcademicProfile", "{\"studentId\":999}"), finalResponse());
+        streamResponses(responseWithTool("p1", "getAcademicProfile", "{\"studentId\":999}"), finalResponse());
         adapter.answer(execution, List.of());
         verifyNoInteractions(tools);
         assertThat(eventNames).isEmpty();
@@ -308,10 +419,9 @@ class SpringAiAdvisorModelAdapterTest {
                 "[]"
             })
     void invalidKnowledgeArgumentsAreRejectedBeforeMethodBindingAndToolTrace(String arguments) {
-        when(model.call(any(Prompt.class)))
-                .thenReturn(responseWithTool("k1", "searchAcademicKnowledge", arguments), finalResponse());
+        streamResponses(responseWithTool("k1", "searchAcademicKnowledge", arguments), finalResponse());
 
-        assertThat(adapter.answer(execution, List.of()).content()).isEqualTo("Đã tra cứu.");
+        assertThat(adapter.answer(execution, List.of())).isEqualTo("Đã tra cứu.");
 
         verifyNoInteractions(tools);
         assertThat(eventNames).isEmpty();
@@ -320,12 +430,12 @@ class SpringAiAdvisorModelAdapterTest {
 
     @Test
     void annotatedToolSchemasExposeOnlyBusinessArguments() {
-        when(model.call(any(Prompt.class))).thenReturn(finalResponse());
+        streamResponses(finalResponse());
 
         adapter.answer(execution, List.of());
 
         var prompts = ArgumentCaptor.forClass(Prompt.class);
-        verify(model).call(prompts.capture());
+        verify(model).stream(prompts.capture());
         var callbacks = ((ToolCallingChatOptions) prompts.getValue().getOptions()).getToolCallbacks();
         assertThat(callbacks)
                 .extracting(callback -> callback.getToolDefinition().name())
@@ -377,14 +487,13 @@ class SpringAiAdvisorModelAdapterTest {
 
     @Test
     void newToolsRunThroughTheSameValidatedCallbacksAndTrace() {
-        when(model.call(any(Prompt.class)))
-                .thenReturn(
-                        responseWithTool("p1", "getAcademicProgress", "{}"),
-                        responseWithTool(
-                                "g1",
-                                "analyzeGraduationGoal",
-                                "{\"electiveCourseReferences\":[\"S2\"],\"electiveSelectionConfirmed\":true,\"resetPlan\":false}"),
-                        finalResponse());
+        streamResponses(
+                responseWithTool("p1", "getAcademicProgress", "{}"),
+                responseWithTool(
+                        "g1",
+                        "analyzeGraduationGoal",
+                        "{\"electiveCourseReferences\":[\"S2\"],\"electiveSelectionConfirmed\":true,\"resetPlan\":false}"),
+                finalResponse());
         adapter.answer(execution, List.of());
         verify(tools).getAcademicProgress(execution);
         verify(tools).analyzeGraduationGoal(execution, List.of("S2"), true, false);
@@ -406,8 +515,7 @@ class SpringAiAdvisorModelAdapterTest {
                 "{\"electiveCourseReferences\":[null],\"electiveSelectionConfirmed\":true,\"resetPlan\":false}"
             })
     void graduationToolRejectsForgedIdentityAndNonBooleanConfirmationBeforeExecution(String arguments) {
-        when(model.call(any(Prompt.class)))
-                .thenReturn(responseWithTool("g1", "analyzeGraduationGoal", arguments), finalResponse());
+        streamResponses(responseWithTool("g1", "analyzeGraduationGoal", arguments), finalResponse());
         adapter.answer(execution, List.of());
         verifyNoInteractions(tools);
         assertThat(eventNames).isEmpty();
@@ -432,13 +540,12 @@ class SpringAiAdvisorModelAdapterTest {
                         true,
                         null,
                         observedAt));
-        when(model.call(any(Prompt.class)))
-                .thenReturn(responseWithTool("p1", "getAcademicProfile", "{}"), finalResponse());
+        streamResponses(responseWithTool("p1", "getAcademicProfile", "{}"), finalResponse());
 
         adapter.answer(execution, List.of());
 
         var prompts = ArgumentCaptor.forClass(Prompt.class);
-        verify(model, times(2)).call(prompts.capture());
+        verify(model, times(2)).stream(prompts.capture());
         var profileResponse = prompts.getAllValues().getLast().getInstructions().stream()
                 .filter(ToolResponseMessage.class::isInstance)
                 .map(ToolResponseMessage.class::cast)
@@ -460,13 +567,13 @@ class SpringAiAdvisorModelAdapterTest {
             names = {"UNAUTHENTICATED", "UNAUTHORIZED", "FIRST_LOGIN_REQUIRED"})
     void authorizationFailureFromAnnotatedToolStopsTheAgentWithItsOriginalTraceCode(ErrorCode errorCode) {
         when(tools.getAcademicProfile(execution)).thenThrow(new AiAssistantException(errorCode));
-        when(model.call(any(Prompt.class))).thenReturn(responseWithTool("p1", "getAcademicProfile", "{}"));
+        streamResponses(responseWithTool("p1", "getAcademicProfile", "{}"));
 
         assertThatThrownBy(() -> adapter.answer(execution, List.of()))
                 .isInstanceOfSatisfying(AiAssistantException.class, exception -> assertThat(exception.getErrorCode())
                         .isEqualTo(ErrorCode.UNAUTHENTICATED));
 
-        verify(model).call(any(Prompt.class));
+        verify(model).stream(any(Prompt.class));
         assertThat(eventNames).containsExactly("tool.started", "tool.failed");
         assertThat(((Map<?, ?>) events.getLast().data()).get("code")).isEqualTo(errorCode.getCode());
     }
@@ -476,10 +583,9 @@ class SpringAiAdvisorModelAdapterTest {
         var observedExecution = spy(execution);
         when(tools.getAcademicProfile(observedExecution))
                 .thenThrow(new AiAssistantException(ErrorCode.ENROLLMENT_DATA_INCOMPLETE));
-        when(model.call(any(Prompt.class)))
-                .thenReturn(responseWithTool("p1", "getAcademicProfile", "{}"), finalResponse());
+        streamResponses(responseWithTool("p1", "getAcademicProfile", "{}"), finalResponse());
 
-        assertThat(adapter.answer(observedExecution, List.of()).content()).isEqualTo("Đã tra cứu.");
+        assertThat(adapter.answer(observedExecution, List.of())).isEqualTo("Đã tra cứu.");
 
         var callOrder = inOrder(observedExecution, tools);
         callOrder.verify(observedExecution).recordToolCallStarted("getAcademicProfile");
@@ -488,7 +594,7 @@ class SpringAiAdvisorModelAdapterTest {
         assertThat(((Map<?, ?>) events.get(1).data()).get("code"))
                 .isEqualTo(ErrorCode.ENROLLMENT_DATA_INCOMPLETE.getCode());
         var prompts = ArgumentCaptor.forClass(Prompt.class);
-        verify(model, times(2)).call(prompts.capture());
+        verify(model, times(2)).stream(prompts.capture());
         assertThat(prompts.getAllValues().getLast().getInstructions().stream()
                         .filter(ToolResponseMessage.class::isInstance)
                         .map(ToolResponseMessage.class::cast)
@@ -501,7 +607,7 @@ class SpringAiAdvisorModelAdapterTest {
 
     @Test
     void unknownToolNeverExecutesAnyBusinessService() {
-        when(model.call(any(Prompt.class))).thenReturn(responseWithTool("x1", "executeSql", "{}"));
+        streamResponses(responseWithTool("x1", "executeSql", "{}"));
         assertThatThrownBy(() -> adapter.answer(execution, List.of())).isInstanceOf(AiAssistantException.class);
         verifyNoInteractions(tools);
     }
@@ -509,21 +615,21 @@ class SpringAiAdvisorModelAdapterTest {
     @Test
     void repeatedCallsStopBeforeExceedingToolBudget() {
         var observedExecution = spy(execution);
-        when(model.call(any(Prompt.class))).thenReturn(responseWithTool("p1", "getAcademicProfile", "{}"));
+        streamResponses(responseWithTool("p1", "getAcademicProfile", "{}"));
         assertThatThrownBy(() -> adapter.answer(observedExecution, List.of()))
                 .isInstanceOf(AdvisorExecutionStoppedException.class);
         verify(tools, times(2)).getAcademicProfile(observedExecution);
         verify(observedExecution, times(2)).recordToolCallStarted("getAcademicProfile");
-        verify(model, times(3)).call(any(Prompt.class));
+        verify(model, times(3)).stream(any(Prompt.class));
         assertThat(observedExecution.getStatus().state()).isEqualTo(AdvisorRequestState.LIMIT_REACHED);
         assertThat(eventNames.getLast()).isEqualTo("agent.limit_reached");
     }
 
     @Test
     void cancellationDuringModelCallDiscardsLateToolCalls() {
-        when(model.call(any(Prompt.class))).thenAnswer(invocation -> {
+        when(model.stream(any(Prompt.class))).thenAnswer(invocation -> {
             execution.cancel("USER_REQUEST");
-            return responseWithTool("p1", "getAcademicProfile", "{}");
+            return Flux.just(responseWithTool("p1", "getAcademicProfile", "{}"));
         });
         assertThatThrownBy(() -> adapter.answer(execution, List.of()))
                 .isInstanceOf(AdvisorExecutionStoppedException.class);
@@ -533,7 +639,7 @@ class SpringAiAdvisorModelAdapterTest {
 
     @Test
     void cancellationDuringAnnotatedToolDiscardsItsLateResponse() {
-        when(model.call(any(Prompt.class))).thenReturn(responseWithTool("p1", "getAcademicProfile", "{}"));
+        streamResponses(responseWithTool("p1", "getAcademicProfile", "{}"));
         when(tools.getAcademicProfile(execution)).thenAnswer(invocation -> {
             execution.cancel("USER_REQUEST");
             return null;
@@ -542,32 +648,32 @@ class SpringAiAdvisorModelAdapterTest {
         assertThatThrownBy(() -> adapter.answer(execution, List.of()))
                 .isInstanceOf(AdvisorExecutionStoppedException.class);
 
-        verify(model).call(any(Prompt.class));
+        verify(model).stream(any(Prompt.class));
         assertThat(eventNames).containsExactly("tool.started", "agent.cancelled");
     }
 
     @Test
     void ollamaThinkingMetadataIsNotParsedOrReturnedAsAnswer() {
         var finalMessage = AssistantMessage.builder()
-                .content("{\"content\":\"Xin chào\",\"citationIds\":[]}")
+                .content("Xin chào")
                 .properties(Map.of("thinking", "PRIVATE_REASONING"))
                 .build();
-        when(model.call(any(Prompt.class))).thenReturn(new ChatResponse(List.of(new Generation(finalMessage))));
-        assertThat(adapter.answer(execution, List.of()).content()).isEqualTo("Xin chào");
+        streamResponses(new ChatResponse(List.of(new Generation(finalMessage))));
+        assertThat(adapter.answer(execution, List.of())).isEqualTo("Xin chào");
     }
 
     @Test
     void lastModelCallDoesNotAdvertiseFurtherTools() {
         properties.setMaximumModelCalls(2);
-        when(model.call(any(Prompt.class)))
-                .thenReturn(responseWithTool("p1", "getAcademicProfile", "{}"), finalResponse());
+        streamResponses(responseWithTool("p1", "getAcademicProfile", "{}"), finalResponse());
         adapter.answer(execution, List.of());
         var prompts = ArgumentCaptor.forClass(Prompt.class);
-        verify(model, times(2)).call(prompts.capture());
+        verify(model, times(2)).stream(prompts.capture());
         assertThat(prompts.getAllValues()).allSatisfy(prompt -> {
             var requestOptions = (OllamaChatOptions) prompt.getOptions();
             assertThat(requestOptions.getModel()).isEqualTo(execution.getChatModel());
             assertThat(requestOptions.getThinkOption()).isEqualTo(ThinkBoolean.ENABLED);
+            assertThat(requestOptions.getFormat()).isNull();
         });
         assertThat(((OllamaChatOptions) prompts.getAllValues().getLast().getOptions()).getToolCallbacks())
                 .isEmpty();
@@ -630,9 +736,9 @@ class SpringAiAdvisorModelAdapterTest {
                         .keyValue("total-duration", totalDuration)
                         .keyValue("eval-duration", evalDuration)
                         .build());
-        when(model.call(any(Prompt.class))).thenAnswer(invocation -> {
+        when(model.stream(any(Prompt.class))).thenAnswer(invocation -> {
             observedExecution.cancel("USER_REQUEST");
-            return response;
+            return Flux.just(response);
         });
 
         assertThatThrownBy(() -> adapter.answer(observedExecution, List.of()))
@@ -645,7 +751,7 @@ class SpringAiAdvisorModelAdapterTest {
     void recordsWrappedModelTransportTimeoutAndPropagatesTheFailure() {
         var observedExecution = spy(execution);
         var failure = new IllegalStateException("Không gọi được model", new SocketTimeoutException());
-        when(model.call(any(Prompt.class))).thenThrow(failure);
+        when(model.stream(any(Prompt.class))).thenThrow(failure);
 
         assertThatThrownBy(() -> adapter.answer(observedExecution, List.of())).isSameAs(failure);
 
@@ -653,38 +759,32 @@ class SpringAiAdvisorModelAdapterTest {
     }
 
     private ChatResponse finalResponse() {
-        return new ChatResponse(
-                List.of(new Generation(new AssistantMessage("{\"content\":\"Đã tra cứu.\",\"citationIds\":[]}"))));
+        return new ChatResponse(List.of(new Generation(new AssistantMessage("Đã tra cứu."))));
     }
 
     @Test
-    void finalModelAnswerCanCarryQualitativeCommentWithoutBreakingLegacyAnswerFields() {
-        when(model.call(any(Prompt.class)))
-                .thenReturn(
-                        new ChatResponse(
-                                List.of(
-                                        new Generation(
-                                                new AssistantMessage(
-                                                        "{\"content\":\"Kết quả đã kiểm chứng\",\"citationIds\":[],\"academicComment\":\"Hãy ưu tiên môn chưa đạt.\"}")))));
-        var answer = adapter.answer(execution, List.of());
-        assertThat(answer.academicComment()).isEqualTo("Hãy ưu tiên môn chưa đạt.");
-        assertThat(answer.citationIds()).isEmpty();
+    void rejectsABlankFinalAnswerWithoutCallingTheModelAgain() {
+        streamResponses(new ChatResponse(List.of(new Generation(new AssistantMessage(" ")))));
+
+        assertThatThrownBy(() -> adapter.answer(execution, List.of()))
+                .isInstanceOfSatisfying(AiAssistantException.class, exception -> assertThat(exception.getErrorCode())
+                        .isEqualTo(ErrorCode.AI_SERVICE_UNAVAILABLE));
+        verify(model).stream(any(Prompt.class));
     }
 
     @Test
     void annotatedGpaToolReceivesAllConditionsAndEmitsActualExecutionTrace() {
-        when(model.call(any(Prompt.class)))
-                .thenReturn(
-                        responseWithTool(
-                                "g1",
-                                "solveGpaGoal",
-                                """
+        streamResponses(
+                responseWithTool(
+                        "g1",
+                        "solveGpaGoal",
+                        """
                 {"conditionChanges":[
                   {"courseReference":" X ","comparison":"EXACT","gradeLetter":"b"},
                   {"courseReference":"Y","comparison":"AT_MOST","gradeLetter":"C"}
                 ],"resetConditions":false}
                 """),
-                        finalResponse());
+                finalResponse());
         adapter.answer(execution, List.of());
         @SuppressWarnings("unchecked")
         ArgumentCaptor<List<CourseGradeConditionRequest>> conditions = ArgumentCaptor.forClass(List.class);
@@ -706,8 +806,7 @@ class SpringAiAdvisorModelAdapterTest {
                 "{\"conditionChanges\":[{\"courseReference\":\"X\",\"comparison\":\"EXACT\",\"gradeLetter\":\"B\",\"semesterId\":1}],\"resetConditions\":false}"
             })
     void invalidGpaArgumentsNeverExecuteTheToolOrEmitAFakeStartedEvent(String arguments) {
-        when(model.call(any(Prompt.class)))
-                .thenReturn(responseWithTool("g1", "solveGpaGoal", arguments), finalResponse());
+        streamResponses(responseWithTool("g1", "solveGpaGoal", arguments), finalResponse());
         adapter.answer(execution, List.of());
         verifyNoInteractions(tools);
         assertThat(eventNames).isEmpty();
@@ -715,17 +814,16 @@ class SpringAiAdvisorModelAdapterTest {
 
     @Test
     void examToolBindsDecimalScoresAndLeavesMissingFollowUpInputsNull() {
-        when(model.call(any(Prompt.class)))
-                .thenReturn(
-                        responseWithTool(
-                                "e1",
-                                "solveExamScore",
-                                """
+        streamResponses(
+                responseWithTool(
+                        "e1",
+                        "solveExamScore",
+                        """
                         {"subjectName":" Giải tích 1 ","componentScore1":8,"componentScore2":7.25,
                          "targetGradeLetter":"A","resetInputs":true}
                         """),
-                        responseWithTool("e2", "solveExamScore", "{\"componentScore2\":0,\"resetInputs\":false}"),
-                        finalResponse());
+                responseWithTool("e2", "solveExamScore", "{\"componentScore2\":0,\"resetInputs\":false}"),
+                finalResponse());
 
         adapter.answer(execution, List.of());
 
@@ -750,15 +848,14 @@ class SpringAiAdvisorModelAdapterTest {
 
     @Test
     void prerequisiteToolBindsMultipleSubjectReferencesWithoutAcceptingStudentIdentity() {
-        when(model.call(any(Prompt.class)))
-                .thenReturn(
-                        responseWithTool(
-                                "p1",
-                                "analyzePrerequisiteImpact",
-                                """
+        streamResponses(
+                responseWithTool(
+                        "p1",
+                        "analyzePrerequisiteImpact",
+                        """
                 {"scope":"COURSE_IMPACT","courseReferences":[" GT1 ","Vật lý 1"]}
                 """),
-                        finalResponse());
+                finalResponse());
 
         adapter.answer(execution, List.of());
 
@@ -779,8 +876,7 @@ class SpringAiAdvisorModelAdapterTest {
                 "{\"resetInputs\":\"false\"}"
             })
     void invalidExamArgumentsDoNotInvokeTheToolOrEmitAnExecutionTrace(String arguments) {
-        when(model.call(any(Prompt.class)))
-                .thenReturn(responseWithTool("e1", "solveExamScore", arguments), finalResponse());
+        streamResponses(responseWithTool("e1", "solveExamScore", arguments), finalResponse());
         adapter.answer(execution, List.of());
         verifyNoInteractions(tools);
         assertThat(eventNames).isEmpty();
@@ -796,8 +892,7 @@ class SpringAiAdvisorModelAdapterTest {
                 "{\"scope\":\"COURSE_IMPACT\",\"courseReferences\":[\" \"]}"
             })
     void invalidPrerequisiteArgumentsDoNotInvokeTheToolOrEmitAnExecutionTrace(String arguments) {
-        when(model.call(any(Prompt.class)))
-                .thenReturn(responseWithTool("p1", "analyzePrerequisiteImpact", arguments), finalResponse());
+        streamResponses(responseWithTool("p1", "analyzePrerequisiteImpact", arguments), finalResponse());
         adapter.answer(execution, List.of());
         verifyNoInteractions(tools);
         assertThat(eventNames).isEmpty();
@@ -846,15 +941,14 @@ class SpringAiAdvisorModelAdapterTest {
                     execution.recordExamScore(newExam);
                     return newExam;
                 });
-        when(model.call(any(Prompt.class)))
-                .thenReturn(
-                        responseWithTool("e1", "solveExamScore", "{\"componentScore2\":8,\"resetInputs\":false}"),
-                        finalResponse());
+        streamResponses(
+                responseWithTool("e1", "solveExamScore", "{\"componentScore2\":8,\"resetInputs\":false}"),
+                finalResponse());
 
         adapter.answer(execution, List.of());
 
         var prompts = ArgumentCaptor.forClass(Prompt.class);
-        verify(model, times(2)).call(prompts.capture());
+        verify(model, times(2)).stream(prompts.capture());
         var jsonMapper = JsonMapper.builder().build();
         var initial = jsonMapper.readTree(
                 prompts.getAllValues().getFirst().getUserMessage().getText());

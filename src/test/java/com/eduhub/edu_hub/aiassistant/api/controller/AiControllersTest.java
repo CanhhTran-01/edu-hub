@@ -484,6 +484,8 @@ class AiControllersTest {
                 .andExpect(header().string("Cache-Control", "no-store"))
                 .andExpect(header().string("X-Accel-Buffering", "no"))
                 .andReturn();
+        assertThat(stream.getRequest().getAsyncContext().getTimeout())
+                .isEqualTo(Duration.ofMinutes(15).toMillis());
         var body = mvc.perform(asyncDispatch(stream))
                 .andExpect(status().isOk())
                 .andExpect(content().contentTypeCompatibleWith("text/event-stream"))

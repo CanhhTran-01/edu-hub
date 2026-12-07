@@ -10,10 +10,12 @@ import org.springframework.boot.context.properties.EnableConfigurationProperties
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.http.client.JdkClientHttpRequestFactory;
+import org.springframework.http.client.reactive.JdkClientHttpConnector;
 import org.springframework.scheduling.annotation.EnableScheduling;
 import org.springframework.scheduling.concurrent.*;
 import org.springframework.web.client.DefaultResponseErrorHandler;
 import org.springframework.web.client.RestClient;
+import org.springframework.web.reactive.function.client.WebClient;
 
 @Configuration
 @EnableScheduling
@@ -28,9 +30,7 @@ public class AiConfiguration {
 
     @Bean
     RestClient ollamaRestClient(OllamaConnectionDetails connectionDetails, AiRagProperties properties) {
-        var httpClient =
-                HttpClient.newBuilder().connectTimeout(OLLAMA_CONNECT_TIMEOUT).build();
-        var requestFactory = new JdkClientHttpRequestFactory(httpClient);
+        var requestFactory = new JdkClientHttpRequestFactory(createOllamaHttpClient());
         requestFactory.setReadTimeout(properties.getRequestTimeout());
         return RestClient.builder()
                 .baseUrl(connectionDetails.getBaseUrl())
@@ -40,13 +40,22 @@ public class AiConfiguration {
 
     @Bean
     OllamaApi ollamaApi(
-            OllamaConnectionDetails connectionDetails, @Qualifier("ollamaRestClient") RestClient ollamaRestClient) {
+            OllamaConnectionDetails connectionDetails,
+            @Qualifier("ollamaRestClient") RestClient ollamaRestClient,
+            AiRagProperties properties) {
         // Chat, embedding và tra cứu model dùng chung URL và timeout của client HTTP.
+        var streamingConnector = new JdkClientHttpConnector(createOllamaHttpClient());
+        streamingConnector.setReadTimeout(properties.getRequestTimeout());
         return OllamaApi.builder()
                 .baseUrl(connectionDetails.getBaseUrl())
                 .restClientBuilder(ollamaRestClient.mutate())
+                .webClientBuilder(WebClient.builder().clientConnector(streamingConnector))
                 .responseErrorHandler(new DefaultResponseErrorHandler())
                 .build();
+    }
+
+    private HttpClient createOllamaHttpClient() {
+        return HttpClient.newBuilder().connectTimeout(OLLAMA_CONNECT_TIMEOUT).build();
     }
 
     @Bean

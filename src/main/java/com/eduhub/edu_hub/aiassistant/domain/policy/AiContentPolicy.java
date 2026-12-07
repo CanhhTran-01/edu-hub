@@ -2,7 +2,6 @@ package com.eduhub.edu_hub.aiassistant.domain.policy;
 
 import java.text.Normalizer;
 import java.util.HashSet;
-import java.util.List;
 import java.util.Set;
 import java.util.regex.Pattern;
 
@@ -12,7 +11,7 @@ public final class AiContentPolicy {
     private static final Pattern EMAIL = Pattern.compile("[\\w.+-]+@[\\w.-]+\\.[A-Za-z]{2,}");
     private static final Pattern SECRET =
             Pattern.compile("(?iu)(mật\\s*khẩu|password|api[-_ ]?key|access[-_ ]?token|secret)\\s*[:=]\\s*\\S+");
-    private static final Pattern CITATION = Pattern.compile("\\[K([^]\\r\\n]*)]");
+    private static final Pattern CITATION = Pattern.compile("\\[K([^]\\r\\n]*)(])?");
 
     private AiContentPolicy() {}
 
@@ -46,25 +45,27 @@ public final class AiContentPolicy {
         return normalizeQuestion(redactPromptText(comment));
     }
 
-    public static boolean hasValidCitations(String content, List<Long> citationIds, Set<Long> suppliedChunkIds) {
-        if (content == null
-                || content.isBlank()
-                || citationIds == null
-                || citationIds.isEmpty()
-                || citationIds.stream().anyMatch(chunkId -> chunkId == null || !suppliedChunkIds.contains(chunkId))) {
-            return false;
-        }
-        var inlineChunkIds = new HashSet<Long>();
+    public static boolean hasCitationMarker(String content) {
+        return content != null && CITATION.matcher(content).find();
+    }
+
+    /** Một mã sai định dạng hoặc ngoài tập đoạn đã cấp làm mất căn cứ của toàn bộ câu trả lời tri thức. */
+    public static Set<Long> findVerifiedCitationIds(String content, Set<Long> suppliedChunkIds) {
+        if (content == null || content.isBlank() || suppliedChunkIds.isEmpty()) return Set.of();
+        var citedChunkIds = new HashSet<Long>();
         var matcher = CITATION.matcher(content);
         while (matcher.find()) {
+            if (matcher.group(2) == null) return Set.of();
             try {
-                long chunkId = Long.parseLong(matcher.group(1));
-                if (chunkId <= 0 || !Long.toString(chunkId).equals(matcher.group(1))) return false;
-                inlineChunkIds.add(chunkId);
+                String citationId = matcher.group(1);
+                long chunkId = Long.parseLong(citationId);
+                if (chunkId <= 0 || !Long.toString(chunkId).equals(citationId) || !suppliedChunkIds.contains(chunkId))
+                    return Set.of();
+                citedChunkIds.add(chunkId);
             } catch (NumberFormatException exception) {
-                return false;
+                return Set.of();
             }
         }
-        return inlineChunkIds.equals(new HashSet<>(citationIds));
+        return Set.copyOf(citedChunkIds);
     }
 }

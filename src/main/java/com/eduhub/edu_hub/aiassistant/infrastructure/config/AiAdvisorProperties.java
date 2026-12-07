@@ -14,6 +14,10 @@ import org.springframework.validation.annotation.Validated;
 @Validated
 @ConfigurationProperties(prefix = "eduhub.ai.advisor")
 public class AiAdvisorProperties {
+    public static final Duration SSE_COMPLETION_GRACE_PERIOD = Duration.ofSeconds(1);
+    private static final Duration MAXIMUM_EXECUTION_TIMEOUT =
+            Duration.ofMinutes(15).minus(SSE_COMPLETION_GRACE_PERIOD);
+
     @NotBlank
     private String defaultChatModel = "qwen3:8b";
 
@@ -75,7 +79,7 @@ public class AiAdvisorProperties {
     @Max(10000)
     private int maximumTrackedRequests = 1000;
 
-    private Duration executionTimeout = Duration.ofSeconds(60);
+    private Duration executionTimeout = MAXIMUM_EXECUTION_TIMEOUT;
     private Duration requestRetention = Duration.ofMinutes(10);
 
     @AssertTrue(message = "Ngân sách Advisor, thời hạn và dung lượng lưu trạng thái phải hợp lệ")
@@ -83,7 +87,7 @@ public class AiAdvisorProperties {
         // NOTE: Giữ kiểm tra chéo khi method được gọi trước Bean Validation hoặc biên @Min/@Max thay đổi.
         return executionTimeout != null
                 && executionTimeout.compareTo(Duration.ofSeconds(1)) >= 0
-                && executionTimeout.compareTo(Duration.ofMinutes(2)) <= 0
+                && executionTimeout.compareTo(MAXIMUM_EXECUTION_TIMEOUT) <= 0
                 && requestRetention != null
                 && requestRetention.compareTo(Duration.ofMinutes(1)) >= 0
                 && requestRetention.compareTo(Duration.ofHours(1)) <= 0

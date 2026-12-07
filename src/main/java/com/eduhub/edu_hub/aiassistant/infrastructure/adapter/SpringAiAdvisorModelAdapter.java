@@ -21,13 +21,14 @@ import com.eduhub.edu_hub.academic.domain.enums.PrerequisiteAnalysisScope;
 import com.eduhub.edu_hub.aiassistant.application.exception.AiAssistantConfigurationException;
 import com.eduhub.edu_hub.aiassistant.application.exception.AiAssistantException;
 import com.eduhub.edu_hub.aiassistant.application.port.AiAdvisorModelPort;
-import com.eduhub.edu_hub.aiassistant.application.port.AiAdvisorModelPort.*;
+import com.eduhub.edu_hub.aiassistant.application.port.AiAdvisorModelPort.ConversationMessage;
 import com.eduhub.edu_hub.aiassistant.application.service.AdvisorChatExecution;
 import com.eduhub.edu_hub.aiassistant.application.service.AdvisorChatExecution.AdvisorExecutionStoppedException;
 import com.eduhub.edu_hub.aiassistant.application.service.AdvisorChatExecution.ModelUsage;
 import com.eduhub.edu_hub.aiassistant.application.service.AdvisorToolService;
 import com.eduhub.edu_hub.aiassistant.domain.policy.AiContentPolicy;
 import com.eduhub.edu_hub.aiassistant.infrastructure.config.AiAdvisorProperties;
+import com.eduhub.edu_hub.aiassistant.infrastructure.config.AiRagProperties;
 import com.eduhub.edu_hub.enrollment.api.dto.response.MinimumExamScoreResponse;
 import com.eduhub.edu_hub.shared.exception.BaseException;
 import com.eduhub.edu_hub.shared.exception.ErrorCode;
@@ -36,8 +37,11 @@ import java.net.http.HttpTimeoutException;
 import java.time.Duration;
 import java.util.*;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicReference;
+import lombok.extern.slf4j.Slf4j;
 import org.jspecify.annotations.NonNull;
 import org.springframework.ai.chat.messages.*;
+import org.springframework.ai.chat.metadata.ChatResponseMetadata;
 import org.springframework.ai.chat.model.*;
 import org.springframework.ai.chat.prompt.Prompt;
 import org.springframework.ai.model.tool.ToolCallingManager;
@@ -50,6 +54,7 @@ import org.springframework.ai.tool.execution.ToolExecutionException;
 import org.springframework.ai.tool.metadata.ToolMetadata;
 import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
+import reactor.core.publisher.Mono;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
@@ -58,7 +63,9 @@ import tools.jackson.databind.ObjectMapper;
  * Spring AI chuyển cặp tool call và tool result sang giao thức Ollama.
  */
 @Component
+@Slf4j
 public class SpringAiAdvisorModelAdapter implements AiAdvisorModelPort {
+    private static final String OLLAMA_THINKING_METADATA_KEY = "thinking";
     private static final int MAXIMUM_GPA_ARGUMENT_CHARACTERS = 400000;
     private static final int MAXIMUM_PREREQUISITE_ARGUMENT_CHARACTERS = 40000;
     private static final int MAXIMUM_PROGRESS_SEMESTERS_IN_CONTEXT = 12;
@@ -69,6 +76,7 @@ public class SpringAiAdvisorModelAdapter implements AiAdvisorModelPort {
     private final ObjectMapper objectMapper;
     private final AiAdvisorProperties properties;
     private final OllamaChatModelCatalog chatModelCatalog;
+    private final Duration ollamaRequestTimeout;
     private final ToolCallingManager toolCallingManager =
             ToolCallingManager.builder().build();
 
@@ -77,16 +85,18 @@ public class SpringAiAdvisorModelAdapter implements AiAdvisorModelPort {
             AdvisorToolService toolService,
             ObjectMapper objectMapper,
             AiAdvisorProperties properties,
-            OllamaChatModelCatalog chatModelCatalog) {
+            OllamaChatModelCatalog chatModelCatalog,
+            AiRagProperties ragProperties) {
         this.chatModel = chatModel;
         this.toolService = toolService;
         this.objectMapper = objectMapper;
         this.properties = properties;
         this.chatModelCatalog = chatModelCatalog;
+        this.ollamaRequestTimeout = ragProperties.getRequestTimeout();
     }
 
     @Override
-    public Answer answer(AdvisorChatExecution execution, List<ConversationMessage> history) {
+    public String answer(AdvisorChatExecution execution, List<ConversationMessage> history) {
         // 1. Khởi tạo context cho AI.
         List<Message> messages = buildInitialMessages(execution, history);
 
@@ -111,8 +121,13 @@ public class SpringAiAdvisorModelAdapter implements AiAdvisorModelPort {
                 continue;
             }
 
-            // 12. Parse câu trả lời và kết thúc vòng lặp Agent.
-            return parseAnswer(extractVisibleContent(modelResponse));
+            // 12. Lấy văn bản trả lời để backend hậu kiểm sau khi vòng lặp Agent kết thúc.
+            String answerText = extractVisibleContent(modelResponse);
+            if (answerText.isBlank()) {
+                log.warn("Model chat Ollama trả văn bản rỗng cho Advisor: requestId={}", execution.getRequestId());
+                throw new AiAssistantException(ErrorCode.AI_SERVICE_UNAVAILABLE);
+            }
+            return answerText;
         }
     }
 
@@ -140,6 +155,7 @@ public class SpringAiAdvisorModelAdapter implements AiAdvisorModelPort {
                         execution.isThinkingEnabled(),
                         execution.getMaximumOutputTokens(),
                         offerTools ? tools : List.of())
+                .format(null)
                 .build();
         return new Prompt(messages, options);
     }
@@ -162,25 +178,141 @@ public class SpringAiAdvisorModelAdapter implements AiAdvisorModelPort {
     private ChatResponse callModel(
             AdvisorChatExecution execution, Prompt prompt, List<ToolCallback> tools, boolean offerTools) {
         execution.beforeModelCall(serializeBudgetContext(prompt.getInstructions(), offerTools ? tools : List.of()));
+        UUID requestId = execution.getRequestId();
+        String modelName = execution.getChatModel();
+        log.info(
+                "Gọi model chat Ollama cho Advisor: requestId={}, model={}, thinkingEnabled={}, toolsOffered={}",
+                requestId,
+                modelName,
+                execution.isThinkingEnabled(),
+                offerTools);
+        long modelCallStartedNanos = System.nanoTime();
         ChatResponse modelResponse;
         try {
-            modelResponse = chatModel.call(prompt);
+            modelResponse = streamModelResponse(execution, prompt);
         } catch (RuntimeException exception) {
-            if (isModelTimeout(exception)) execution.recordModelTimeout();
+            boolean modelTimedOut = isModelTimeout(exception);
+            if (modelTimedOut) execution.recordModelTimeout();
+            if (execution.isRunning()) {
+                log.warn(
+                        "Gọi model chat Ollama gặp lỗi: requestId={}, model={}, durationMs={}, modelTimedOut={}, exceptionType={}",
+                        requestId,
+                        modelName,
+                        Duration.ofNanos(System.nanoTime() - modelCallStartedNanos)
+                                .toMillis(),
+                        modelTimedOut,
+                        exception.getClass().getName());
+            }
             throw exception;
         }
-        recordModelUsage(execution, modelResponse);
+        log.info(
+                "Lần gọi model chat Ollama kết thúc: requestId={}, model={}, durationMs={}",
+                requestId,
+                modelName,
+                Duration.ofNanos(System.nanoTime() - modelCallStartedNanos).toMillis());
         execution.checkCanContinue();
         // 6. Kiểm tra tính hợp lệ của Model Response.
         // NOTE: Annotation của SDK không thay kiểm tra runtime tại ranh giới nhận dữ liệu bên ngoài.
-        if (modelResponse == null || modelResponse.getResults().isEmpty())
+        if (modelResponse == null || modelResponse.getResults().isEmpty()) {
+            log.warn("Model chat Ollama trả phản hồi rỗng cho Advisor: requestId={}, model={}", requestId, modelName);
             throw new AiAssistantException(ErrorCode.AI_SERVICE_UNAVAILABLE);
+        }
         return modelResponse;
     }
 
-    private void recordModelUsage(AdvisorChatExecution execution, ChatResponse response) {
-        if (response == null || response.getMetadata() == null) return;
-        var metadata = response.getMetadata();
+    private ChatResponse streamModelResponse(AdvisorChatExecution execution, Prompt prompt) {
+        var aggregatedResponse = new AtomicReference<ChatResponse>();
+        var thinking = new StringBuilder();
+        var draft = new ModelDraftStream(execution);
+        ChatResponseMetadata providerMetadata = null;
+        boolean hasToolCalls = false;
+        var responseChunks = chatModel.stream(prompt)
+                .takeUntilOther(Mono.delay(ollamaRequestTimeout)
+                        .then(Mono.error(new TimeoutException("Quá hạn nhận phản hồi Ollama"))));
+        // Worker đọc từng chunk để ghi SSE theo thứ tự và hủy đăng ký ngay khi lượt dừng.
+        try (var stream = new MessageAggregator()
+                .aggregate(responseChunks, aggregatedResponse::set)
+                .toStream(1)) {
+            var chunks = stream.iterator();
+            while (chunks.hasNext()) {
+                var chunk = chunks.next();
+                providerMetadata = chunk.getMetadata();
+                execution.checkCanContinue();
+                var generation = chunk.getResult();
+                if (generation == null) continue;
+                var output = generation.getOutput();
+                if (output.getMetadata().get(OLLAMA_THINKING_METADATA_KEY) instanceof String thinkingDelta)
+                    thinking.append(thinkingDelta);
+                if (chunk.hasToolCalls()) {
+                    hasToolCalls = true;
+                    draft.clear();
+                }
+                if (!hasToolCalls) draft.append(output.getText());
+            }
+        } finally {
+            if (providerMetadata != null) recordModelUsage(execution, providerMetadata);
+        }
+        execution.checkCanContinue();
+        if (!hasToolCalls) draft.finish();
+
+        var response = aggregatedResponse.get();
+        if (response == null) return null;
+        var responseMetadata = Objects.requireNonNullElse(providerMetadata, response.getMetadata());
+        if (thinking.isEmpty()) return new ChatResponse(response.getResults(), responseMetadata);
+
+        // Giữ đủ nội dung thinking cho lịch sử tool, cùng số đo Ollama ở chunk cuối.
+        var generation = response.getResult();
+        var output = generation.getOutput();
+        var messageMetadata = new HashMap<>(output.getMetadata());
+        messageMetadata.put(OLLAMA_THINKING_METADATA_KEY, thinking.toString());
+        var message = AssistantMessage.builder()
+                .content(output.getText())
+                .properties(messageMetadata)
+                .toolCalls(output.getToolCalls())
+                .build();
+        return new ChatResponse(List.of(new Generation(message, generation.getMetadata())), responseMetadata);
+    }
+
+    private static final class ModelDraftStream {
+        private final AdvisorChatExecution execution;
+        private final StringBuilder modelText = new StringBuilder();
+        private String publishedText = "";
+
+        private ModelDraftStream(AdvisorChatExecution execution) {
+            this.execution = execution;
+        }
+
+        private void append(String delta) {
+            if (delta == null || delta.isEmpty()) return;
+            int previousLength = modelText.length();
+            modelText.append(delta);
+            // Giữ từ chưa hoàn chỉnh để có thể che email, định danh hoặc mật khẩu bị chia giữa các chunk.
+            for (int index = delta.length() - 1; index >= 0; index--) {
+                if (Character.isWhitespace(delta.charAt(index))) {
+                    publish(AiContentPolicy.redactPromptText(modelText.substring(0, previousLength + index + 1)));
+                    return;
+                }
+            }
+        }
+
+        private void finish() {
+            publish(AiContentPolicy.redactPromptText(modelText.toString()));
+        }
+
+        private void clear() {
+            publish("");
+        }
+
+        private void publish(String draftText) {
+            if (draftText.equals(publishedText)) return;
+            boolean replace = !draftText.startsWith(publishedText);
+            String text = replace ? draftText : draftText.substring(publishedText.length());
+            execution.publish("text.preview", Map.of("text", text, "replace", replace));
+            publishedText = draftText;
+        }
+    }
+
+    private void recordModelUsage(AdvisorChatExecution execution, ChatResponseMetadata metadata) {
         var usage = metadata.getUsage();
         execution.recordModelUsage(new ModelUsage(
                 usage == null ? null : reportedTokenCount(usage.getPromptTokens()),
@@ -294,24 +426,6 @@ public class SpringAiAdvisorModelAdapter implements AiAdvisorModelPort {
                 || comment.contains("<")
                 || comment.contains(">")) throw new AiAssistantException(ErrorCode.AI_SERVICE_UNAVAILABLE);
         return comment.replaceAll("\\s+", " ");
-    }
-
-    private Answer parseAnswer(String finalContent) {
-        String jsonAnswer = finalContent.strip();
-        // Chỉ gỡ fence ở hai đầu, không tìm JSON tùy ý trong một đoạn văn.
-        String fence = String.valueOf((char) 96).repeat(3);
-        if (jsonAnswer.startsWith(fence) && jsonAnswer.endsWith(fence)) {
-            int firstLineEnd = jsonAnswer.indexOf('\n');
-            if (firstLineEnd < 0) throw new AiAssistantException(ErrorCode.AI_SERVICE_UNAVAILABLE);
-            jsonAnswer = jsonAnswer
-                    .substring(firstLineEnd + 1, jsonAnswer.length() - 3)
-                    .strip();
-        }
-        try {
-            return objectMapper.readValue(jsonAnswer, Answer.class);
-        } catch (RuntimeException exception) {
-            throw new AiAssistantException(ErrorCode.AI_SERVICE_UNAVAILABLE);
-        }
     }
 
     private String canonicalGpaArguments(JsonNode arguments) {
@@ -458,6 +572,10 @@ public class SpringAiAdvisorModelAdapter implements AiAdvisorModelPort {
                 canonicalArguments = canonicalToolArguments(toolName, arguments);
             } catch (RuntimeException exception) {
                 // Chưa chạy tool khi validation bị từ chối, không phát trace giả.
+                log.warn(
+                        "Tham số tool Advisor không hợp lệ: requestId={}, toolName={}",
+                        execution.getRequestId(),
+                        toolName);
                 return "{\"error\":{\"code\":1001,\"message\":\"Arguments không hợp lệ; chỉ dùng đúng schema tool.\"}}";
             }
 

@@ -149,8 +149,9 @@ class AdvisorChatExecutionTest {
     void deadlineStopsBeforeStartingAnotherModelCall() {
         var advancingClock = mock(Clock.class);
         when(advancingClock.getZone()).thenReturn(clock.getZone());
-        when(advancingClock.instant())
-                .thenReturn(clock.instant(), clock.instant().plusSeconds(60));
+        Instant startedAt = clock.instant();
+        Instant deadline = startedAt.plus(properties.getExecutionTimeout());
+        when(advancingClock.instant()).thenReturn(startedAt, deadline);
         var execution = new AdvisorChatExecution(
                 UUID.randomUUID(),
                 7L,

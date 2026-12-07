@@ -40,6 +40,8 @@ import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.Semaphore;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.ArgumentCaptor;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.core.task.AsyncTaskExecutor;
@@ -131,7 +133,7 @@ class AiAdvisorChatServiceTest {
             execution.recordModelUsage(new ModelUsage(20, 12, Duration.ofMillis(1500), Duration.ofMillis(600)));
             execution.beforeModelCall("context");
             execution.recordModelUsage(new ModelUsage(45, 8, Duration.ofMillis(750), Duration.ofMillis(400)));
-            return new AiAdvisorModelPort.Answer("Xin chào", List.of());
+            return "Xin chào";
         });
 
         var execution = start(request());
@@ -187,7 +189,7 @@ class AiAdvisorChatServiceTest {
 
             when(clock.instant()).thenReturn(chatFinishedAt);
             execution.cancel("USER_REQUEST");
-            return new AiAdvisorModelPort.Answer("Kết quả đến muộn.", List.of());
+            return "Kết quả đến muộn.";
         });
 
         var execution = start(request());
@@ -227,7 +229,7 @@ class AiAdvisorChatServiceTest {
             execution.recordModelUsage(new ModelUsage(24, 5, Duration.ofMillis(900), Duration.ofMillis(400)));
             execution.beforeModelCall("context");
             execution.limit(AdvisorChatExecution.DEADLINE_STOP_REASON);
-            return new AiAdvisorModelPort.Answer("Kết quả đến sau hạn.", List.of());
+            return "Kết quả đến sau hạn.";
         });
 
         var execution = start(request());
@@ -276,7 +278,7 @@ class AiAdvisorChatServiceTest {
         when(model.answer(any(), anyList())).thenAnswer(invocation -> {
             AdvisorChatExecution execution = invocation.getArgument(0);
             execution.beforeModelCall("context");
-            return new AiAdvisorModelPort.Answer("Xin chào", List.of());
+            return "Xin chào";
         });
         doThrow(new IllegalStateException("Không lưu được outbox"))
                 .when(telemetryEvents)
@@ -380,7 +382,7 @@ class AiAdvisorChatServiceTest {
             execution.beforeModelCall("context");
             execution.cancel("USER_REQUEST");
             execution.recordModelUsage(new ModelUsage(17, 4, null, null));
-            return new AiAdvisorModelPort.Answer("Kết quả đến muộn.", List.of());
+            return "Kết quả đến muộn.";
         });
         var execution = start(request());
         workers.removeFirst().run();
@@ -398,7 +400,7 @@ class AiAdvisorChatServiceTest {
         chatRequest.setSessionId("3");
         when(history.loadConversation(7L, "3"))
                 .thenReturn(new ChatHistoryService.ConversationContext(3L, 11L, List.of()));
-        when(model.answer(any(), anyList())).thenReturn(new AiAdvisorModelPort.Answer("Xin chào", List.of()));
+        when(model.answer(any(), anyList())).thenReturn("Xin chào");
         when(history.recordExchange(eq(principal), any(), anyString(), anyString(), anyList()))
                 .thenThrow(new AiAssistantException(ErrorCode.CHAT_SESSION_NOT_FOUND));
 
@@ -409,7 +411,7 @@ class AiAdvisorChatServiceTest {
         assertThat(status.state()).isEqualTo(AdvisorRequestState.FAILED);
         assertThat(status.errorCode()).isEqualTo(4602);
         assertThat(status.response()).isNull();
-        assertThat(events).containsExactly("agent.started", "agent.error");
+        assertThat(events).containsExactly("agent.started", "agent.verifying", "agent.error");
         assertThat(capacity.availablePermits()).isEqualTo(settings.getMaximumConcurrentRequests());
     }
 
@@ -432,7 +434,7 @@ class AiAdvisorChatServiceTest {
                     false,
                     "Chưa đủ lịch sử",
                     LocalDateTime.now(clock)));
-            return new AiAdvisorModelPort.Answer("GPA của bạn là 9.99, đã có 999 tín chỉ.", List.of());
+            return "GPA của bạn là 9.99, đã có 999 tín chỉ.";
         });
         var execution = start(request());
         workers.removeFirst().run();
@@ -444,7 +446,9 @@ class AiAdvisorChatServiceTest {
                         "Mục tiêu GPA tốt nghiệp đã lưu: 0",
                         "Mục tiêu GPA kỳ mặc định đã lưu: 3,50");
         assertThat(execution.getStatus().response().getContent()).doesNotContain("9.99", "999");
-        assertThat(events).contains("ui.component", "context.updated", "text.delta");
+        assertThat(events)
+                .containsSubsequence(
+                        "agent.verifying", "ui.component", "context.updated", "text.delta", "agent.completed");
         assertThat(events.getLast()).isEqualTo("agent.completed");
     }
 
@@ -455,7 +459,7 @@ class AiAdvisorChatServiceTest {
         when(model.answer(any(), anyList())).thenAnswer(invocation -> {
             AdvisorChatExecution execution = invocation.getArgument(0);
             execution.recordKnowledgeChunks(List.of(chunk));
-            return new AiAdvisorModelPort.Answer("Theo quy chế [K21].", List.of(21L));
+            return "Theo quy chế [K21].";
         });
         start(request());
         workers.removeFirst().run();
@@ -467,7 +471,7 @@ class AiAdvisorChatServiceTest {
     void modelAndHistoryReceiveOnlyTheNormalizedRedactedQuestion() {
         var request = request();
         request.setMessage("  Quy chế   cho email sinhvien@example.com, CCCD 012345678901?  ");
-        when(model.answer(any(), anyList())).thenReturn(new AiAdvisorModelPort.Answer("Xin chào", List.of()));
+        when(model.answer(any(), anyList())).thenReturn("Xin chào");
         var execution = start(request);
 
         workers.removeFirst().run();
@@ -485,7 +489,7 @@ class AiAdvisorChatServiceTest {
             execution.startTool("k1", "searchAcademicKnowledge", "{\"query\":\"Quy chế học lại?\"}", "Đang tra cứu");
             execution.recordKnowledgeChunks(List.of());
             execution.completeTool("k1", "searchAcademicKnowledge");
-            return new AiAdvisorModelPort.Answer("Không tìm thấy nguồn phù hợp.", List.of());
+            return "Không tìm thấy nguồn phù hợp.";
         });
         var execution = start(request());
 
@@ -506,7 +510,7 @@ class AiAdvisorChatServiceTest {
             execution.startTool("k1", "searchAcademicKnowledge", "{\"query\":\"Quy chế học lại?\"}", "Đang tra cứu");
             execution.recordKnowledgeChunks(List.of(retrievedChunk));
             execution.completeTool("k1", "searchAcademicKnowledge");
-            return new AiAdvisorModelPort.Answer("Theo quy chế [K999].", List.of(999L));
+            return "Theo quy chế [K999].";
         });
         var execution = start(request());
 
@@ -520,8 +524,7 @@ class AiAdvisorChatServiceTest {
 
     @Test
     void noToolCannotInventPersonalAcademicFacts() {
-        when(model.answer(any(), anyList()))
-                .thenReturn(new AiAdvisorModelPort.Answer("Bạn đã tốt nghiệp loại Giỏi.", List.of()));
+        when(model.answer(any(), anyList())).thenReturn("Bạn đã tốt nghiệp loại Giỏi.");
         var execution = start(request());
         workers.removeFirst().run();
         assertThat(execution.getStatus().response().getContent()).contains("Hiện tôi hỗ trợ");
@@ -563,7 +566,7 @@ class AiAdvisorChatServiceTest {
 
     @Test
     void completedRuntimeRequestsExpireInsteadOfAccumulatingWithoutBound() {
-        when(model.answer(any(), anyList())).thenReturn(new AiAdvisorModelPort.Answer("Xin chào", List.of()));
+        when(model.answer(any(), anyList())).thenReturn("Xin chào");
         var execution = start(request());
         workers.removeFirst().run();
         when(clock.instant()).thenReturn(Instant.parse("2026-11-25T17:11:00Z"));
@@ -619,7 +622,7 @@ class AiAdvisorChatServiceTest {
                     "Thiếu lịch sử",
                     LocalDateTime.now(clock)));
             execution.beginGpaGoalSearch();
-            return new AiAdvisorModelPort.Answer("GPA mới chắc chắn đạt mục tiêu.", List.of());
+            return "GPA mới chắc chắn đạt mục tiêu.";
         });
         var execution = start(request());
         workers.removeFirst().run();
@@ -669,7 +672,7 @@ class AiAdvisorChatServiceTest {
                     .calculatedAt(LocalDateTime.now(clock))
                     .message("Không thể đạt với các điều kiện hiện tại.")
                     .build());
-            return new AiAdvisorModelPort.Answer("GPA chắc chắn 9.99!", List.of());
+            return "GPA chắc chắn 9.99!";
         });
         var execution = start(request());
         workers.removeFirst().run();
@@ -700,7 +703,7 @@ class AiAdvisorChatServiceTest {
                     false,
                     "Thiếu lịch sử",
                     LocalDateTime.now(clock)));
-            return new AiAdvisorModelPort.Answer("Bạn muốn đúng B hay từ B trở lên?", List.of());
+            return "Bạn muốn đúng B hay từ B trở lên?";
         });
         var execution = start(request());
         workers.removeFirst().run();
@@ -756,7 +759,7 @@ class AiAdvisorChatServiceTest {
             AdvisorChatExecution execution = invocation.getArgument(0);
             execution.recordPrerequisiteImpact(prerequisites);
             execution.recordExamScore(exam);
-            return new AiAdvisorModelPort.Answer("Chỉ cần thi 1.23 và môn này rất dễ.", List.of());
+            return "Chỉ cần thi 1.23 và môn này rất dễ.";
         });
 
         var execution = start(request());
@@ -786,8 +789,13 @@ class AiAdvisorChatServiceTest {
                         "agent.completed");
     }
 
-    @Test
-    void progressAndGraduationFactsArePersistedAndStreamedWithASeparateQualitativeComment() {
+    @ParameterizedTest
+    @CsvSource({
+        "Hãy ưu tiên hoàn thành môn chưa đạt và theo dõi các kỳ đã đủ điểm., true",
+        "Bạn có GPA 9.99 và chắc chắn tốt nghiệp., false"
+    })
+    void progressAndGraduationKeepVerifiedFactsAndOnlyAttachQualitativeModelText(
+            String modelAnswerText, boolean includesComment) {
         var progress = new AcademicProgressResponse(
                 true,
                 "Phạm vi lịch sử",
@@ -824,17 +832,14 @@ class AiAdvisorChatServiceTest {
             AdvisorChatExecution execution = invocation.getArgument(0);
             execution.recordAcademicProgress(progress);
             execution.recordGraduationGoal(graduation);
-            return new AiAdvisorModelPort.Answer(
-                    "Bạn có GPA 9.99 và chắc chắn tốt nghiệp.",
-                    List.of(),
-                    "Hãy ưu tiên hoàn thành môn chưa đạt và theo dõi các kỳ đã đủ điểm.");
+            return modelAnswerText;
         });
         var execution = start(request());
         workers.removeFirst().run();
         var response = execution.getStatus().response();
-        assertThat(response.getContent())
-                .contains("2,75", "3,64", "Hãy ưu tiên hoàn thành")
-                .doesNotContain("9.99", "chắc chắn tốt nghiệp");
+        assertThat(response.getContent()).contains("2,75", "3,64").doesNotContain("9.99", "chắc chắn tốt nghiệp");
+        assertThat(response.getContent().contains("Nhận xét tư vấn: " + modelAnswerText))
+                .isEqualTo(includesComment);
         assertThat(response.getPayload().academicProgress()).isSameAs(progress);
         assertThat(response.getPayload().graduationGoal()).isSameAs(graduation);
         assertThat(response.getPayload().schemaVersion()).isEqualTo(3);
@@ -857,7 +862,7 @@ class AiAdvisorChatServiceTest {
                     .build());
             execution.beginGraduationGoalAnalysis();
             execution.beginAcademicProgressQuery();
-            return new AiAdvisorModelPort.Answer("Bạn đã đủ điều kiện tốt nghiệp.", List.of(), "GPA là 4.00");
+            return "Bạn đã đủ điều kiện tốt nghiệp. GPA là 4.00.";
         });
         var execution = start(request());
         workers.removeFirst().run();
@@ -881,7 +886,7 @@ class AiAdvisorChatServiceTest {
         when(model.answer(any(), anyList())).thenAnswer(invocation -> {
             AdvisorChatExecution execution = invocation.getArgument(0);
             execution.recordExamScore(clarification);
-            return new AiAdvisorModelPort.Answer("Coi TP2 bằng 0.", List.of());
+            return "Coi TP2 bằng 0.";
         });
 
         var execution = start(request());
@@ -901,7 +906,7 @@ class AiAdvisorChatServiceTest {
             AdvisorChatExecution execution = invocation.getArgument(0);
             execution.beginPrerequisiteAnalysis();
             execution.beginExamScoreCalculation();
-            return new AiAdvisorModelPort.Answer("Thi 9.99 sẽ đạt và không có môn bị ảnh hưởng.", List.of());
+            return "Thi 9.99 sẽ đạt và không có môn bị ảnh hưởng.";
         });
 
         var execution = start(request());

@@ -18,6 +18,7 @@ public class AiRagProperties {
     private static final String EMBEDDING_GEMMA = "embeddinggemma";
     private static final int BGE_M3_DIMENSIONS = 1024;
     private static final int EMBEDDING_GEMMA_DIMENSIONS = 768;
+    private static final Duration MAXIMUM_REQUEST_TIMEOUT = Duration.ofMinutes(10);
 
     @Min(1)
     @Max(100)
@@ -69,7 +70,7 @@ public class AiRagProperties {
     private int embeddingBatchSize = 32;
 
     @NotNull
-    private Duration requestTimeout = Duration.ofSeconds(30);
+    private Duration requestTimeout = MAXIMUM_REQUEST_TIMEOUT;
 
     @NotNull
     private Duration ingestionTimeout = Duration.ofMinutes(10);
@@ -103,10 +104,8 @@ public class AiRagProperties {
     @AssertTrue(message = "Thời hạn AI phải dương và dung lượng tệp phải từ 1 byte đến 20 MB")
     public boolean isResourceConfigurationValid() {
         return requestTimeout != null
-                && !requestTimeout.isNegative()
-                && !requestTimeout.isZero()
-                && requestTimeout.toMillis() >= 1
-                && requestTimeout.compareTo(Duration.ofMinutes(2)) <= 0
+                && requestTimeout.compareTo(Duration.ofMillis(1)) >= 0
+                && requestTimeout.compareTo(MAXIMUM_REQUEST_TIMEOUT) <= 0
                 && ingestionTimeout != null
                 && !ingestionTimeout.isNegative()
                 && !ingestionTimeout.isZero()

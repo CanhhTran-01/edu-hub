@@ -1,5 +1,7 @@
 package com.eduhub.edu_hub.aiassistant.api.controller;
 
+import static com.eduhub.edu_hub.aiassistant.infrastructure.config.AiAdvisorProperties.SSE_COMPLETION_GRACE_PERIOD;
+
 import com.eduhub.edu_hub.aiassistant.api.dto.request.AdvisorChatRequest;
 import com.eduhub.edu_hub.aiassistant.api.dto.response.AdvisorChatConfigResponse;
 import com.eduhub.edu_hub.aiassistant.api.dto.response.AdvisorRequestStatusResponse;
@@ -28,7 +30,6 @@ import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 @RequiredArgsConstructor
 @Validated
 public class AiChatController {
-    private static final long STREAM_COMPLETION_GRACE_MILLIS = 1000;
     private final ApiResponseFactory apiResponseFactory;
     private final AiAdvisorChatService advisorChatService;
 
@@ -44,7 +45,7 @@ public class AiChatController {
     public ResponseEntity<SseEmitter> streamAdvisorChat(
             @AuthenticationPrincipal Jwt authenticatedJwt, @Valid @RequestBody AdvisorChatRequest request) {
         var execution = advisorChatService.prepareChat(authenticatedJwt, request);
-        var emitter = new SseEmitter(execution.getRemainingMillis() + STREAM_COMPLETION_GRACE_MILLIS);
+        var emitter = new SseEmitter(execution.getRemainingMillis() + SSE_COMPLETION_GRACE_PERIOD.toMillis());
         execution.connect(
                 (eventName, envelope) -> emitter.send(SseEmitter.event()
                         .name(eventName)

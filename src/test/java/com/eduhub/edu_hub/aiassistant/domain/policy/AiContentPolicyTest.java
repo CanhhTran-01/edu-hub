@@ -8,17 +8,22 @@ import org.junit.jupiter.api.Test;
 
 class AiContentPolicyTest {
     @Test
-    void acceptsOnlyInlineReferencesThatMatchDeclaredAndSuppliedChunks() {
-        assertThat(AiContentPolicy.hasValidCitations("Theo quy chế [K12].", List.of(12L), Set.of(12L, 13L)))
-                .isTrue();
-        assertThat(AiContentPolicy.hasValidCitations("Theo quy chế [K99].", List.of(99L), Set.of(12L)))
-                .isFalse();
-        assertThat(AiContentPolicy.hasValidCitations("Theo quy chế [K12].", List.of(13L), Set.of(12L, 13L)))
-                .isFalse();
-        assertThat(AiContentPolicy.hasValidCitations("Theo quy chế.", List.of(12L), Set.of(12L)))
-                .isFalse();
-        assertThat(AiContentPolicy.hasValidCitations("Không đủ thông tin.", List.of(), Set.of(12L)))
-                .isFalse();
+    void extractsOnlyValidReferencesFromSuppliedChunks() {
+        assertThat(AiContentPolicy.findVerifiedCitationIds(
+                        "Theo quy chế [K12], [K13] và [K12].", Set.of(12L, 13L, 99L)))
+                .containsExactlyInAnyOrder(12L, 13L);
+        for (String answer : List.of(
+                "Theo quy chế [K12] và [K99].",
+                "Theo quy chế [K012].",
+                "Theo quy chế [K12] và [Kabc].",
+                "Theo quy chế [K12] và [K13",
+                "Theo quy chế.")) {
+            assertThat(AiContentPolicy.findVerifiedCitationIds(answer, Set.of(12L, 13L)))
+                    .as(answer)
+                    .isEmpty();
+        }
+        assertThat(AiContentPolicy.findVerifiedCitationIds("Theo quy chế [K12].", Set.of()))
+                .isEmpty();
     }
 
     @Test
