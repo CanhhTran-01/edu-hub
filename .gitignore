@@ -12,6 +12,9 @@ src/main/resources/application-dev.yaml
 src/main/resources/application-prod.yaml
 .env
 
+### Frontend build output ###
+src/main/resources/static/
+
 ### STS ###
 .apt_generated
 .classpath

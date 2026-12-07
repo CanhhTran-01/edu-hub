@@ -9,8 +9,8 @@
 		<relativePath/> <!-- lookup parent from repository -->
 	</parent>
 	<groupId>com.eduhub</groupId>
-	<artifactId>edu-hub</artifactId>
-	<version>0.0.1-SNAPSHOT</version>
+	<artifactId>eduhub</artifactId>
+	<version>0.0.1</version>
 	<name/>
 	<description/>
 	<url/>
