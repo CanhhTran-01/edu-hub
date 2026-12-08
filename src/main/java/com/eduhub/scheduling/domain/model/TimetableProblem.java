@@ -29,7 +29,25 @@ public record TimetableProblem(
             int maxCapacity,
             int currentSize,
             ModuleClassStatus status,
-            Long lecturerId) {}
+            Long lecturerId) {
+        // ID âm chỉ để bộ giải tham chiếu lớp dự kiến trong một phương án.
+        public boolean representsDraftClass() {
+            return moduleClassId < 0;
+        }
+
+        public ClassRequirement withModuleClassId(Long persistedClassId) {
+            return new ClassRequirement(
+                    persistedClassId,
+                    moduleClassCode,
+                    subjectId,
+                    subjectCode,
+                    totalTeachingPeriods,
+                    maxCapacity,
+                    currentSize,
+                    status,
+                    lecturerId);
+        }
+    }
 
     public record LecturerAvailability(Long lecturerId, String fullName, Set<Long> teachingSubjectIds) {}
 

@@ -13,6 +13,12 @@ import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
 public interface SemesterRepository extends JpaRepository<Semester, Long>, JpaSpecificationExecutor<Semester> {
+    // Khóa theo transaction, kể cả khi bảng kỳ chưa có dòng để khóa.
+    @Query(value = "select 1 from pg_advisory_xact_lock(:lockKey)", nativeQuery = true)
+    int lockSemesterCalendar(@Param("lockKey") long lockKey);
+
+    Optional<Semester> findFirstByDeletedFalseOrderByStartDateDescIdDesc();
+
     List<Semester> findAllByIdInAndDeletedFalseOrderByStartDateDescIdDesc(Collection<Long> ids);
 
     @Query("select semester from Semester semester where semester.deleted = false "

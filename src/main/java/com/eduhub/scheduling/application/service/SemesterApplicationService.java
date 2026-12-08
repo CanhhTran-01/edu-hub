@@ -39,6 +39,8 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 @Slf4j
 public class SemesterApplicationService {
+    // Khóa tư vấn dành riêng cho mọi thay đổi lịch kỳ học trong EduHub.
+    private static final long SEMESTER_CALENDAR_LOCK_KEY = 0x4544554855420001L;
     private final SemesterRepository semesterRepository;
     private final ModuleClassRepository moduleClassRepository;
     private final Clock clock;
@@ -74,6 +76,8 @@ public class SemesterApplicationService {
                 request.getRegistrationStart(),
                 request.getRegistrationEnd());
 
+        semesterRepository.lockSemesterCalendar(SEMESTER_CALENDAR_LOCK_KEY);
+
         // check trùng tên
         if (semesterRepository.existsBySemesterName(semesterName)) {
             throw new SemesterException(ErrorCode.DUPLICATE_SEMESTER_NAME);
@@ -86,6 +90,8 @@ public class SemesterApplicationService {
                 request.getRegistrationStart(),
                 request.getRegistrationEnd(),
                 null);
+
+        requireNextSemesterAllowed(request.getStartDate());
 
         // tạo entity
         Semester semester = Semester.builder()
@@ -108,8 +114,28 @@ public class SemesterApplicationService {
         return SemesterResponseMapper.toResponse(savedSemester, LocalDate.now(clock));
     }
 
+    private void requireNextSemesterAllowed(LocalDate requestedStartDate) {
+        var latestSemester = semesterRepository.findFirstByDeletedFalseOrderByStartDateDescIdDesc();
+        if (latestSemester.isEmpty()) return;
+
+        var semester = latestSemester.get();
+        if (!requestedStartDate.isAfter(semester.getEndDate()))
+            throw new SemesterConflictException(
+                    ErrorCode.SEMESTER_MUST_FOLLOW_LATEST,
+                    List.of(new FieldErrorDetail(
+                            "startDate", semester.getEndDate().plusDays(1).toString())));
+
+        var earliestCreationDate =
+                SemesterPolicy.earliestNextSemesterCreationDate(semester.getStartDate(), semester.getEndDate());
+        if (LocalDate.now(clock).isBefore(earliestCreationDate))
+            throw new SemesterConflictException(
+                    ErrorCode.SEMESTER_CREATION_TOO_EARLY,
+                    List.of(new FieldErrorDetail("earliestCreationDate", earliestCreationDate.toString())));
+    }
+
     @Transactional
     public SemesterResponse updateSemester(Long semesterId, UpdateSemesterRequest request) {
+        semesterRepository.lockSemesterCalendar(SEMESTER_CALENDAR_LOCK_KEY);
 
         Semester semester = semesterRepository
                 .findForUpdateByIdAndDeletedFalse(semesterId)

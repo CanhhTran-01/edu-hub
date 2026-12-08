@@ -69,7 +69,7 @@ public class ModuleClassPublicationService {
         if (!unpublishedClasses.isEmpty()) {
             lockPublicationResources(unpublishedClasses);
             List<FieldErrorDetail> errors = new ArrayList<>();
-            var problem = timetableSnapshotService.loadProblem(semester, unpublishedClasses, Set.of());
+            var problem = timetableSnapshotService.loadPublicationProblem(semester, unpublishedClasses);
             TimetablePolicy.findOfficialScheduleViolations(problem)
                     .forEach((classId, violations) ->
                             violations.forEach(violation -> errors.add(classError(classId, violation))));

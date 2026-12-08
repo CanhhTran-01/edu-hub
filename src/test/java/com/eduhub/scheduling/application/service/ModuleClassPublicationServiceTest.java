@@ -125,7 +125,7 @@ class ModuleClassPublicationServiceTest {
     void publishesOnlySelectedScheduledClassesAfterRecheckingOfficialSchedule() {
         var selected = moduleClass(100L, ModuleClassStatus.SCHEDULED, true);
         prepare(selected);
-        when(snapshotService.loadProblem(eq(semester), eq(List.of(selected)), eq(Set.of())))
+        when(snapshotService.loadPublicationProblem(semester, List.of(selected)))
                 .thenReturn(problem(100L));
         when(moduleClassService.findModuleClassById(100L)).thenAnswer(invocation -> ModuleClassResponse.builder()
                 .id(100L)
@@ -155,7 +155,7 @@ class ModuleClassPublicationServiceTest {
                 List.of(),
                 Set.of(),
                 null);
-        when(snapshotService.loadProblem(eq(semester), eq(List.of(selected)), eq(Set.of())))
+        when(snapshotService.loadPublicationProblem(semester, List.of(selected)))
                 .thenReturn(incomplete);
         assertThatThrownBy(() -> service.publish(principal, 7L, all()))
                 .isInstanceOf(ModuleClassConflictException.class);

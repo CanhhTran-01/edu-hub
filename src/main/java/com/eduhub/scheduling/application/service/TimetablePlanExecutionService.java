@@ -46,27 +46,21 @@ public class TimetablePlanExecutionService {
     }
 
     @Transactional(propagation = Propagation.REQUIRES_NEW)
-    public void recordBestSolution(Long planId, TimetableAllocation allocation, boolean finished) {
+    public void recordFinalSolution(Long planId, TimetableAllocation allocation) {
         var plan = planRepository.findForUpdateById(planId).orElseThrow();
         if (!plan.getState().isActive()) return;
         var problem = codec.read(plan.getProblemJson(), TimetableProblem.class);
         var assessment = TimetablePolicy.assess(problem, allocation, true);
-        if (plan.getHardPenalty() == null
-                || assessment.hardPenalty() < plan.getHardPenalty()
-                || (assessment.hardPenalty() == plan.getHardPenalty()
-                        && assessment.softPenalty() <= plan.getSoftPenalty())) {
-            plan.setAllocationJson(codec.write(allocation));
-            plan.setHardPenalty(assessment.hardPenalty());
-            plan.setSoftPenalty(assessment.softPenalty());
-            plan.setDiagnosticsJson(codec.write(assessment.violations()));
-        }
-        if (finished)
-            plan.setState(
-                    plan.getState() == TimetablePlanState.STOP_REQUESTED
-                            ? TimetablePlanState.STOPPED
-                            : Long.valueOf(0).equals(plan.getHardPenalty())
-                                    ? TimetablePlanState.FEASIBLE
-                                    : TimetablePlanState.NO_FEASIBLE_SOLUTION);
+        plan.setAllocationJson(codec.write(allocation));
+        plan.setHardPenalty(assessment.hardPenalty());
+        plan.setSoftPenalty(assessment.softPenalty());
+        plan.setDiagnosticsJson(codec.write(assessment.violations()));
+        plan.setState(
+                plan.getState() == TimetablePlanState.STOP_REQUESTED
+                        ? TimetablePlanState.STOPPED
+                        : assessment.isFeasible()
+                                ? TimetablePlanState.FEASIBLE
+                                : TimetablePlanState.NO_FEASIBLE_SOLUTION);
         plan.setUpdatedAt(currentAuditTimestamp());
     }
 

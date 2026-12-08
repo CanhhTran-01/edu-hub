@@ -108,6 +108,34 @@ class SemesterApplicationServiceTest {
     }
 
     @ParameterizedTest
+    @CsvSource({"2026-09-15,true", "2026-09-16,false"})
+    void appliesRoundedTwoThirdsThresholdOfLatestSemester(LocalDate latestEnd, boolean allowed) {
+        var latest = semester(LocalDate.parse("2026-08-01"), latestEnd);
+        when(repository.findFirstByDeletedFalseOrderByStartDateDescIdDesc()).thenReturn(Optional.of(latest));
+        var request = validRequest();
+        request.setStartDate(LocalDate.parse("2027-01-11"));
+        request.setEndDate(LocalDate.parse("2027-06-30"));
+        if (!allowed) {
+            assertThatThrownBy(() -> service.createSemester(request))
+                    .isInstanceOfSatisfying(SemesterConflictException.class, exception -> {
+                        assertThat(exception.getErrorCode()).isEqualTo(ErrorCode.SEMESTER_CREATION_TOO_EARLY);
+                        assertThat(exception.getErrors()).singleElement().satisfies(error -> {
+                            assertThat(error.getField()).isEqualTo("earliestCreationDate");
+                            assertThat(error.getMessage()).isEqualTo("2026-09-02");
+                        });
+                    });
+            verify(repository, never()).saveAndFlush(any());
+            return;
+        }
+        when(repository.saveAndFlush(any(Semester.class))).thenAnswer(invocation -> invocation.getArgument(0));
+        assertThat(service.createSemester(request).getStartDate()).isEqualTo(request.getStartDate());
+        var ordering = org.mockito.Mockito.inOrder(repository);
+        ordering.verify(repository).lockSemesterCalendar(org.mockito.ArgumentMatchers.anyLong());
+        ordering.verify(repository).findFirstByDeletedFalseOrderByStartDateDescIdDesc();
+        ordering.verify(repository).saveAndFlush(any(Semester.class));
+    }
+
+    @ParameterizedTest
     @ValueSource(
             strings = {
                 "HK_1 - 2026-2027",

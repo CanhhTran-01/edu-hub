@@ -29,7 +29,23 @@ public final class TimetablePlanResponseMapper {
                 toAllocationResponse(problem, allocation),
                 plan.getCreatedAt(),
                 plan.getUpdatedAt(),
-                plan.getState().allowsApplying() && Long.valueOf(0).equals(plan.getHardPenalty()));
+                problem.classes().stream()
+                        .filter(requirement -> !requirement.representsDraftClass())
+                        .map(TimetableProblem.ClassRequirement::moduleClassId)
+                        .filter(moduleClassId -> !problem.pinnedModuleClassIds().contains(moduleClassId))
+                        .toList(),
+                allocation != null
+                        && plan.getState().allowsApplying()
+                        && Long.valueOf(0).equals(plan.getHardPenalty()),
+                problem.classes().stream()
+                        .filter(TimetableProblem.ClassRequirement::representsDraftClass)
+                        .map(requirement -> new TimetablePlanResponse.DraftModuleClassResponse(
+                                -requirement.moduleClassId(),
+                                requirement.moduleClassCode(),
+                                requirement.subjectId(),
+                                requirement.subjectCode(),
+                                requirement.maxCapacity()))
+                        .toList());
     }
 
     public static TimetableAllocationResponse toAllocationResponse(
@@ -77,9 +93,11 @@ public final class TimetablePlanResponseMapper {
             Map<Long, TimetableProblem.RoomAvailability> roomsById,
             Map<Long, TimetableProblem.LecturerAvailability> lecturersById) {
         var teachingShift = TeachingShift.findByShiftNumber(session.shift()).orElse(null);
+        var requirement = classesById.get(session.moduleClassId());
         return new TimetableAllocationResponse.SessionResponse(
-                session.moduleClassId(),
-                classesById.get(session.moduleClassId()).moduleClassCode(),
+                requirement.representsDraftClass() ? null : session.moduleClassId(),
+                requirement.representsDraftClass() ? -session.moduleClassId() : null,
+                requirement.moduleClassCode(),
                 session.sessionIndex(),
                 session.lecturerId(),
                 session.lecturerId() == null || !lecturersById.containsKey(session.lecturerId())

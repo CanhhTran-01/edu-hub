@@ -8,6 +8,7 @@ import com.eduhub.scheduling.domain.model.TimetableProblem;
 import com.eduhub.scheduling.domain.policy.TimetablePolicy;
 import com.eduhub.scheduling.infrastructure.config.TimetablingConfiguration;
 import java.time.Duration;
+import java.util.List;
 import java.util.Set;
 import org.junit.jupiter.api.Test;
 
@@ -59,21 +60,26 @@ class TimetableSolverTest {
     }
 
     @Test
-    void preservesPinnedClassAndItsPhaseBoundaries() {
+    void schedulesAnAdditionalClassWithoutMovingAnyOfficialSessionOrPhaseBoundary() {
         var originalProblem = TimetableTestData.problem(2, 1, 9);
         var original = TimetableTestData.allocation(originalProblem);
+        var additionalClass =
+                TimetableTestData.problem(2, 2, 9).classes().get(1).withModuleClassId(-1L);
         var problem = new TimetableProblem(
                 originalProblem.semesterId(),
                 originalProblem.startDate(),
                 originalProblem.endDate(),
                 originalProblem.registrationStart(),
                 originalProblem.registrationEnd(),
-                originalProblem.classes(),
+                List.of(
+                        originalProblem.classes().getFirst(),
+                        originalProblem.classes().getLast(),
+                        additionalClass),
                 originalProblem.lecturers(),
                 originalProblem.rooms(),
                 originalProblem.existingSessions(),
                 originalProblem.replacedSessions(),
-                Set.of(100L),
+                Set.of(100L, 200L),
                 original);
         var solution = SolverFactory.<TimetableSolution>create(
                         TimetablingConfiguration.solverConfig(Duration.ofMillis(300)))
@@ -82,12 +88,12 @@ class TimetableSolverTest {
         var allocation = solution.toAllocation();
         assertThat(TimetablePolicy.assess(problem, allocation, true).violations())
                 .isEmpty();
-        assertThat(allocation.sessions().stream()
-                        .filter(session -> session.moduleClassId().equals(100L))
-                        .toList())
-                .containsExactlyElementsOf(original.sessions().stream()
-                        .filter(session -> session.moduleClassId().equals(100L))
-                        .toList());
+        assertThat(allocation.sessions())
+                .filteredOn(session -> problem.pinnedModuleClassIds().contains(session.moduleClassId()))
+                .containsExactlyInAnyOrderElementsOf(original.sessions());
+        assertThat(allocation.sessions())
+                .filteredOn(session -> session.moduleClassId().equals(additionalClass.moduleClassId()))
+                .hasSize(3);
         assertThat(allocation.phaseTwoStart()).isEqualTo(original.phaseTwoStart());
     }
 }

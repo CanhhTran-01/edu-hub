@@ -47,6 +47,7 @@ import lombok.AllArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.domain.*;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 @Service
@@ -163,6 +164,17 @@ public class ModuleClassApplicationService {
         return savedClasses.stream()
                 .map(savedClass -> ModuleClassResponseMapper.toResponse(savedClass, subjectsById, Map.of()))
                 .toList();
+    }
+
+    @Transactional(propagation = Propagation.MANDATORY)
+    public List<ModuleClass> prepareTimetableClasses(
+            Semester semester, CreateModuleClassesRequest request, List<ModuleClass> historicalClasses) {
+        var configuration = getCapacityConfiguration();
+        var subjectIds = validateBatch(request, configuration.maximumCapacity());
+        var subjectsById = indexSubjectsById(curriculumFacade.requireOpenableSubjects(subjectIds));
+        // Lớp dự kiến dùng cùng quy tắc cấp mã với lô mở lớp; chỉ lưu khi học vụ áp dụng lịch.
+        return buildModuleClasses(
+                semester.getId(), semester, request, historicalClasses, subjectsById, configuration.defaultCapacity());
     }
 
     @Transactional

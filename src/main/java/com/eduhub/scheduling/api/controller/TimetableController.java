@@ -25,7 +25,7 @@ public class TimetableController {
 
     // BƯỚC 1: Tạo plan nháp và bắt đầu chạy solver ở nền.
     // Trả 202 (đã nhận, chưa xong); plan lúc này ở trạng thái QUEUED.
-    // Body chứa pinnedModuleClassIds: các lớp muốn giữ cố định, solver không được đổi.
+    // Lượt đầu dùng gợi ý; lượt bổ sung nhận số lớp theo môn và giữ lịch chính thức.
     @PostMapping("/semesters/{semesterId}/timetable-plans")
     public ResponseEntity<ApiResponse<TimetablePlanResponse>> createPlan(
             @AuthenticationPrincipal Jwt principal,

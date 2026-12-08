@@ -6,6 +6,7 @@ import com.eduhub.people.api.dto.response.TimetableLecturerResponse;
 import com.eduhub.people.application.facade.PeopleFacade;
 import com.eduhub.scheduling.application.exception.TimetableException;
 import com.eduhub.scheduling.application.specification.ClassScheduleSpecification;
+import com.eduhub.scheduling.domain.enums.ModuleClassStatus;
 import com.eduhub.scheduling.domain.enums.RoomStatus;
 import com.eduhub.scheduling.domain.enums.TimetablePlanState;
 import com.eduhub.scheduling.domain.model.*;
@@ -39,7 +40,27 @@ public class TimetableSnapshotService {
     private final TimetablingSettings settings;
 
     @Transactional(propagation = Propagation.MANDATORY)
-    public TimetableProblem loadProblem(Semester semester, List<ModuleClass> classes, Set<Long> pinnedClassIds) {
+    public TimetableProblem loadSchedulingProblem(Semester semester, List<ModuleClass> classes) {
+        var pinnedClassIds = classes.stream()
+                .filter(moduleClass -> moduleClass.getStatus() != ModuleClassStatus.UNSCHEDULED)
+                .map(ModuleClass::getId)
+                .collect(Collectors.toCollection(TreeSet::new));
+        var problem = loadProblem(semester, classes, pinnedClassIds);
+        // Nếu trạng thái lớp và lịch đã lưu không khớp, dừng trước khi có thể ghi thêm buổi trùng.
+        if (problem.replacedSessions().stream().anyMatch(session -> !pinnedClassIds.contains(session.moduleClassId())))
+            throw new TimetableException(
+                    ErrorCode.TIMETABLE_INVALID_INPUT,
+                    List.of(new FieldErrorDetail("moduleClasses", "Lớp chưa xếp lịch đang có buổi học chính thức")));
+        validatePinnedClasses(problem, pinnedClassIds);
+        return problem;
+    }
+
+    @Transactional(propagation = Propagation.MANDATORY)
+    public TimetableProblem loadPublicationProblem(Semester semester, List<ModuleClass> classes) {
+        return loadProblem(semester, classes, Set.of());
+    }
+
+    private TimetableProblem loadProblem(Semester semester, List<ModuleClass> classes, Set<Long> pinnedClassIds) {
         Set<Long> subjectIds = classes.stream()
                 .map(moduleClass -> moduleClass.getSubjectId())
                 .collect(Collectors.toCollection(TreeSet::new));
@@ -52,11 +73,15 @@ public class TimetableSnapshotService {
                 .toList();
         // Gom lỗi đầu vào trước khi đọc lịch; không tạo phương án thiếu nguồn chính thức.
         var requirements = buildClassRequirements(semester, classes, subjectsById, lecturers, rooms);
-        var classIds = classes.stream().map(ModuleClass::getId).collect(Collectors.toCollection(TreeSet::new));
-        var replacedSessions = loadReplacedSessions(classIds);
+        var classIds = classes.stream()
+                .map(ModuleClass::getId)
+                .filter(classId -> classId > 0)
+                .collect(Collectors.toCollection(TreeSet::new));
+        var replacedSessions =
+                classIds.isEmpty() ? List.<TimetableProblem.ExistingSession>of() : loadReplacedSessions(classIds);
         var existingSessions = loadExternalSessions(semester, classIds);
-        var previous = loadPreviousAllocation(semester);
-        var problem = new TimetableProblem(
+        var previous = pinnedClassIds.isEmpty() ? null : loadPreviousAllocation(semester);
+        return new TimetableProblem(
                 semester.getId(),
                 semester.getStartDate(),
                 semester.getEndDate(),
@@ -69,9 +94,6 @@ public class TimetableSnapshotService {
                 replacedSessions,
                 new TreeSet<>(pinnedClassIds),
                 previous);
-        // Lớp giữ cố định phải còn khớp lịch vận hành và tài nguyên, kể cả khi bản nháp cũ hợp lệ.
-        validatePinnedClasses(problem, pinnedClassIds);
-        return problem;
     }
 
     public static TimetableProblem.ExistingSession toExistingSession(ClassSchedule schedule) {
@@ -152,9 +174,11 @@ public class TimetableSnapshotService {
                 .noneMatch(lecturer -> lecturer.teachingSubjectIds().contains(subjectId)))
             errors.add(new FieldErrorDetail(
                     "subjects[" + subjectId + "]", "Không có giảng viên hoạt động có thể dạy môn"));
-        if (rooms.stream().noneMatch(room -> room.capacity() >= moduleClass.getMaxCapacity()))
-            errors.add(new FieldErrorDetail(
-                    "moduleClasses[" + moduleClass.getId() + "]", "Không có phòng hoạt động đủ sức chứa"));
+        if (rooms.stream().noneMatch(room -> room.capacity() >= moduleClass.getMaxCapacity())) {
+            long classId = moduleClass.getId();
+            String field = classId < 0 ? "draftModuleClasses[" + -classId + "]" : "moduleClasses[" + classId + "]";
+            errors.add(new FieldErrorDetail(field, "Không có phòng hoạt động đủ sức chứa"));
+        }
     }
 
     private TimetableProblem.ClassRequirement toClassRequirement(
@@ -204,17 +228,17 @@ public class TimetableSnapshotService {
     }
 
     private void validatePinnedClasses(TimetableProblem problem, Set<Long> pinnedClassIds) {
+        if (pinnedClassIds.isEmpty()) return;
         var previous = problem.previousAllocation();
-        var classIds = problem.classes().stream()
-                .map(TimetableProblem.ClassRequirement::moduleClassId)
-                .collect(Collectors.toSet());
         var requirements = problem.classes();
         var replacedSessions = problem.replacedSessions();
-        if (!pinnedClassIds.isEmpty() && (previous == null || !classIds.containsAll(pinnedClassIds)))
+        // Lớp giữ cố định phải còn khớp lịch vận hành và tài nguyên, kể cả khi bản nháp cũ hợp lệ.
+        if (previous == null)
             throw new TimetableException(
                     ErrorCode.TIMETABLE_INVALID_INPUT,
                     List.of(new FieldErrorDetail(
-                            "pinnedModuleClassIds", "Chỉ giữ cố định lớp có lịch chính thức trong kỳ")));
+                            "moduleClasses",
+                            "Thiếu phương án đã áp dụng để xác định lịch và đợt của các lớp cần giữ")));
         for (Long pinnedClassId : pinnedClassIds) {
             var original = previous.sessions().stream()
                     .filter(session -> session.moduleClassId().equals(pinnedClassId))
@@ -227,7 +251,7 @@ public class TimetableSnapshotService {
                 throw new TimetableException(
                         ErrorCode.TIMETABLE_INVALID_INPUT,
                         List.of(new FieldErrorDetail(
-                                "pinnedModuleClassIds", "Lớp giữ cố định chưa có đủ lịch: " + pinnedClassId)));
+                                "moduleClasses", "Lớp giữ cố định chưa có đủ lịch: " + pinnedClassId)));
             validatePinnedSchedule(pinnedClassId, original, replacedSessions);
             validatePinnedResources(pinnedClassId, original, requirement, problem.lecturers(), problem.rooms());
         }
@@ -260,7 +284,7 @@ public class TimetableSnapshotService {
             throw new TimetableException(
                     ErrorCode.TIMETABLE_INVALID_INPUT,
                     List.of(new FieldErrorDetail(
-                            "pinnedModuleClassIds", "Lịch của lớp giữ cố định đã thay đổi: " + pinnedClassId)));
+                            "moduleClasses", "Lịch của lớp giữ cố định đã thay đổi: " + pinnedClassId)));
     }
 
     private void validatePinnedResources(
@@ -279,7 +303,7 @@ public class TimetableSnapshotService {
             throw new TimetableException(
                     ErrorCode.TIMETABLE_INVALID_INPUT,
                     List.of(new FieldErrorDetail(
-                            "pinnedModuleClassIds",
+                            "moduleClasses",
                             "Giảng viên hoặc phòng của lớp giữ cố định không còn phù hợp: " + pinnedClassId)));
     }
 
@@ -290,22 +314,20 @@ public class TimetableSnapshotService {
         var subjectIds = requirements.stream()
                 .map(TimetableProblem.ClassRequirement::subjectId)
                 .collect(Collectors.toSet());
-        if (!pinnedClassIds.isEmpty()) {
-            var pinnedSubjectIds = requirements.stream()
-                    .filter(requirement -> pinnedClassIds.contains(requirement.moduleClassId()))
-                    .map(TimetableProblem.ClassRequirement::subjectId)
-                    .collect(Collectors.toSet());
-            long pinnedPhaseOne = previous.subjects().stream()
-                    .filter(subject -> pinnedSubjectIds.contains(subject.subjectId()) && subject.phase() == 1)
-                    .count();
-            long pinnedPhaseTwo = previous.subjects().stream()
-                    .filter(subject -> pinnedSubjectIds.contains(subject.subjectId()) && subject.phase() == 2)
-                    .count();
-            if (pinnedPhaseOne > (subjectIds.size() + 1) / 2 || pinnedPhaseTwo > subjectIds.size() / 2)
-                throw new TimetableException(
-                        ErrorCode.TIMETABLE_INVALID_INPUT,
-                        List.of(new FieldErrorDetail(
-                                "pinnedModuleClassIds", "Các môn giữ cố định không còn phù hợp quy tắc chia hai đợt")));
-        }
+        var pinnedSubjectIds = requirements.stream()
+                .filter(requirement -> pinnedClassIds.contains(requirement.moduleClassId()))
+                .map(TimetableProblem.ClassRequirement::subjectId)
+                .collect(Collectors.toSet());
+        long pinnedPhaseOne = previous.subjects().stream()
+                .filter(subject -> pinnedSubjectIds.contains(subject.subjectId()) && subject.phase() == 1)
+                .count();
+        long pinnedPhaseTwo = previous.subjects().stream()
+                .filter(subject -> pinnedSubjectIds.contains(subject.subjectId()) && subject.phase() == 2)
+                .count();
+        if (pinnedPhaseOne > (subjectIds.size() + 1) / 2 || pinnedPhaseTwo > subjectIds.size() / 2)
+            throw new TimetableException(
+                    ErrorCode.TIMETABLE_INVALID_INPUT,
+                    List.of(new FieldErrorDetail(
+                            "moduleClasses", "Các môn giữ cố định không còn phù hợp quy tắc chia hai đợt")));
     }
 }

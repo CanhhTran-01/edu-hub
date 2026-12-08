@@ -15,4 +15,10 @@ public record TimetablePlanResponse(
         TimetableAllocationResponse allocation,
         LocalDateTime createdAt,
         LocalDateTime updatedAt,
-        boolean canApply) {}
+        List<Long> moduleClassIdsToSchedule,
+        boolean canApply,
+        List<DraftModuleClassResponse> draftModuleClasses) {
+
+    public record DraftModuleClassResponse(
+            Long draftClassId, String moduleClassCode, Long subjectId, String subjectCode, int maxCapacity) {}
+}

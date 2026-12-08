@@ -3,11 +3,8 @@ package com.eduhub.scheduling.infrastructure.solver;
 import ai.timefold.solver.core.api.solver.SolverManager;
 import com.eduhub.scheduling.application.service.TimetablePlanApplicationService;
 import com.eduhub.scheduling.application.service.TimetablePlanExecutionService;
-import java.util.Map;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executor;
 import java.util.concurrent.RejectedExecutionException;
-import java.util.concurrent.TimeUnit;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -21,7 +18,6 @@ public class TimetablePlanWorker {
     private final SolverManager<TimetableSolution> timetableSolverManager;
     private final TimetablePlanExecutionService executionService;
     private final Executor timetablePlanExecutor;
-    private final Map<Long, Long> lastPersistedNanos = new ConcurrentHashMap<>();
     private final Object submissionMonitor = new Object();
 
     public TimetablePlanWorker(
@@ -55,32 +51,12 @@ public class TimetablePlanWorker {
                 var problem = executionService.beginSolving(event.planId());
                 if (problem == null) return;
                 var solution = TimetableSolutionFactory.create(problem);
-                if (problem.pinnedModuleClassIds().size() == problem.classes().size()) {
-                    executionService.recordBestSolution(event.planId(), solution.toAllocation(), true);
-                    return;
-                }
                 timetableSolverManager
                         .solveBuilder()
                         .withProblemId(event.planId())
                         .withProblem(solution)
-                        .withBestSolutionEventConsumer(best -> {
-                            // NOTE: Đo khoảng chờ bằng thời gian đơn điệu; Clock chỉ dành cho mốc ngày/giờ.
-                            long now = System.nanoTime();
-                            Long previous = lastPersistedNanos.get(event.planId());
-                            if (previous == null || now - previous >= TimeUnit.SECONDS.toNanos(1)) {
-                                executionService.recordBestSolution(
-                                        event.planId(), best.solution().toAllocation(), false);
-                                lastPersistedNanos.put(event.planId(), now);
-                            }
-                        })
-                        .withFinalBestSolutionEventConsumer(best -> {
-                            try {
-                                executionService.recordBestSolution(
-                                        event.planId(), best.solution().toAllocation(), true);
-                            } finally {
-                                lastPersistedNanos.remove(event.planId());
-                            }
-                        })
+                        .withFinalBestSolutionEventConsumer(best -> executionService.recordFinalSolution(
+                                event.planId(), best.solution().toAllocation()))
                         .withExceptionHandler((problemId, failure) -> recordFailure(event.planId(), failure))
                         .run();
             } catch (RuntimeException failure) {
@@ -97,7 +73,6 @@ public class TimetablePlanWorker {
     }
 
     private void recordFailure(Long planId, Throwable failure) {
-        lastPersistedNanos.remove(planId);
         log.error("Tác vụ xếp lịch thất bại: planId={}", planId, failure);
         executionService.recordFailure(planId);
     }

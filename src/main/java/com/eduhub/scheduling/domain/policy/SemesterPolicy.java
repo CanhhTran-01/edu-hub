@@ -4,6 +4,7 @@ import com.eduhub.scheduling.application.exception.SemesterException;
 import com.eduhub.scheduling.domain.enums.SemesterStatus;
 import com.eduhub.shared.exception.ErrorCode;
 import java.time.LocalDate;
+import java.time.temporal.ChronoUnit;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -59,6 +60,12 @@ public final class SemesterPolicy {
         return today.isBefore(startDate)
                 ? SemesterStatus.UPCOMING
                 : today.isAfter(endDate) ? SemesterStatus.ENDED : SemesterStatus.ONGOING;
+    }
+
+    public static LocalDate earliestNextSemesterCreationDate(LocalDate startDate, LocalDate endDate) {
+        // Tính cả ngày đầu và ngày cuối, làm tròn lên để đủ hai phần ba số ngày đã qua.
+        long studyDays = ChronoUnit.DAYS.between(startDate, endDate) + 1;
+        return startDate.plusDays((studyDays * 2 + 2) / 3);
     }
 
     public static void requireClassChangesAllowed(LocalDate endDate, boolean locked, LocalDate today) {

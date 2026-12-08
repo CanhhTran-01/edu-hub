@@ -17,6 +17,7 @@ public record TimetableAllocationResponse(
 
     public record SessionResponse(
             Long moduleClassId,
+            Long draftClassId,
             String moduleClassCode,
             int sessionIndex,
             Long lecturerId,

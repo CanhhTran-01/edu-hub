@@ -151,6 +151,8 @@ public enum ErrorCode {
             4341, "Không được đổi khoảng đăng ký khi kỳ có lớp đã công bố hoặc chốt", HttpStatus.CONFLICT),
     MODULE_CLASS_EXPORT_FAILED(
             4342, "Không thể tạo tệp danh sách sinh viên, vui lòng thử lại", HttpStatus.INTERNAL_SERVER_ERROR),
+    SEMESTER_CREATION_TOO_EARLY(4343, "Kỳ gần nhất chưa đi đủ hai phần ba thời gian học", HttpStatus.CONFLICT),
+    SEMESTER_MUST_FOLLOW_LATEST(4344, "Kỳ mới phải bắt đầu sau khi kỳ gần nhất kết thúc", HttpStatus.CONFLICT),
 
     // Enrollment
     ENROLLMENT_NOT_FOUND(4401, "Không tìm thấy đăng ký", HttpStatus.NOT_FOUND),

@@ -35,7 +35,7 @@ class TimetablePlanExecutionServiceTest {
     void marksFeasibleOnlyWhenEveryHardConstraintPasses() {
         var plan = plan(TimetablePlanState.RUNNING);
         var allocation = TimetableTestData.allocation(problem);
-        service.recordBestSolution(9L, allocation, true);
+        service.recordFinalSolution(9L, allocation);
         assertThat(plan.getState()).isEqualTo(TimetablePlanState.FEASIBLE);
         assertThat(plan.getHardPenalty()).isZero();
         assertThat(codec.read(plan.getAllocationJson(), TimetableAllocation.class))
@@ -43,7 +43,7 @@ class TimetablePlanExecutionServiceTest {
     }
 
     @Test
-    void reportsUnfinishedSearchWithoutClaimingInfeasibility() {
+    void reportsViolationsForFinalAllocationWithoutAFeasibleSolution() {
         var plan = plan(TimetablePlanState.RUNNING);
         var allocation = TimetableTestData.allocation(problem);
         var incomplete = new TimetableAllocation(
@@ -52,7 +52,7 @@ class TimetablePlanExecutionServiceTest {
                 allocation.phaseTwoStart(),
                 allocation.subjects(),
                 List.of());
-        service.recordBestSolution(9L, incomplete, true);
+        service.recordFinalSolution(9L, incomplete);
         assertThat(plan.getState()).isEqualTo(TimetablePlanState.NO_FEASIBLE_SOLUTION);
         assertThat(plan.getHardPenalty()).isPositive();
         assertThat(codec.read(plan.getDiagnosticsJson(), String[].class)).isNotEmpty();
@@ -61,7 +61,7 @@ class TimetablePlanExecutionServiceTest {
     @Test
     void ignoresLateCallbacksAfterPlanWasInterrupted() {
         var plan = plan(TimetablePlanState.INTERRUPTED);
-        service.recordBestSolution(9L, TimetableTestData.allocation(problem), true);
+        service.recordFinalSolution(9L, TimetableTestData.allocation(problem));
         assertThat(plan.getAllocationJson()).isNull();
         assertThat(plan.getState()).isEqualTo(TimetablePlanState.INTERRUPTED);
     }
@@ -69,7 +69,7 @@ class TimetablePlanExecutionServiceTest {
     @Test
     void keepsValidStoppedDraftAvailableForReview() {
         var plan = plan(TimetablePlanState.STOP_REQUESTED);
-        service.recordBestSolution(9L, TimetableTestData.allocation(problem), true);
+        service.recordFinalSolution(9L, TimetableTestData.allocation(problem));
         assertThat(plan.getState()).isEqualTo(TimetablePlanState.STOPPED);
         assertThat(plan.getHardPenalty()).isZero();
     }

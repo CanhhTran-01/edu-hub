@@ -6,6 +6,7 @@ import com.eduhub.people.application.facade.PeopleFacade;
 import com.eduhub.scheduling.api.dto.request.*;
 import com.eduhub.scheduling.api.dto.request.ApplyTimetablePlanRequest;
 import com.eduhub.scheduling.api.dto.request.CreateTimetablePlanRequest;
+import com.eduhub.scheduling.api.dto.request.CreateTimetablePlanRequest.AdditionalSubject;
 import com.eduhub.scheduling.api.dto.response.*;
 import com.eduhub.scheduling.api.dto.response.TimetablePlanResponse;
 import com.eduhub.scheduling.api.dto.response.TimetableResponse;
@@ -14,7 +15,6 @@ import com.eduhub.scheduling.application.exception.*;
 import com.eduhub.scheduling.application.exception.RoomException;
 import com.eduhub.scheduling.application.exception.SemesterException;
 import com.eduhub.scheduling.application.exception.TimetableException;
-import com.eduhub.scheduling.application.specification.ClassScheduleSpecification;
 import com.eduhub.scheduling.domain.enums.*;
 import com.eduhub.scheduling.domain.enums.ModuleClassStatus;
 import com.eduhub.scheduling.domain.enums.RoomStatus;
@@ -34,9 +34,9 @@ import java.time.*;
 import java.util.*;
 import java.util.function.Function;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 import lombok.RequiredArgsConstructor;
 import org.springframework.context.ApplicationEventPublisher;
-import org.springframework.data.domain.Sort;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -76,7 +76,8 @@ public class TimetablePlanApplicationService {
         requireCurrentUser(principal);
 
         var semester = lockSemester(semesterId);
-        var classes = activeClasses(semesterId);
+        var historicalClasses = moduleClassRepository.findAllBySemester_IdOrderByIdAsc(semesterId);
+        var classes = filterActiveClasses(historicalClasses);
         requireSchedulingAllowed(semester, classes);
 
         if (request == null
@@ -89,7 +90,21 @@ public class TimetablePlanApplicationService {
         if (planRepository.existsByStateInAndDeletedFalse(TimetablePlanExecutionService.ACTIVE_STATES))
             throw new TimetableException(ErrorCode.TIMETABLE_SOLVER_BUSY);
 
-        var problem = snapshotService.loadProblem(semester, classes, new TreeSet<>(request.getPinnedModuleClassIds()));
+        var draftRequest = buildDraftRequestForRun(semesterId, classes, request);
+        var draftClasses = prepareDraftClasses(semester, historicalClasses, draftRequest);
+        if (draftClasses.isEmpty()
+                && classes.stream().noneMatch(moduleClass -> moduleClass.getStatus() == ModuleClassStatus.UNSCHEDULED))
+            throw new TimetableException(
+                    ErrorCode.TIMETABLE_INVALID_INPUT,
+                    List.of(new FieldErrorDetail("moduleClasses", "Kỳ không có lớp học phần mới cần xếp lịch")));
+        var problem = snapshotService.loadSchedulingProblem(
+                semester, Stream.concat(classes.stream(), draftClasses.stream()).toList());
+        if (!problem.pinnedModuleClassIds().containsAll(request.getPinnedModuleClassIds()))
+            throw new TimetableException(
+                    ErrorCode.TIMETABLE_INVALID_INPUT,
+                    List.of(new FieldErrorDetail(
+                            "pinnedModuleClassIds", "Chỉ giữ cố định lớp có lịch chính thức trong kỳ")));
+        requireSchedulingWindow(semester);
         var plan = TimetablePlan.builder()
                 .semesterId(semesterId)
                 .state(TimetablePlanState.QUEUED)
@@ -141,21 +156,41 @@ public class TimetablePlanApplicationService {
         if (!plan.getState().allowsApplying()
                 || !Long.valueOf(0).equals(plan.getHardPenalty())
                 || plan.getAllocationJson() == null) throw new TimetableException(ErrorCode.TIMETABLE_STATE_CONFLICT);
-        var classes = activeClasses(semesterId);
+        var historicalClasses = moduleClassRepository.findAllBySemester_IdOrderByIdAsc(semesterId);
+        var classes = filterActiveClasses(historicalClasses);
         requireSchedulingAllowed(semester, classes);
         for (var moduleClass : classes)
             moduleClassRepository
                     .findForUpdateByIdAndDeletedFalse(moduleClass.getId())
                     .orElseThrow();
         var allocation = codec.read(plan.getAllocationJson(), TimetableAllocation.class);
-        var previousProblem = codec.read(plan.getProblemJson(), TimetableProblem.class);
-        var roomsById = lockAllocationResources(classes, allocation);
+        var savedProblem = codec.read(plan.getProblemJson(), TimetableProblem.class);
+        var subjectIds = Stream.concat(
+                        classes.stream().map(ModuleClass::getSubjectId),
+                        savedProblem.classes().stream()
+                                .filter(TimetableProblem.ClassRequirement::representsDraftClass)
+                                .map(TimetableProblem.ClassRequirement::subjectId))
+                .collect(Collectors.toCollection(TreeSet::new));
+        var roomsById = lockAllocationResources(subjectIds, allocation);
         // Đọc lại nguồn lịch sau khi đã giữ khóa tài nguyên, tránh hai lớp khác nhau cùng chiếm một ca.
-        var currentProblem = snapshotService.loadProblem(semester, classes, previousProblem.pinnedModuleClassIds());
+        var draftClasses = prepareDraftClasses(semester, historicalClasses, buildDraftRequestFromProblem(savedProblem));
+        var currentProblem = snapshotService.loadSchedulingProblem(
+                semester, Stream.concat(classes.stream(), draftClasses.stream()).toList());
         requireCurrentAllocation(plan, currentProblem, allocation);
         requireLockedRoomCapacity(currentProblem, allocation, roomsById);
-        // Thay lịch và phân công trong transaction hiện tại; bất kỳ lỗi nào cũng hoàn tác toàn phương án.
-        persistTeachingAssignments(classes, allocation, roomsById);
+        // Chỉ ghi lịch và phân công của lớp chưa xếp; lịch và trạng thái đăng ký của lớp cũ được giữ nguyên.
+        var unscheduledClasses = classes.stream()
+                .filter(moduleClass -> !currentProblem.pinnedModuleClassIds().contains(moduleClass.getId()))
+                .toList();
+        // Chờ khóa tài nguyên có thể qua mốc mở đăng ký, nên kiểm tra lại ngay trước khi ghi.
+        requireSchedulingWindow(semester);
+        var persistedDrafts = persistDraftClasses(draftClasses);
+        var appliedAllocation = remapAppliedPlan(plan, currentProblem, allocation, persistedDrafts.classIdsByDraftId());
+        persistTeachingAssignments(
+                Stream.concat(unscheduledClasses.stream(), persistedDrafts.classes().stream())
+                        .toList(),
+                appliedAllocation,
+                roomsById);
         plan.setState(TimetablePlanState.APPLIED);
         plan.setAppliedAt(LocalDateTime.now(clock));
         plan.setUpdatedAt(currentAuditTimestamp());
@@ -186,26 +221,159 @@ public class TimetablePlanApplicationService {
                 moduleClassService.findSemesterModuleClasses(semesterId));
     }
 
-    private List<ModuleClass> activeClasses(Long semesterId) {
-        return moduleClassRepository.findAllBySemester_IdOrderByIdAsc(semesterId).stream()
+    private List<ModuleClass> filterActiveClasses(List<ModuleClass> historicalClasses) {
+        return historicalClasses.stream()
                 .filter(moduleClass ->
                         !moduleClass.isDeleted() && moduleClass.getStatus() != ModuleClassStatus.CANCELLED)
                 .toList();
     }
 
-    private void requireSchedulingAllowed(Semester semester, List<ModuleClass> classes) {
-        SemesterPolicy.requireClassChangesAllowed(semester.getEndDate(), semester.isLocked(), LocalDate.now(clock));
-        if (!LocalDate.now(clock).isBefore(semester.getRegistrationStart()))
-            throw new TimetableException(ErrorCode.TIMETABLE_REGISTRATION_STARTED);
-        if (classes.isEmpty())
+    private CreateModuleClassesRequest buildDraftRequestForRun(
+            Long semesterId, List<ModuleClass> classes, CreateTimetablePlanRequest request) {
+        var additionalSubjects = request.getAdditionalSubjects();
+        if (additionalSubjects == null) {
+            additionalSubjects = classes.stream()
+                            .anyMatch(moduleClass -> moduleClass.getStatus() != ModuleClassStatus.UNSCHEDULED)
+                    ? List.of()
+                    : moduleClassService.findSubjectsToOpen(semesterId).stream()
+                            .map(subject -> new AdditionalSubject(
+                                    subject.getSubjectId(),
+                                    Math.toIntExact(Math.max(
+                                            0L, subject.getRecommendedClassCount() - subject.getExistingClassCount()))))
+                            .filter(subject -> subject.additionalClassCount() > 0)
+                            .toList();
+        }
+        if (additionalSubjects.stream()
+                .anyMatch(subject -> subject == null
+                        || subject.subjectId() == null
+                        || subject.subjectId() <= 0
+                        || subject.additionalClassCount() == null
+                        || subject.additionalClassCount() <= 0))
+            throw new TimetableException(ErrorCode.VALIDATION_ERROR);
+        if (additionalSubjects.stream()
+                        .mapToLong(AdditionalSubject::additionalClassCount)
+                        .sum()
+                > settings.getMaximumSessionsPerPlan())
             throw new TimetableException(
                     ErrorCode.TIMETABLE_INVALID_INPUT,
-                    List.of(new FieldErrorDetail("moduleClasses", "Kỳ chưa có lớp để xếp lịch")));
+                    List.of(new FieldErrorDetail("additionalSubjects", "Số lớp dự kiến vượt giới hạn của một tác vụ")));
+
+        var draftRequest = new CreateModuleClassesRequest();
+        draftRequest.setSubjects(additionalSubjects.stream()
+                .map(subject -> {
+                    var subjectClasses = new SubjectClassesRequest();
+                    subjectClasses.setSubjectId(subject.subjectId());
+                    subjectClasses.setClasses(
+                            Collections.nCopies(subject.additionalClassCount(), new CreateModuleClassRequest()));
+                    return subjectClasses;
+                })
+                .toList());
+        return draftRequest;
+    }
+
+    private CreateModuleClassesRequest buildDraftRequestFromProblem(TimetableProblem problem) {
+        var draftSubjectsById = new LinkedHashMap<Long, SubjectClassesRequest>();
+        for (var requirement : problem.classes()) {
+            if (!requirement.representsDraftClass()) continue;
+            var subjectClasses = draftSubjectsById.computeIfAbsent(requirement.subjectId(), subjectId -> {
+                var subjectRequest = new SubjectClassesRequest();
+                subjectRequest.setSubjectId(subjectId);
+                subjectRequest.setClasses(new ArrayList<>());
+                return subjectRequest;
+            });
+            var classRequest = new CreateModuleClassRequest();
+            classRequest.setMaxCapacity(requirement.maxCapacity());
+            subjectClasses.getClasses().add(classRequest);
+        }
+        var draftRequest = new CreateModuleClassesRequest();
+        draftRequest.setSubjects(List.copyOf(draftSubjectsById.values()));
+        return draftRequest;
+    }
+
+    private List<ModuleClass> prepareDraftClasses(
+            Semester semester, List<ModuleClass> historicalClasses, CreateModuleClassesRequest draftRequest) {
+        if (draftRequest.getSubjects().isEmpty()) return List.of();
+        var draftClasses = moduleClassService.prepareTimetableClasses(semester, draftRequest, historicalClasses);
+        long draftId = -1L;
+        for (var draftClass : draftClasses) draftClass.setId(draftId--);
+        return draftClasses;
+    }
+
+    private PersistedDraftClasses persistDraftClasses(List<ModuleClass> draftClasses) {
+        if (draftClasses.isEmpty()) return new PersistedDraftClasses(List.of(), Map.of());
+        var draftIdsByClassCode =
+                draftClasses.stream().collect(Collectors.toMap(ModuleClass::getModuleClassCode, ModuleClass::getId));
+        // Chỉ bỏ ID tạm sau khi phương án đã qua kiểm tra dưới khóa của kỳ.
+        draftClasses.forEach(draftClass -> draftClass.setId(null));
+        var createdClasses = moduleClassRepository.saveAllAndFlush(draftClasses);
+        var classIdsByDraftId = createdClasses.stream()
+                .collect(Collectors.toMap(
+                        moduleClass -> draftIdsByClassCode.get(moduleClass.getModuleClassCode()), ModuleClass::getId));
+        return new PersistedDraftClasses(createdClasses, classIdsByDraftId);
+    }
+
+    private record PersistedDraftClasses(List<ModuleClass> classes, Map<Long, Long> classIdsByDraftId) {}
+
+    private TimetableAllocation remapAppliedPlan(
+            TimetablePlan plan,
+            TimetableProblem problem,
+            TimetableAllocation allocation,
+            Map<Long, Long> classIdsByDraftId) {
+        if (classIdsByDraftId.isEmpty()) return allocation;
+        var appliedRequirements = problem.classes().stream()
+                .map(requirement -> requirement.representsDraftClass()
+                        ? requirement.withModuleClassId(classIdsByDraftId.get(requirement.moduleClassId()))
+                        : requirement)
+                .toList();
+        var appliedProblem = new TimetableProblem(
+                problem.semesterId(),
+                problem.startDate(),
+                problem.endDate(),
+                problem.registrationStart(),
+                problem.registrationEnd(),
+                appliedRequirements,
+                problem.lecturers(),
+                problem.rooms(),
+                problem.existingSessions(),
+                problem.replacedSessions(),
+                problem.pinnedModuleClassIds(),
+                problem.previousAllocation());
+        var appliedSessions = allocation.sessions().stream()
+                .map(session -> new TimetableAllocation.SessionPlacement(
+                        classIdsByDraftId.getOrDefault(session.moduleClassId(), session.moduleClassId()),
+                        session.sessionIndex(),
+                        session.lecturerId(),
+                        session.roomId(),
+                        session.date(),
+                        session.shift()))
+                .toList();
+        var appliedAllocation = new TimetableAllocation(
+                allocation.phaseOneStart(),
+                allocation.phaseOneEnd(),
+                allocation.phaseTwoStart(),
+                allocation.subjects(),
+                appliedSessions);
+        // Các lần đọc và lượt xếp bổ sung sau đó dùng ID lớp thật của phương án đã áp dụng.
+        plan.setProblemJson(codec.write(appliedProblem));
+        plan.setAllocationJson(codec.write(appliedAllocation));
+        return appliedAllocation;
+    }
+
+    private void requireSchedulingAllowed(Semester semester, List<ModuleClass> classes) {
+        requireSchedulingWindow(semester);
         if (classes.stream()
                 .anyMatch(moduleClass -> moduleClass.getCurrentSize() != 0
                         || (moduleClass.getStatus() != ModuleClassStatus.UNSCHEDULED
-                                && moduleClass.getStatus() != ModuleClassStatus.SCHEDULED)))
+                                && moduleClass.getStatus() != ModuleClassStatus.SCHEDULED
+                                && moduleClass.getStatus() != ModuleClassStatus.OPEN)))
             throw new TimetableException(ErrorCode.TIMETABLE_STATE_CONFLICT);
+    }
+
+    private void requireSchedulingWindow(Semester semester) {
+        var today = LocalDate.now(clock);
+        SemesterPolicy.requireClassChangesAllowed(semester.getEndDate(), semester.isLocked(), today);
+        if (!today.isBefore(semester.getRegistrationStart()))
+            throw new TimetableException(ErrorCode.TIMETABLE_REGISTRATION_STARTED);
     }
 
     private void requireCurrentUser(Jwt principal) {
@@ -242,7 +410,7 @@ public class TimetablePlanApplicationService {
                 Arrays.asList(codec.read(plan.getDiagnosticsJson(), String[].class)));
     }
 
-    private Map<Long, Room> lockAllocationResources(List<ModuleClass> classes, TimetableAllocation allocation) {
+    private Map<Long, Room> lockAllocationResources(Set<Long> subjectIds, TimetableAllocation allocation) {
         // Đồng bộ với PUT Lecturer: khóa giảng viên trước môn; khóa phòng trước kiểm tra và ghi lịch.
         var lecturerIds = allocation.sessions().stream()
                 .map(TimetableAllocation.SessionPlacement::lecturerId)
@@ -252,8 +420,7 @@ public class TimetablePlanApplicationService {
                 .map(TimetableAllocation.SessionPlacement::roomId)
                 .collect(Collectors.toCollection(TreeSet::new));
         Map<Long, Room> roomsById = new HashMap<>();
-        curriculumFacade.requireOpenableSubjects(
-                classes.stream().map(moduleClass -> moduleClass.getSubjectId()).collect(Collectors.toSet()));
+        curriculumFacade.requireOpenableSubjects(subjectIds);
         for (Long roomId : roomIds)
             roomsById.put(
                     roomId,
@@ -296,16 +463,10 @@ public class TimetablePlanApplicationService {
     private void persistTeachingAssignments(
             List<ModuleClass> classes, TimetableAllocation allocation, Map<Long, Room> roomsById) {
         var classesById = classes.stream().collect(Collectors.toMap(ModuleClass::getId, Function.identity()));
-        var schedules = scheduleRepository.findAll(
-                ClassScheduleSpecification.notDeletedAndModuleClassIdIn(classesById.keySet()), Sort.by("id"));
-        schedules.forEach(schedule -> {
-            schedule.setDeleted(true);
-            schedule.setUpdatedAt(currentAuditTimestamp());
-        });
-        scheduleRepository.saveAll(schedules);
         List<ClassSchedule> newSchedules = new ArrayList<>();
         for (var session : allocation.sessions()) {
             var moduleClass = classesById.get(session.moduleClassId());
+            if (moduleClass == null) continue;
             moduleClass.applyTeachingAssignment(session.lecturerId());
             moduleClass.setUpdatedAt(currentAuditTimestamp());
             var schedule = ClassSchedule.builder()

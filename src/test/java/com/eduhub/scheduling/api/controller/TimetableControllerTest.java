@@ -74,12 +74,25 @@ class TimetableControllerTest {
     void acceptsBackgroundRequestAndUsesAuthenticatedPrincipal() throws Exception {
         when(service.createPlan(eq(principal), eq(7L), any()))
                 .thenReturn(new TimetablePlanResponse(
-                        9L, 7L, 0, TimetablePlanState.QUEUED, null, null, List.of(), null, null, null, false));
+                        9L,
+                        7L,
+                        0,
+                        TimetablePlanState.QUEUED,
+                        null,
+                        null,
+                        List.of(),
+                        null,
+                        null,
+                        null,
+                        List.of(100L),
+                        false,
+                        List.of()));
         mvc.perform(post("/api/v1/semesters/7/timetable-plans")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{}"))
                 .andExpect(status().isAccepted())
                 .andExpect(jsonPath("$.data.state").value("QUEUED"))
+                .andExpect(jsonPath("$.data.moduleClassIdsToSchedule[0]").value(100))
                 .andExpect(jsonPath("$.data.canApply").value(false));
         var request = ArgumentCaptor.forClass(CreateTimetablePlanRequest.class);
         verify(service).createPlan(eq(principal), eq(7L), request.capture());
