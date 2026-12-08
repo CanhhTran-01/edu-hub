@@ -1,0 +1,45 @@
+package com.eduhub.aiassistant.domain.model;
+
+import com.eduhub.aiassistant.domain.enums.ChatMessageRole;
+import com.eduhub.shared.common.BaseEntity;
+import jakarta.persistence.Column;
+import jakarta.persistence.Entity;
+import jakarta.persistence.EnumType;
+import jakarta.persistence.Enumerated;
+import jakarta.persistence.FetchType;
+import jakarta.persistence.JoinColumn;
+import jakarta.persistence.ManyToOne;
+import jakarta.persistence.Table;
+import java.time.LocalDateTime;
+import lombok.Getter;
+import lombok.NoArgsConstructor;
+
+@Entity
+@Table(name = "chat_messages")
+@Getter
+@NoArgsConstructor
+public class ChatMessage extends BaseEntity {
+    @ManyToOne(fetch = FetchType.LAZY, optional = false)
+    @JoinColumn(name = "session_id", nullable = false)
+    private ChatSession session;
+
+    @Enumerated(EnumType.STRING)
+    @Column(nullable = false, length = 16)
+    private ChatMessageRole role;
+
+    @Column(nullable = false, columnDefinition = "TEXT")
+    private String content;
+
+    private LocalDateTime sentAt;
+
+    public ChatMessage(ChatSession session, ChatMessageRole role, String content) {
+        this.session = session;
+        this.role = role;
+        this.content = content;
+    }
+
+    public ChatMessage(ChatSession session, ChatMessageRole role, String content, LocalDateTime sentAt) {
+        this(session, role, content);
+        this.sentAt = sentAt;
+    }
+}

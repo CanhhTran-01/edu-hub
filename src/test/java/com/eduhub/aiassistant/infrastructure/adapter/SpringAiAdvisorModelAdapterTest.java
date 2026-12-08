@@ -1,0 +1,974 @@
+package com.eduhub.aiassistant.infrastructure.adapter;
+
+import static org.assertj.core.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.*;
+import static org.mockito.Mockito.*;
+
+import com.eduhub.academic.api.dto.request.GpaGoalRequest.CourseGradeConditionRequest;
+import com.eduhub.academic.api.dto.response.AdvisorAcademicProfileResponse;
+import com.eduhub.academic.api.dto.response.PrerequisiteImpactResponse;
+import com.eduhub.academic.domain.enums.CourseGradeComparison;
+import com.eduhub.academic.domain.enums.PrerequisiteAnalysisScope;
+import com.eduhub.academic.domain.enums.PrerequisiteAnalysisStatus;
+import com.eduhub.aiassistant.api.dto.response.AdvisorChatConfigResponse.ChatModelResponse;
+import com.eduhub.aiassistant.api.dto.response.AdvisorEventResponse;
+import com.eduhub.aiassistant.application.exception.AiAssistantConfigurationException;
+import com.eduhub.aiassistant.application.exception.AiAssistantException;
+import com.eduhub.aiassistant.application.port.AiAdvisorModelPort.ConversationMessage;
+import com.eduhub.aiassistant.application.service.AdvisorChatExecution;
+import com.eduhub.aiassistant.application.service.AdvisorToolService;
+import com.eduhub.aiassistant.application.service.ChatHistoryService;
+import com.eduhub.aiassistant.application.service.*;
+import com.eduhub.aiassistant.application.service.AdvisorChatExecution.AdvisorExecutionStoppedException;
+import com.eduhub.aiassistant.application.service.AdvisorChatExecution.ModelUsage;
+import com.eduhub.aiassistant.domain.enums.AdvisorRequestState;
+import com.eduhub.aiassistant.infrastructure.config.AiAdvisorProperties;
+import com.eduhub.aiassistant.infrastructure.config.AiRagProperties;
+import com.eduhub.enrollment.api.dto.response.MinimumExamScoreResponse;
+import com.eduhub.enrollment.domain.enums.MinimumExamScoreStatus;
+import com.eduhub.shared.exception.ErrorCode;
+import java.math.BigDecimal;
+import java.net.SocketTimeoutException;
+import java.time.*;
+import java.util.*;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.TimeUnit;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.NullAndEmptySource;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.ArgumentCaptor;
+import org.springframework.ai.chat.messages.*;
+import org.springframework.ai.chat.metadata.ChatResponseMetadata;
+import org.springframework.ai.chat.metadata.DefaultUsage;
+import org.springframework.ai.chat.model.*;
+import org.springframework.ai.chat.prompt.ChatOptions;
+import org.springframework.ai.chat.prompt.Prompt;
+import org.springframework.ai.model.tool.ToolCallingChatOptions;
+import org.springframework.ai.ollama.OllamaChatModel;
+import org.springframework.ai.ollama.api.OllamaApi;
+import org.springframework.ai.ollama.api.OllamaChatOptions;
+import org.springframework.ai.ollama.api.ThinkOption.ThinkBoolean;
+import org.springframework.ai.tool.ToolCallback;
+import org.springframework.ai.tool.definition.ToolDefinition;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
+import org.springframework.mock.http.client.reactive.MockClientHttpRequest;
+import org.springframework.security.oauth2.jwt.Jwt;
+import org.springframework.web.reactive.function.client.ClientResponse;
+import org.springframework.web.reactive.function.client.ExchangeStrategies;
+import org.springframework.web.reactive.function.client.WebClient;
+import reactor.core.publisher.Flux;
+import reactor.core.publisher.Mono;
+import reactor.core.publisher.Sinks;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
+
+class SpringAiAdvisorModelAdapterTest {
+    ChatModel model = mock(ChatModel.class);
+    ToolCallback configuredDefaultTool = mock(ToolCallback.class);
+    OllamaChatOptions configuredModelOptions;
+    OllamaChatModelCatalog modelCatalog = mock(OllamaChatModelCatalog.class);
+    AdvisorToolService tools = mock(AdvisorToolService.class);
+    AiAdvisorProperties properties = new AiAdvisorProperties();
+    AiRagProperties ragProperties = new AiRagProperties();
+    LinkedBlockingQueue<AdvisorEventResponse> previewFrames = new LinkedBlockingQueue<>();
+    AiTokenCounter counter = mock(AiTokenCounter.class);
+    Clock clock = Clock.fixed(Instant.parse("2026-11-25T17:00:00Z"), ZoneId.of("Asia/Ho_Chi_Minh"));
+    AdvisorChatExecution execution;
+    SpringAiAdvisorModelAdapter adapter;
+    List<String> eventNames = new ArrayList<>();
+    List<AdvisorEventResponse> events = new ArrayList<>();
+
+    @BeforeEach
+    void prepare() {
+        properties.setSystemPrompt("Chỉ dùng dữ liệu công cụ và trả văn bản có trích dẫn trong nội dung.");
+        when(configuredDefaultTool.getToolDefinition())
+                .thenReturn(ToolDefinition.builder()
+                        .name("configuredDefaultTool")
+                        .description("Công cụ mặc định để kiểm tra phạm vi callback của từng lượt.")
+                        .inputSchema("{}")
+                        .build());
+        configuredModelOptions = OllamaChatOptions.builder()
+                .model("qwen3:8b")
+                .temperature(0.7)
+                .maxTokens(4096)
+                .numCtx(16384)
+                .format("json")
+                .toolCallbacks(List.of(configuredDefaultTool))
+                .build();
+        when(model.getOptions()).thenReturn(configuredModelOptions);
+        when(modelCatalog.findChatModel(properties.getDefaultChatModel()))
+                .thenReturn(Optional.of(new ChatModelResponse(properties.getDefaultChatModel(), true)));
+        execution = new AdvisorChatExecution(
+                UUID.randomUUID(),
+                7L,
+                Jwt.withTokenValue("test")
+                        .header("alg", "HS256")
+                        .subject("student")
+                        .build(),
+                "GPA?",
+                new ChatHistoryService.ConversationContext(null, null, List.of()),
+                "qwen3:4b",
+                true,
+                properties,
+                counter,
+                clock);
+        execution.connect(
+                (name, event) -> {
+                    if ("text.preview".equals(name)) {
+                        previewFrames.add(event);
+                        return;
+                    }
+                    eventNames.add(name);
+                    events.add(event);
+                },
+                () -> {});
+        adapter = new SpringAiAdvisorModelAdapter(
+                model,
+                tools,
+                JsonMapper.builder().findAndAddModules().build(),
+                properties,
+                modelCatalog,
+                ragProperties);
+    }
+
+    private void streamResponses(ChatResponse firstResponse, ChatResponse... subsequentResponses) {
+        var modelStream = when(model.stream(any(Prompt.class)))
+                .thenReturn(Mono.justOrEmpty(firstResponse).flux());
+        for (var response : subsequentResponses) modelStream.thenReturn(Flux.just(response));
+    }
+
+    @Test
+    void chatUsesTheSelectedModelAndThinkingAndPreservesTheConfiguredContextWindow() {
+        streamResponses(finalResponse());
+
+        adapter.answer(execution, List.of());
+
+        var prompts = ArgumentCaptor.forClass(Prompt.class);
+        verify(model).stream(prompts.capture());
+        assertThat(prompts.getValue().getOptions())
+                .isInstanceOf(OllamaChatOptions.class)
+                .isNotSameAs(configuredModelOptions);
+        var requestOptions = (OllamaChatOptions) prompts.getValue().getOptions();
+        assertThat(requestOptions.getModel()).isEqualTo("qwen3:4b");
+        assertThat(requestOptions.getThinkOption()).isEqualTo(ThinkBoolean.ENABLED);
+        assertThat(requestOptions.getNumCtx()).isEqualTo(configuredModelOptions.getNumCtx());
+        assertThat(requestOptions.getTemperature()).isEqualTo(0.0);
+        assertThat(requestOptions.getMaxTokens()).isEqualTo(properties.getMaximumOutputTokens());
+        assertThat(requestOptions.getToolCallbacks()).hasSize(7).doesNotContain(configuredDefaultTool);
+        assertThat(configuredModelOptions.getTemperature()).isEqualTo(0.7);
+        assertThat(configuredModelOptions.getMaxTokens()).isEqualTo(4096);
+        assertThat(configuredModelOptions.getToolCallbacks()).containsExactly(configuredDefaultTool);
+    }
+
+    @Test
+    void acceptsPlainTextOnTheFirstCallAndStillOffersTheKnowledgeTool() {
+        String answerText = "Theo quy chế [K21], cần đăng ký học lại.";
+        streamResponses(new ChatResponse(List.of(new Generation(new AssistantMessage(answerText)))));
+
+        assertThat(adapter.answer(execution, List.of())).isEqualTo(answerText);
+
+        var prompts = ArgumentCaptor.forClass(Prompt.class);
+        verify(model).stream(prompts.capture());
+        var toolRoundOptions = (OllamaChatOptions) prompts.getValue().getOptions();
+        assertThat(toolRoundOptions.getToolCallbacks())
+                .extracting(callback -> callback.getToolDefinition().name())
+                .contains("searchAcademicKnowledge");
+        assertThat(toolRoundOptions.getFormat()).isNull();
+
+        assertThat(configuredModelOptions.getFormat()).isEqualTo("json");
+        assertThat(execution.getStatus().modelCalls()).isEqualTo(1);
+        verifyNoInteractions(tools);
+    }
+
+    @Test
+    void nonOllamaOptionsAreRejectedBeforeCallingTheModel() {
+        when(model.getOptions()).thenReturn(ChatOptions.builder().build());
+
+        assertThatThrownBy(() -> adapter.answer(execution, List.of()))
+                .isInstanceOf(AiAssistantConfigurationException.class)
+                .hasMessageContaining("OllamaChatOptions");
+
+        verify(model, never()).stream(any(Prompt.class));
+        verifyNoInteractions(tools);
+        assertThat(execution.getStatus().modelCalls()).isZero();
+    }
+
+    @Test
+    void missingModelResponseBecomesAnAiServiceErrorWithoutExecutingTools() {
+        streamResponses((ChatResponse) null);
+
+        assertThatThrownBy(() -> adapter.answer(execution, List.of()))
+                .isInstanceOfSatisfying(AiAssistantException.class, exception -> assertThat(exception.getErrorCode())
+                        .isEqualTo(ErrorCode.AI_SERVICE_UNAVAILABLE));
+        verifyNoInteractions(tools);
+        assertThat(eventNames).isEmpty();
+        assertThat(execution.getStatus().modelCalls()).isEqualTo(1);
+        assertThat(execution.getStatus().toolCalls()).isZero();
+    }
+
+    @Test
+    void missingKnowledgeQueryIsRejectedAfterFrameworkNormalizesNullArguments() {
+        // Spring AI chuẩn hóa arguments null thành {}; tool tra cứu vẫn phải từ chối vì thiếu query.
+        var observedExecution = spy(execution);
+        streamResponses(responseWithTool("k1", "searchAcademicKnowledge", null), finalResponse());
+
+        assertThat(adapter.answer(observedExecution, List.of())).isEqualTo("Đã tra cứu.");
+
+        verifyNoInteractions(tools);
+        verify(observedExecution, never()).recordToolCallStarted(anyString());
+        assertThat(eventNames).isEmpty();
+        var prompts = ArgumentCaptor.forClass(Prompt.class);
+        verify(model, times(2)).stream(prompts.capture());
+        var toolResponses = prompts.getAllValues().getLast().getInstructions().stream()
+                .filter(ToolResponseMessage.class::isInstance)
+                .map(ToolResponseMessage.class::cast)
+                .flatMap(message -> message.getResponses().stream())
+                .toList();
+        assertThat(toolResponses).hasSize(1);
+        assertThat(toolResponses.getFirst().responseData()).contains("\"code\":1001");
+    }
+
+    @ParameterizedTest
+    @NullAndEmptySource
+    @ValueSource(strings = {" "})
+    void missingToolCallIdUsesTheSameGeneratedTraceIdForStartedAndCompletedEvents(String providerToolCallId) {
+        streamResponses(responseWithTool(providerToolCallId, "getAcademicProfile", "{}"), finalResponse());
+
+        assertThat(adapter.answer(execution, List.of())).isEqualTo("Đã tra cứu.");
+
+        verify(tools).getAcademicProfile(execution);
+        assertThat(eventNames).containsExactly("tool.started", "tool.completed", "agent.synthesizing");
+        String startedToolCallId = (String) ((Map<?, ?>) events.getFirst().data()).get("toolCallId");
+        String completedToolCallId = (String) ((Map<?, ?>) events.get(1).data()).get("toolCallId");
+        assertThatCode(() -> UUID.fromString(startedToolCallId)).doesNotThrowAnyException();
+        assertThat(completedToolCallId).isEqualTo(startedToolCallId);
+    }
+
+    @Test
+    void ollamaChatSendsTheAssistantToolCallAndResultTogetherOnTheNextRound() {
+        String ollamaUrl = "http://ollama.test";
+        var requestBodies = new ArrayList<JsonNode>();
+        var mapper = JsonMapper.builder().findAndAddModules().build();
+        var modelReplies = new ArrayDeque<>(
+                List.of(
+                        """
+                {"model":"qwen3:4b","done":false,"message":{"role":"assistant","content":"","thinking":"Phân tích "}}
+                {"model":"qwen3:4b","done":false,"message":{"role":"assistant","content":"","thinking":"hồ sơ."}}
+                {"model":"qwen3:4b","done":false,"message":{"role":"assistant","content":"",
+                 "tool_calls":[{"function":{"name":"getAcademicProfile","arguments":{}}}]}}
+                {"model":"qwen3:4b","done":true,"done_reason":"stop","message":{"role":"assistant","content":""}}
+                """,
+                        """
+                {"model":"qwen3:4b","done":false,"message":{"role":"assistant","content":"Đã "}}
+                {"model":"qwen3:4b","done":true,"done_reason":"stop","message":{"role":"assistant","content":"tra cứu.","thinking":"PRIVATE_REASONING"}}
+                """));
+        var webClient = WebClient.builder().exchangeFunction(request -> {
+            assertThat(request.url().toString()).isEqualTo(ollamaUrl + "/api/chat");
+            var mockRequest = new MockClientHttpRequest(request.method(), request.url());
+            return request.writeTo(mockRequest, ExchangeStrategies.withDefaults())
+                    .then(Mono.defer(mockRequest::getBodyAsString))
+                    .map(body -> {
+                        requestBodies.add(mapper.readTree(body));
+                        return ClientResponse.create(HttpStatus.OK)
+                                .header("Content-Type", MediaType.APPLICATION_NDJSON_VALUE)
+                                .body(modelReplies.removeFirst())
+                                .build();
+                    });
+        });
+        var ollamaModel = spy(OllamaChatModel.builder()
+                .ollamaApi(OllamaApi.builder()
+                        .baseUrl(ollamaUrl)
+                        .webClientBuilder(webClient)
+                        .build())
+                .options(configuredModelOptions)
+                .build());
+        var ollamaAdapter =
+                new SpringAiAdvisorModelAdapter(ollamaModel, tools, mapper, properties, modelCatalog, ragProperties);
+
+        assertThat(ollamaAdapter.answer(execution, List.of())).isEqualTo("Đã tra cứu.");
+        verify(tools).getAcademicProfile(execution);
+        assertThat(requestBodies).hasSize(2).allSatisfy(body -> {
+            assertThat(body.path("model").asString()).isEqualTo("qwen3:4b");
+            assertThat(body.path("stream").asBoolean()).isTrue();
+            assertThat(body.path("think").asBoolean()).isTrue();
+            assertThat(body.path("options").path("num_ctx").asInt()).isEqualTo(16384);
+            assertThat(body.path("format").isMissingNode()).isTrue();
+        });
+        assertThat(requestBodies.getFirst().path("tools").size()).isPositive();
+        var secondRoundMessages = requestBodies.getLast().path("messages");
+        assertThat(secondRoundMessages
+                        .path(2)
+                        .path("tool_calls")
+                        .path(0)
+                        .path("function")
+                        .path("name")
+                        .asString())
+                .isEqualTo("getAcademicProfile");
+        var prompts = ArgumentCaptor.forClass(Prompt.class);
+        verify(ollamaModel, times(2)).stream(prompts.capture());
+        // Spring AI giữ thinking trong metadata, OllamaApi chỉ gửi content và tool call của AssistantMessage.
+        var assistantMetadata =
+                prompts.getAllValues().getLast().getInstructions().get(2).getMetadata();
+        assertThat(assistantMetadata.get("thinking")).isEqualTo("Phân tích hồ sơ.");
+        assertThat(secondRoundMessages.path(3).path("role").asString()).isEqualTo("tool");
+        assertThat(eventNames).endsWith("tool.completed", "agent.synthesizing");
+    }
+
+    @Test
+    void previewsVisibleModelTextBeforeTheOllamaStreamFinishes() throws Exception {
+        var modelChunks = Sinks.many().unicast().<ChatResponse>onBackpressureBuffer();
+        when(model.stream(any(Prompt.class))).thenReturn(modelChunks.asFlux());
+        var answer = CompletableFuture.supplyAsync(() -> adapter.answer(execution, List.of()));
+        try {
+            modelChunks.emitNext(
+                    new ChatResponse(List.of(new Generation(new AssistantMessage("Đang tra cứu ")))),
+                    Sinks.EmitFailureHandler.FAIL_FAST);
+            var preview = previewFrames.poll(3, TimeUnit.SECONDS);
+            assertThat(preview).isNotNull();
+            assertThat(preview.data()).isEqualTo(Map.of("text", "Đang tra cứu ", "replace", false));
+            assertThat(answer).isNotDone();
+            modelChunks.emitNext(
+                    new ChatResponse(List.of(new Generation(new AssistantMessage("tài liệu.")))),
+                    Sinks.EmitFailureHandler.FAIL_FAST);
+        } finally {
+            modelChunks.tryEmitComplete();
+        }
+        assertThat(answer.get(3, TimeUnit.SECONDS)).isEqualTo("Đang tra cứu tài liệu.");
+    }
+
+    @Test
+    void redactsSplitSensitiveTextAndClearsTheDraftBeforeExecutingATool() {
+        when(model.stream(any(Prompt.class)))
+                .thenReturn(
+                        Flux.just(
+                                new ChatResponse(List.of(new Generation(new AssistantMessage("Email sv@")))),
+                                new ChatResponse(List.of(new Generation(new AssistantMessage("example.edu.vn ")))),
+                                responseWithTool("p1", "getAcademicProfile", "{}")),
+                        Flux.just(finalResponse()));
+
+        assertThat(adapter.answer(execution, List.of())).isEqualTo("Đã tra cứu.");
+        verify(tools).getAcademicProfile(execution);
+        assertThat(previewFrames)
+                .extracting(AdvisorEventResponse::data)
+                .containsSubsequence(
+                        Map.of("text", "Email ", "replace", false),
+                        Map.of("text", "[đã ẩn email] ", "replace", false),
+                        Map.of("text", "", "replace", true));
+    }
+
+    @Test
+    void frameworkKeepsToolCallsAndResultsAcrossMultipleModelCalls() {
+        var profileCall = AssistantMessage.builder()
+                .content("")
+                .toolCalls(List.of(new AssistantMessage.ToolCall("p1", "function", "getAcademicProfile", "{}")))
+                .build();
+        streamResponses(
+                new ChatResponse(List.of(new Generation(profileCall))),
+                responseWithTool("k1", "searchAcademicKnowledge", "{\"query\":\"Quy chế học lại?\"}"),
+                finalResponse());
+        when(tools.searchAcademicKnowledge(execution, "Quy chế học lại?")).thenReturn(List.of());
+
+        var history = List.of(new ConversationMessage("USER", "Quy chế học lại?"));
+        var answer = adapter.answer(execution, history);
+
+        assertThat(answer).isEqualTo("Đã tra cứu.");
+        verify(tools).getAcademicProfile(execution);
+        verify(tools).searchAcademicKnowledge(execution, "Quy chế học lại?");
+        var prompts = ArgumentCaptor.forClass(Prompt.class);
+        verify(model, times(3)).stream(prompts.capture());
+        assertThat(prompts.getAllValues().getFirst().getUserMessage().getText())
+                .contains("\"history\"", "\"role\":\"USER\"", "\"content\":\"Quy chế học lại?\"");
+        assertThat(prompts.getAllValues().get(1).getInstructions()).contains(profileCall);
+        var toolResponses = prompts.getAllValues().get(2).getInstructions().stream()
+                .filter(ToolResponseMessage.class::isInstance)
+                .map(ToolResponseMessage.class::cast)
+                .flatMap(message -> message.getResponses().stream())
+                .toList();
+        assertThat(toolResponses)
+                .extracting(ToolResponseMessage.ToolResponse::id)
+                .containsExactly("p1", "k1");
+        assertThat(eventNames)
+                .containsExactly(
+                        "tool.started",
+                        "tool.completed",
+                        "agent.synthesizing",
+                        "tool.started",
+                        "tool.completed",
+                        "agent.synthesizing");
+    }
+
+    @Test
+    void modelCannotSupplyStudentIdentityAsProfileArguments() {
+        streamResponses(responseWithTool("p1", "getAcademicProfile", "{\"studentId\":999}"), finalResponse());
+        adapter.answer(execution, List.of());
+        verifyNoInteractions(tools);
+        assertThat(eventNames).isEmpty();
+    }
+
+    @ParameterizedTest
+    @ValueSource(
+            strings = {
+                "{\"query\":null}",
+                "{\"query\":123}",
+                "{\"query\":true}",
+                "{\"query\":[]}",
+                "{\"query\":\" \"}",
+                "{\"query\":\"Quy chế\",\"studentId\":999}",
+                "[]"
+            })
+    void invalidKnowledgeArgumentsAreRejectedBeforeMethodBindingAndToolTrace(String arguments) {
+        streamResponses(responseWithTool("k1", "searchAcademicKnowledge", arguments), finalResponse());
+
+        assertThat(adapter.answer(execution, List.of())).isEqualTo("Đã tra cứu.");
+
+        verifyNoInteractions(tools);
+        assertThat(eventNames).isEmpty();
+        assertThat(execution.getStatus().toolCalls()).isZero();
+    }
+
+    @Test
+    void annotatedToolSchemasExposeOnlyBusinessArguments() {
+        streamResponses(finalResponse());
+
+        adapter.answer(execution, List.of());
+
+        var prompts = ArgumentCaptor.forClass(Prompt.class);
+        verify(model).stream(prompts.capture());
+        var callbacks = ((ToolCallingChatOptions) prompts.getValue().getOptions()).getToolCallbacks();
+        assertThat(callbacks)
+                .extracting(callback -> callback.getToolDefinition().name())
+                .containsExactlyInAnyOrder(
+                        "getAcademicProfile",
+                        "searchAcademicKnowledge",
+                        "solveGpaGoal",
+                        "analyzePrerequisiteImpact",
+                        "solveExamScore",
+                        "getAcademicProgress",
+                        "analyzeGraduationGoal");
+        var jsonMapper = JsonMapper.builder().build();
+        for (var callback : callbacks) {
+            var definition = callback.getToolDefinition();
+            var schema = jsonMapper.readTree(definition.inputSchema());
+            assertThat(definition.inputSchema()).doesNotContain("execution", "principal", "studentId", "userId");
+            if (definition.name().equals("getAcademicProfile")
+                    || definition.name().equals("getAcademicProgress")) {
+                assertThat(schema.get("properties").isEmpty()).isTrue();
+            } else if (definition.name().equals("solveGpaGoal")) {
+                assertThat(schema.get("properties").size()).isEqualTo(2);
+                assertThat(schema.at("/properties/conditionChanges/type").asString())
+                        .isEqualTo("array");
+                assertThat(schema.at("/properties/resetConditions/type").asString())
+                        .isEqualTo("boolean");
+            } else if (definition.name().equals("analyzePrerequisiteImpact")) {
+                assertThat(schema.get("properties").size()).isEqualTo(2);
+                assertThat(schema.at("/properties/courseReferences/type").asString())
+                        .isEqualTo("array");
+            } else if (definition.name().equals("analyzeGraduationGoal")) {
+                assertThat(schema.get("properties").size()).isEqualTo(3);
+                assertThat(schema.at("/properties/electiveCourseReferences/type")
+                                .asString())
+                        .isEqualTo("array");
+                assertThat(schema.at("/properties/electiveSelectionConfirmed/type")
+                                .asString())
+                        .isEqualTo("boolean");
+            } else if (definition.name().equals("solveExamScore")) {
+                assertThat(schema.get("properties").size()).isEqualTo(5);
+                assertThat(schema.at("/properties/resetInputs/type").asString()).isEqualTo("boolean");
+                assertThat(schema.get("required").toString()).doesNotContain("componentScore1", "componentScore2");
+            } else {
+                assertThat(schema.get("properties").size()).isEqualTo(1);
+                assertThat(schema.at("/properties/query/type").asString()).isEqualTo("string");
+                assertThat(schema.get("required").get(0).asString()).isEqualTo("query");
+            }
+        }
+    }
+
+    @Test
+    void newToolsRunThroughTheSameValidatedCallbacksAndTrace() {
+        streamResponses(
+                responseWithTool("p1", "getAcademicProgress", "{}"),
+                responseWithTool(
+                        "g1",
+                        "analyzeGraduationGoal",
+                        "{\"electiveCourseReferences\":[\"S2\"],\"electiveSelectionConfirmed\":true,\"resetPlan\":false}"),
+                finalResponse());
+        adapter.answer(execution, List.of());
+        verify(tools).getAcademicProgress(execution);
+        verify(tools).analyzeGraduationGoal(execution, List.of("S2"), true, false);
+        assertThat(eventNames)
+                .containsExactly(
+                        "tool.started",
+                        "tool.completed",
+                        "agent.synthesizing",
+                        "tool.started",
+                        "tool.completed",
+                        "agent.synthesizing");
+    }
+
+    @ParameterizedTest
+    @ValueSource(
+            strings = {
+                "{\"electiveCourseReferences\":[],\"electiveSelectionConfirmed\":\"true\",\"resetPlan\":false}",
+                "{\"electiveCourseReferences\":[],\"electiveSelectionConfirmed\":true,\"resetPlan\":false,\"studentId\":999}",
+                "{\"electiveCourseReferences\":[null],\"electiveSelectionConfirmed\":true,\"resetPlan\":false}"
+            })
+    void graduationToolRejectsForgedIdentityAndNonBooleanConfirmationBeforeExecution(String arguments) {
+        streamResponses(responseWithTool("g1", "analyzeGraduationGoal", arguments), finalResponse());
+        adapter.answer(execution, List.of());
+        verifyNoInteractions(tools);
+        assertThat(eventNames).isEmpty();
+    }
+
+    @Test
+    void annotatedProfileToolKeepsNumericNullAndTimestampValuesInItsJsonResponse() {
+        var observedAt = LocalDateTime.of(2026, 11, 27, 10, 0);
+        when(tools.getAcademicProfile(execution))
+                .thenReturn(new AdvisorAcademicProfileResponse(
+                        11L,
+                        "Học kỳ hiện tại",
+                        new BigDecimal("3.25"),
+                        null,
+                        60,
+                        120,
+                        18,
+                        new BigDecimal("3.20"),
+                        new BigDecimal("3.50"),
+                        6,
+                        0,
+                        true,
+                        null,
+                        observedAt));
+        streamResponses(responseWithTool("p1", "getAcademicProfile", "{}"), finalResponse());
+
+        adapter.answer(execution, List.of());
+
+        var prompts = ArgumentCaptor.forClass(Prompt.class);
+        verify(model, times(2)).stream(prompts.capture());
+        var profileResponse = prompts.getAllValues().getLast().getInstructions().stream()
+                .filter(ToolResponseMessage.class::isInstance)
+                .map(ToolResponseMessage.class::cast)
+                .flatMap(message -> message.getResponses().stream())
+                .findFirst()
+                .orElseThrow();
+        var profileJson = JsonMapper.builder().build().readTree(profileResponse.responseData());
+        assertThat(profileJson.isObject()).isTrue();
+        assertThat(profileJson.get("cumulativeGpa").isNumber()).isTrue();
+        assertThat(profileJson.get("cumulativeGpa").decimalValue()).isEqualByComparingTo("3.25");
+        assertThat(profileJson.get("currentSemesterGpa").isNull()).isTrue();
+        assertThat(profileJson.get("observedAt").asString()).isEqualTo("2026-11-27T10:00:00");
+        verify(tools).getAcademicProfile(execution);
+    }
+
+    @ParameterizedTest
+    @EnumSource(
+            value = ErrorCode.class,
+            names = {"UNAUTHENTICATED", "UNAUTHORIZED", "FIRST_LOGIN_REQUIRED"})
+    void authorizationFailureFromAnnotatedToolStopsTheAgentWithItsOriginalTraceCode(ErrorCode errorCode) {
+        when(tools.getAcademicProfile(execution)).thenThrow(new AiAssistantException(errorCode));
+        streamResponses(responseWithTool("p1", "getAcademicProfile", "{}"));
+
+        assertThatThrownBy(() -> adapter.answer(execution, List.of()))
+                .isInstanceOfSatisfying(AiAssistantException.class, exception -> assertThat(exception.getErrorCode())
+                        .isEqualTo(ErrorCode.UNAUTHENTICATED));
+
+        verify(model).stream(any(Prompt.class));
+        assertThat(eventNames).containsExactly("tool.started", "tool.failed");
+        assertThat(((Map<?, ?>) events.getLast().data()).get("code")).isEqualTo(errorCode.getCode());
+    }
+
+    @Test
+    void businessFailureFromAnnotatedToolKeepsItsOriginalCodeAndAllowsTheModelToContinue() {
+        var observedExecution = spy(execution);
+        when(tools.getAcademicProfile(observedExecution))
+                .thenThrow(new AiAssistantException(ErrorCode.ENROLLMENT_DATA_INCOMPLETE));
+        streamResponses(responseWithTool("p1", "getAcademicProfile", "{}"), finalResponse());
+
+        assertThat(adapter.answer(observedExecution, List.of())).isEqualTo("Đã tra cứu.");
+
+        var callOrder = inOrder(observedExecution, tools);
+        callOrder.verify(observedExecution).recordToolCallStarted("getAcademicProfile");
+        callOrder.verify(tools).getAcademicProfile(observedExecution);
+        assertThat(eventNames).containsExactly("tool.started", "tool.failed", "agent.synthesizing");
+        assertThat(((Map<?, ?>) events.get(1).data()).get("code"))
+                .isEqualTo(ErrorCode.ENROLLMENT_DATA_INCOMPLETE.getCode());
+        var prompts = ArgumentCaptor.forClass(Prompt.class);
+        verify(model, times(2)).stream(prompts.capture());
+        assertThat(prompts.getAllValues().getLast().getInstructions().stream()
+                        .filter(ToolResponseMessage.class::isInstance)
+                        .map(ToolResponseMessage.class::cast)
+                        .flatMap(message -> message.getResponses().stream())
+                        .findFirst()
+                        .orElseThrow()
+                        .responseData())
+                .contains("\"code\":" + ErrorCode.ENROLLMENT_DATA_INCOMPLETE.getCode());
+    }
+
+    @Test
+    void unknownToolNeverExecutesAnyBusinessService() {
+        streamResponses(responseWithTool("x1", "executeSql", "{}"));
+        assertThatThrownBy(() -> adapter.answer(execution, List.of())).isInstanceOf(AiAssistantException.class);
+        verifyNoInteractions(tools);
+    }
+
+    @Test
+    void repeatedCallsStopBeforeExceedingToolBudget() {
+        var observedExecution = spy(execution);
+        streamResponses(responseWithTool("p1", "getAcademicProfile", "{}"));
+        assertThatThrownBy(() -> adapter.answer(observedExecution, List.of()))
+                .isInstanceOf(AdvisorExecutionStoppedException.class);
+        verify(tools, times(2)).getAcademicProfile(observedExecution);
+        verify(observedExecution, times(2)).recordToolCallStarted("getAcademicProfile");
+        verify(model, times(3)).stream(any(Prompt.class));
+        assertThat(observedExecution.getStatus().state()).isEqualTo(AdvisorRequestState.LIMIT_REACHED);
+        assertThat(eventNames.getLast()).isEqualTo("agent.limit_reached");
+    }
+
+    @Test
+    void cancellationDuringModelCallDiscardsLateToolCalls() {
+        when(model.stream(any(Prompt.class))).thenAnswer(invocation -> {
+            execution.cancel("USER_REQUEST");
+            return Flux.just(responseWithTool("p1", "getAcademicProfile", "{}"));
+        });
+        assertThatThrownBy(() -> adapter.answer(execution, List.of()))
+                .isInstanceOf(AdvisorExecutionStoppedException.class);
+        verifyNoInteractions(tools);
+        assertThat(eventNames).containsExactly("agent.cancelled");
+    }
+
+    @Test
+    void cancellationDuringAnnotatedToolDiscardsItsLateResponse() {
+        streamResponses(responseWithTool("p1", "getAcademicProfile", "{}"));
+        when(tools.getAcademicProfile(execution)).thenAnswer(invocation -> {
+            execution.cancel("USER_REQUEST");
+            return null;
+        });
+
+        assertThatThrownBy(() -> adapter.answer(execution, List.of()))
+                .isInstanceOf(AdvisorExecutionStoppedException.class);
+
+        verify(model).stream(any(Prompt.class));
+        assertThat(eventNames).containsExactly("tool.started", "agent.cancelled");
+    }
+
+    @Test
+    void ollamaThinkingMetadataIsNotParsedOrReturnedAsAnswer() {
+        var finalMessage = AssistantMessage.builder()
+                .content("Xin chào")
+                .properties(Map.of("thinking", "PRIVATE_REASONING"))
+                .build();
+        streamResponses(new ChatResponse(List.of(new Generation(finalMessage))));
+        assertThat(adapter.answer(execution, List.of())).isEqualTo("Xin chào");
+    }
+
+    @Test
+    void lastModelCallDoesNotAdvertiseFurtherTools() {
+        properties.setMaximumModelCalls(2);
+        streamResponses(responseWithTool("p1", "getAcademicProfile", "{}"), finalResponse());
+        adapter.answer(execution, List.of());
+        var prompts = ArgumentCaptor.forClass(Prompt.class);
+        verify(model, times(2)).stream(prompts.capture());
+        assertThat(prompts.getAllValues()).allSatisfy(prompt -> {
+            var requestOptions = (OllamaChatOptions) prompt.getOptions();
+            assertThat(requestOptions.getModel()).isEqualTo(execution.getChatModel());
+            assertThat(requestOptions.getThinkOption()).isEqualTo(ThinkBoolean.ENABLED);
+            assertThat(requestOptions.getFormat()).isNull();
+        });
+        assertThat(((OllamaChatOptions) prompts.getAllValues().getLast().getOptions()).getToolCallbacks())
+                .isEmpty();
+        assertThat(configuredModelOptions.getToolCallbacks()).containsExactly(configuredDefaultTool);
+    }
+
+    private ChatResponse responseWithTool(String id, String name, String arguments) {
+        return new ChatResponse(List.of(new Generation(AssistantMessage.builder()
+                .content("")
+                .toolCalls(List.of(new AssistantMessage.ToolCall(id, "function", name, arguments)))
+                .build())));
+    }
+
+    @Test
+    void simulationCommentUsesItsOwnPromptWithoutToolsOrConversationHistory() {
+        properties.setSimulationCommentPrompt("Chỉ nhận xét định tính cho popup.");
+        properties.setThinkDefault(true);
+        when(model.call(any(Prompt.class)))
+                .thenReturn(new ChatResponse(List.of(new Generation(
+                        new AssistantMessage("Hãy cân nhắc bộ giả định theo kế hoạch học tập của bạn.")))));
+        assertThat(adapter.commentOnSimulation("{\"semesterGpa\":3.25}"))
+                .isEqualTo("Hãy cân nhắc bộ giả định theo kế hoạch học tập của bạn.");
+        var prompts = ArgumentCaptor.forClass(Prompt.class);
+        verify(model).call(prompts.capture());
+        assertThat(prompts.getValue().getSystemMessage().getText()).isEqualTo("Chỉ nhận xét định tính cho popup.");
+        assertThat(prompts.getValue().getOptions())
+                .isInstanceOf(OllamaChatOptions.class)
+                .isNotSameAs(configuredModelOptions);
+        var requestOptions = (OllamaChatOptions) prompts.getValue().getOptions();
+        assertThat(requestOptions.getModel()).isEqualTo(properties.getDefaultChatModel());
+        assertThat(requestOptions.getThinkOption()).isEqualTo(ThinkBoolean.DISABLED);
+        assertThat(requestOptions.getFormat()).isNull();
+        assertThat(requestOptions.getTemperature()).isEqualTo(0.0);
+        assertThat(requestOptions.getMaxTokens()).isEqualTo(properties.getMaximumOutputTokens());
+        assertThat(requestOptions.getToolCallbacks()).isEmpty();
+        assertThat(configuredModelOptions.getTemperature()).isEqualTo(0.7);
+        assertThat(configuredModelOptions.getMaxTokens()).isEqualTo(4096);
+        assertThat(configuredModelOptions.getToolCallbacks()).containsExactly(configuredDefaultTool);
+        verifyNoInteractions(tools);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"GPA sẽ là 9.99.", "<script>test</script>", "```json\n{}\n```", " "})
+    void simulationCommentRejectsUnverifiedNumbersOrMarkup(String comment) {
+        properties.setSimulationCommentPrompt("Chỉ nhận xét định tính cho popup.");
+        when(model.call(any(Prompt.class)))
+                .thenReturn(new ChatResponse(List.of(new Generation(new AssistantMessage(comment)))));
+        assertThatThrownBy(() -> adapter.commentOnSimulation("{}")).isInstanceOf(AiAssistantException.class);
+    }
+
+    @Test
+    void capturesOllamaUsageEvenWhenChatWasCancelledWhileTheModelWasRunning() {
+        var observedExecution = spy(execution);
+        var totalDuration = Duration.ofMillis(1200);
+        var evalDuration = Duration.ofMillis(600);
+        var response = new ChatResponse(
+                finalResponse().getResults(),
+                ChatResponseMetadata.builder()
+                        .usage(new DefaultUsage(20, 7))
+                        .keyValue("total-duration", totalDuration)
+                        .keyValue("eval-duration", evalDuration)
+                        .build());
+        when(model.stream(any(Prompt.class))).thenAnswer(invocation -> {
+            observedExecution.cancel("USER_REQUEST");
+            return Flux.just(response);
+        });
+
+        assertThatThrownBy(() -> adapter.answer(observedExecution, List.of()))
+                .isInstanceOf(AdvisorExecutionStoppedException.class);
+
+        verify(observedExecution).recordModelUsage(new ModelUsage(20, 7, totalDuration, evalDuration));
+    }
+
+    @Test
+    void recordsWrappedModelTransportTimeoutAndPropagatesTheFailure() {
+        var observedExecution = spy(execution);
+        var failure = new IllegalStateException("Không gọi được model", new SocketTimeoutException());
+        when(model.stream(any(Prompt.class))).thenThrow(failure);
+
+        assertThatThrownBy(() -> adapter.answer(observedExecution, List.of())).isSameAs(failure);
+
+        verify(observedExecution).recordModelTimeout();
+    }
+
+    private ChatResponse finalResponse() {
+        return new ChatResponse(List.of(new Generation(new AssistantMessage("Đã tra cứu."))));
+    }
+
+    @Test
+    void rejectsABlankFinalAnswerWithoutCallingTheModelAgain() {
+        streamResponses(new ChatResponse(List.of(new Generation(new AssistantMessage(" ")))));
+
+        assertThatThrownBy(() -> adapter.answer(execution, List.of()))
+                .isInstanceOfSatisfying(AiAssistantException.class, exception -> assertThat(exception.getErrorCode())
+                        .isEqualTo(ErrorCode.AI_SERVICE_UNAVAILABLE));
+        verify(model).stream(any(Prompt.class));
+    }
+
+    @Test
+    void annotatedGpaToolReceivesAllConditionsAndEmitsActualExecutionTrace() {
+        streamResponses(
+                responseWithTool(
+                        "g1",
+                        "solveGpaGoal",
+                        """
+                {"conditionChanges":[
+                  {"courseReference":" X ","comparison":"EXACT","gradeLetter":"b"},
+                  {"courseReference":"Y","comparison":"AT_MOST","gradeLetter":"C"}
+                ],"resetConditions":false}
+                """),
+                finalResponse());
+        adapter.answer(execution, List.of());
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<List<CourseGradeConditionRequest>> conditions = ArgumentCaptor.forClass(List.class);
+        verify(tools).solveGpaGoal(eq(execution), conditions.capture(), eq(false));
+        assertThat(conditions.getValue())
+                .containsExactly(
+                        new CourseGradeConditionRequest("X", null, CourseGradeComparison.EXACT, "B"),
+                        new CourseGradeConditionRequest("Y", null, CourseGradeComparison.AT_MOST, "C"));
+        assertThat(eventNames).containsExactly("tool.started", "tool.completed", "agent.synthesizing");
+        assertThat(((Map<?, ?>) events.getFirst().data()).get("toolName")).isEqualTo("solveGpaGoal");
+    }
+
+    @ParameterizedTest
+    @ValueSource(
+            strings = {
+                "{\"conditionChanges\":[],\"resetConditions\":false,\"studentId\":99}",
+                "{\"conditionChanges\":[],\"resetConditions\":\"false\"}",
+                "{\"conditionChanges\":[{\"enrollmentId\":1.5,\"comparison\":\"EXACT\",\"gradeLetter\":\"B\"}],\"resetConditions\":false}",
+                "{\"conditionChanges\":[{\"courseReference\":\"X\",\"comparison\":\"EXACT\",\"gradeLetter\":\"B\",\"semesterId\":1}],\"resetConditions\":false}"
+            })
+    void invalidGpaArgumentsNeverExecuteTheToolOrEmitAFakeStartedEvent(String arguments) {
+        streamResponses(responseWithTool("g1", "solveGpaGoal", arguments), finalResponse());
+        adapter.answer(execution, List.of());
+        verifyNoInteractions(tools);
+        assertThat(eventNames).isEmpty();
+    }
+
+    @Test
+    void examToolBindsDecimalScoresAndLeavesMissingFollowUpInputsNull() {
+        streamResponses(
+                responseWithTool(
+                        "e1",
+                        "solveExamScore",
+                        """
+                        {"subjectName":" Giải tích 1 ","componentScore1":8,"componentScore2":7.25,
+                         "targetGradeLetter":"A","resetInputs":true}
+                        """),
+                responseWithTool("e2", "solveExamScore", "{\"componentScore2\":0,\"resetInputs\":false}"),
+                finalResponse());
+
+        adapter.answer(execution, List.of());
+
+        verify(tools)
+                .solveExamScore(
+                        eq(execution),
+                        eq("Giải tích 1"),
+                        eq(new BigDecimal("8")),
+                        eq(new BigDecimal("7.25")),
+                        eq("A"),
+                        eq(true));
+        verify(tools).solveExamScore(execution, null, null, BigDecimal.ZERO, null, false);
+        assertThat(eventNames)
+                .containsExactly(
+                        "tool.started",
+                        "tool.completed",
+                        "agent.synthesizing",
+                        "tool.started",
+                        "tool.completed",
+                        "agent.synthesizing");
+    }
+
+    @Test
+    void prerequisiteToolBindsMultipleSubjectReferencesWithoutAcceptingStudentIdentity() {
+        streamResponses(
+                responseWithTool(
+                        "p1",
+                        "analyzePrerequisiteImpact",
+                        """
+                {"scope":"COURSE_IMPACT","courseReferences":[" GT1 ","Vật lý 1"]}
+                """),
+                finalResponse());
+
+        adapter.answer(execution, List.of());
+
+        verify(tools)
+                .analyzePrerequisiteImpact(
+                        execution, PrerequisiteAnalysisScope.COURSE_IMPACT, List.of("GT1", "Vật lý 1"));
+        assertThat(eventNames).containsExactly("tool.started", "tool.completed", "agent.synthesizing");
+    }
+
+    @ParameterizedTest
+    @ValueSource(
+            strings = {
+                "{\"resetInputs\":false,\"studentId\":99}",
+                "{\"componentScore1\":\"8\",\"resetInputs\":false}",
+                "{\"componentScore2\":true,\"resetInputs\":false}",
+                "{\"componentScore1\":8}",
+                "{\"subjectName\":[],\"resetInputs\":false}",
+                "{\"resetInputs\":\"false\"}"
+            })
+    void invalidExamArgumentsDoNotInvokeTheToolOrEmitAnExecutionTrace(String arguments) {
+        streamResponses(responseWithTool("e1", "solveExamScore", arguments), finalResponse());
+        adapter.answer(execution, List.of());
+        verifyNoInteractions(tools);
+        assertThat(eventNames).isEmpty();
+    }
+
+    @ParameterizedTest
+    @ValueSource(
+            strings = {
+                "{\"scope\":\"COURSE_IMPACT\",\"courseReferences\":[99]}",
+                "{\"scope\":\"SEMESTER_OVERVIEW\",\"courseReferences\":[\"X\"]}",
+                "{\"scope\":\"COURSE_IMPACT\",\"courseReferences\":[],\"semesterId\":99}",
+                "{\"scope\":\"UNKNOWN\",\"courseReferences\":[]}",
+                "{\"scope\":\"COURSE_IMPACT\",\"courseReferences\":[\" \"]}"
+            })
+    void invalidPrerequisiteArgumentsDoNotInvokeTheToolOrEmitAnExecutionTrace(String arguments) {
+        streamResponses(responseWithTool("p1", "analyzePrerequisiteImpact", arguments), finalResponse());
+        adapter.answer(execution, List.of());
+        verifyNoInteractions(tools);
+        assertThat(eventNames).isEmpty();
+    }
+
+    @Test
+    void reopenedConversationPinsTypedInputsAndCurrentToolResponseUsesACompactSummary() {
+        var priorExam = MinimumExamScoreResponse.builder()
+                .status(MinimumExamScoreStatus.SOLVED)
+                .subjectName("Giải tích 1")
+                .componentScore1(new BigDecimal("8"))
+                .componentScore2(new BigDecimal("7"))
+                .targetGradeLetter("A")
+                .calculatedAt(LocalDateTime.now(clock))
+                .build();
+        var priorPrerequisites = PrerequisiteImpactResponse.builder()
+                .status(PrerequisiteAnalysisStatus.COMPLETED)
+                .scope(PrerequisiteAnalysisScope.COURSE_IMPACT)
+                .courseReferences(List.of("GT1"))
+                .pendingCourseReferences(List.of())
+                .courses(List.of())
+                .calculatedAt(LocalDateTime.now(clock))
+                .build();
+        execution = new AdvisorChatExecution(
+                UUID.randomUUID(),
+                7L,
+                execution.getPrincipal(),
+                "TP2 là 8 thì sao?",
+                new ChatHistoryService.ConversationContext(3L, 11L, List.of(), null, priorPrerequisites, priorExam),
+                "qwen3:8b",
+                false,
+                properties,
+                counter,
+                clock);
+        var newExam = MinimumExamScoreResponse.builder()
+                .status(MinimumExamScoreStatus.SOLVED)
+                .subjectName("Giải tích 1")
+                .componentScore1(new BigDecimal("8"))
+                .componentScore2(new BigDecimal("8"))
+                .targetGradeLetter("A")
+                .minimumExamScore(new BigDecimal("8.643"))
+                .calculatedAt(LocalDateTime.now(clock))
+                .build();
+        when(tools.solveExamScore(execution, null, null, new BigDecimal("8"), null, false))
+                .thenAnswer(invocation -> {
+                    execution.recordExamScore(newExam);
+                    return newExam;
+                });
+        streamResponses(
+                responseWithTool("e1", "solveExamScore", "{\"componentScore2\":8,\"resetInputs\":false}"),
+                finalResponse());
+
+        adapter.answer(execution, List.of());
+
+        var prompts = ArgumentCaptor.forClass(Prompt.class);
+        verify(model, times(2)).stream(prompts.capture());
+        var jsonMapper = JsonMapper.builder().build();
+        var initial = jsonMapper.readTree(
+                prompts.getAllValues().getFirst().getUserMessage().getText());
+        assertThat(initial.at("/historicalExamContext/componentScore2").intValue())
+                .isEqualTo(7);
+        assertThat(initial.at("/historicalPrerequisiteContext/courseReferences/0")
+                        .asString())
+                .isEqualTo("GT1");
+        var toolResponse = prompts.getAllValues().getLast().getInstructions().stream()
+                .filter(ToolResponseMessage.class::isInstance)
+                .map(ToolResponseMessage.class::cast)
+                .flatMap(message -> message.getResponses().stream())
+                .findFirst()
+                .orElseThrow();
+        var summary = jsonMapper.readTree(toolResponse.responseData());
+        assertThat(summary.get("minimumExamScore").decimalValue()).isEqualByComparingTo("8.643");
+        assertThat(summary.has("gradeScale")).isFalse();
+        assertThat(execution.getExamScore()).isSameAs(newExam);
+    }
+}
