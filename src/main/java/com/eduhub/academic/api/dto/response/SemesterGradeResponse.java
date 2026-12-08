@@ -1,0 +1,16 @@
+package com.eduhub.academic.api.dto.response;
+
+import com.eduhub.enrollment.api.dto.response.EnrollmentResponse;
+import java.math.BigDecimal;
+import java.util.List;
+import lombok.Builder;
+import lombok.Data;
+
+@Data
+@Builder
+public class SemesterGradeResponse {
+    private String semesterCode;
+    private BigDecimal semesterGpa;
+    private int credits;
+    private List<EnrollmentResponse> courses;
+}

@@ -1,0 +1,23 @@
+package com.eduhub.people.api.dto.response;
+
+import com.eduhub.curriculum.domain.enums.TrainingType;
+import com.eduhub.people.domain.enums.StudentActivityStatus;
+import java.math.BigDecimal;
+
+/** Hồ sơ tối thiểu để đọc học vụ; không chứa thông tin liên hệ hoặc giấy tờ định danh. */
+public record StudentAcademicProfileResponse(
+        Long studentId,
+        String studentCode,
+        String fullName,
+        Long majorId,
+        String majorName,
+        Long cohortId,
+        String cohortCode,
+        String className,
+        TrainingType trainingType,
+        Integer admissionYear,
+        StudentActivityStatus activityStatus,
+        BigDecimal targetGpa,
+        BigDecimal semesterTargetGpa,
+        String academicWarningStatus,
+        String academicWarningReason) {}
