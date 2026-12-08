@@ -22,15 +22,14 @@ import com.eduhub.people.application.facade.PeopleFacade;
 import com.eduhub.shared.config.TimeConfig;
 import com.eduhub.shared.exception.ErrorCode;
 import com.eduhub.shared.systemconfig.SystemConfigTestData;
+import com.eduhub.shared.systemconfig.application.service.SystemConfigService;
+import com.eduhub.shared.systemconfig.domain.enums.SystemConfigKey;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Optional;
-
-import com.eduhub.shared.systemconfig.application.service.SystemConfigService;
-import com.eduhub.shared.systemconfig.domain.enums.SystemConfigKey;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -60,8 +59,7 @@ class AuthApplicationServiceTest {
     private final PlatformTransactionManager transactionManager = mock(PlatformTransactionManager.class);
     private final PasswordEncoder passwordEncoder = spy(new BCryptPasswordEncoder(4));
     private final AuthenticationManager authenticationManager = mock(AuthenticationManager.class);
-    private final SystemConfigService systemConfigService =
-            SystemConfigTestData.configuredService();
+    private final SystemConfigService systemConfigService = SystemConfigTestData.configuredService();
     private final AuthApplicationService service = new AuthApplicationService(
             users,
             refreshTokens,
@@ -530,12 +528,8 @@ class AuthApplicationServiceTest {
         assertThat(account.getLockedUntil()).isNull();
         when(systemConfigService.getSnapshot())
                 .thenReturn(SystemConfigTestData.snapshot(java.util.Map.of(
-                        SystemConfigKey
-                                        .AUTHENTICATION_MAXIMUM_FAILED_LOGINS,
-                                "2",
-                        SystemConfigKey
-                                        .AUTHENTICATION_TEMPORARY_LOCK_DURATION,
-                                "5m")));
+                        SystemConfigKey.AUTHENTICATION_MAXIMUM_FAILED_LOGINS, "2",
+                        SystemConfigKey.AUTHENTICATION_TEMPORARY_LOCK_DURATION, "5m")));
         assertThatThrownBy(() -> service.changePassword(authenticatedJwt, passwordChange("wrong", "NextPass2!")))
                 .isInstanceOf(IdentityAuthenticationException.class);
         assertThat(account.getFailedLoginCount()).isEqualTo(2);
@@ -546,9 +540,8 @@ class AuthApplicationServiceTest {
     void usesCurrentPasswordMinimumForEachChangeWithoutRecreatingPolicy() {
         User account = allowPasswordChange();
         when(systemConfigService.getSnapshot())
-                .thenReturn(SystemConfigTestData.snapshot(java.util.Map.of(
-                        SystemConfigKey.PASSWORD_MINIMUM_LENGTH,
-                        "12")));
+                .thenReturn(
+                        SystemConfigTestData.snapshot(java.util.Map.of(SystemConfigKey.PASSWORD_MINIMUM_LENGTH, "12")));
         assertThatThrownBy(
                         () -> service.changePassword(authenticatedJwt, passwordChange("CurrentPass1!", "NextPass2!")))
                 .isInstanceOf(PasswordValidationException.class);

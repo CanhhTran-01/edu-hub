@@ -4,8 +4,8 @@ import static org.mockito.Mockito.*;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
-import com.eduhub.academic.api.dto.response.StudentTranscriptResponse;
 import com.eduhub.academic.api.dto.response.*;
+import com.eduhub.academic.api.dto.response.StudentTranscriptResponse;
 import com.eduhub.academic.api.dto.response.StudentTranscriptResponse.*;
 import com.eduhub.academic.api.exception.StudentAcademicExceptionHandler;
 import com.eduhub.academic.application.exception.StudentAcademicException;
@@ -14,13 +14,12 @@ import com.eduhub.scheduling.api.dto.response.SemesterResponse;
 import com.eduhub.shared.common.ApiResponseFactory;
 import com.eduhub.shared.config.TimeConfig;
 import com.eduhub.shared.exception.*;
+import com.eduhub.shared.exception.ErrorCode;
+import com.eduhub.shared.exception.GlobalExceptionHandler;
 import java.math.BigDecimal;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.List;
-
-import com.eduhub.shared.exception.ErrorCode;
-import com.eduhub.shared.exception.GlobalExceptionHandler;
 import org.junit.jupiter.api.*;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.oauth2.jwt.Jwt;

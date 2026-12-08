@@ -17,11 +17,13 @@ import com.eduhub.scheduling.domain.enums.ModuleClassStatus;
 import com.eduhub.scheduling.domain.enums.SemesterStatus;
 import com.eduhub.scheduling.domain.model.ClassSchedule;
 import com.eduhub.scheduling.domain.model.ModuleClass;
-import com.eduhub.scheduling.domain.model.Semester;
 import com.eduhub.scheduling.domain.model.Room;
-import com.eduhub.scheduling.domain.repository.ModuleClassRepository;
+import com.eduhub.scheduling.domain.model.Semester;
 import com.eduhub.scheduling.domain.repository.ClassScheduleRepository;
+import com.eduhub.scheduling.domain.repository.ModuleClassRepository;
 import com.eduhub.scheduling.domain.repository.SemesterRepository;
+import com.eduhub.scheduling.domain.repository.TimetablePlanRepository;
+import com.eduhub.scheduling.infrastructure.persistence.TimetablePlanCodec;
 import com.eduhub.shared.config.TimeConfig;
 import com.eduhub.shared.exception.BaseException;
 import com.eduhub.shared.exception.ErrorCode;
@@ -31,9 +33,6 @@ import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Optional;
-
-import com.eduhub.scheduling.domain.repository.TimetablePlanRepository;
-import com.eduhub.scheduling.infrastructure.persistence.TimetablePlanCodec;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -322,9 +321,7 @@ class SemesterApplicationServiceTest {
                 .startDate(LocalDate.parse("2026-12-30"))
                 .endDate(LocalDate.parse("2026-12-30"))
                 .build();
-        when(classScheduleRepository.findAll(
-                        ArgumentMatchers.<Specification<ClassSchedule>>any(),
-                        any(Sort.class)))
+        when(classScheduleRepository.findAll(ArgumentMatchers.<Specification<ClassSchedule>>any(), any(Sort.class)))
                 .thenReturn(List.of(schedule));
         var request = validUpdate();
         request.setEndDate(LocalDate.parse("2026-12-01"));

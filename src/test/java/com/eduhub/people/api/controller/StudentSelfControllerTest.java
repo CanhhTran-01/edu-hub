@@ -61,8 +61,7 @@ class StudentSelfControllerTest {
                                 apiResponseFactory,
                                 studentApplicationService,
                                 studentAdminUpdateService,
-                                org.mockito.Mockito.mock(
-                                        StudentCreationService.class)))
+                                org.mockito.Mockito.mock(StudentCreationService.class)))
                 .setCustomArgumentResolvers(new AuthenticationPrincipalArgumentResolver())
                 .setControllerAdvice(
                         new StudentProfileExceptionHandler(apiResponseFactory),

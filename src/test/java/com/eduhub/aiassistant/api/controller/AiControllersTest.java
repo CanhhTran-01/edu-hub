@@ -8,15 +8,13 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import com.eduhub.aiassistant.api.dto.request.*;
 import com.eduhub.aiassistant.api.dto.response.*;
+import com.eduhub.aiassistant.api.exception.AiAssistantExceptionHandler;
+import com.eduhub.aiassistant.application.exception.AiAssistantException;
+import com.eduhub.aiassistant.application.service.*;
 import com.eduhub.aiassistant.application.service.AdvisorChatExecution;
 import com.eduhub.aiassistant.application.service.AiAdvisorChatService;
 import com.eduhub.aiassistant.application.service.ChatHistoryService;
 import com.eduhub.aiassistant.application.service.KnowledgeSourceService;
-import com.eduhub.aiassistant.api.dto.request.*;
-import com.eduhub.aiassistant.api.dto.response.*;
-import com.eduhub.aiassistant.api.exception.AiAssistantExceptionHandler;
-import com.eduhub.aiassistant.application.exception.AiAssistantException;
-import com.eduhub.aiassistant.application.service.*;
 import com.eduhub.aiassistant.domain.enums.AdvisorRequestState;
 import com.eduhub.aiassistant.domain.enums.ChatMessageRole;
 import com.eduhub.aiassistant.domain.enums.KnowledgeSourceStatus;
@@ -25,14 +23,13 @@ import com.eduhub.aiassistant.infrastructure.config.AiAdvisorProperties;
 import com.eduhub.shared.common.ApiResponseFactory;
 import com.eduhub.shared.common.PageResponse;
 import com.eduhub.shared.exception.*;
+import com.eduhub.shared.exception.ErrorCode;
+import com.eduhub.shared.exception.GlobalExceptionHandler;
 import java.nio.charset.StandardCharsets;
 import java.time.*;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
-
-import com.eduhub.shared.exception.ErrorCode;
-import com.eduhub.shared.exception.GlobalExceptionHandler;
 import org.junit.jupiter.api.*;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;

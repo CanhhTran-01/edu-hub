@@ -1,7 +1,6 @@
 package com.eduhub.curriculum.application.facade;
 
 import com.eduhub.curriculum.api.dto.response.*;
-import com.eduhub.curriculum.api.dto.response.*;
 import com.eduhub.curriculum.domain.enums.TrainingType;
 import java.util.List;
 import java.util.Optional;

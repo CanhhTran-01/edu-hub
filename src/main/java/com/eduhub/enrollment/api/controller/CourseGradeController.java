@@ -7,11 +7,10 @@ import com.eduhub.enrollment.api.dto.request.UpdateCourseGradeRequest;
 import com.eduhub.enrollment.api.dto.response.CourseGradeResponse;
 import com.eduhub.enrollment.application.service.CourseGradeService;
 import com.eduhub.shared.common.*;
-import java.util.List;
-
 import com.eduhub.shared.common.ApiResponse;
 import com.eduhub.shared.common.ApiResponseFactory;
 import com.eduhub.shared.common.PageResponse;
+import java.util.List;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.*;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;

@@ -1,11 +1,11 @@
 package com.eduhub.curriculum.application.service;
 
-import com.eduhub.curriculum.api.dto.response.StudentCurriculumResponse;
-import com.eduhub.curriculum.api.dto.response.SubjectPrerequisitesResponse;
-import com.eduhub.curriculum.api.dto.response.SubjectSimpleResponse;
 import com.eduhub.curriculum.api.dto.response.*;
 import com.eduhub.curriculum.api.dto.response.CurriculumSubjectResponse;
+import com.eduhub.curriculum.api.dto.response.StudentCurriculumResponse;
 import com.eduhub.curriculum.api.dto.response.StudentCurriculumResponse.*;
+import com.eduhub.curriculum.api.dto.response.SubjectPrerequisitesResponse;
+import com.eduhub.curriculum.api.dto.response.SubjectSimpleResponse;
 import com.eduhub.curriculum.application.exception.StudentCurriculumException;
 import com.eduhub.curriculum.application.facade.CurriculumFacade;
 import com.eduhub.curriculum.domain.enums.TrainingType;

@@ -3,14 +3,17 @@ package com.eduhub.enrollment.application.service;
 import com.eduhub.enrollment.api.dto.request.MinimumExamScoreRequest;
 import com.eduhub.enrollment.api.dto.response.CourseGradeScaleResponse;
 import com.eduhub.enrollment.api.dto.response.MinimumExamScoreResponse;
+import com.eduhub.enrollment.api.dto.response.MinimumExamScoreResponse.GradeThresholdResponse;
 import com.eduhub.enrollment.domain.enums.MinimumExamScoreStatus;
 import com.eduhub.enrollment.domain.policy.CourseGradePolicy;
 import com.eduhub.enrollment.domain.policy.MinimumExamScorePolicy;
 import com.eduhub.enrollment.domain.policy.ProcessScorePolicy;
 import com.eduhub.enrollment.infrastructure.config.CourseGradeSettings;
 import com.eduhub.shared.common.TextsNormalizer;
+import java.math.BigDecimal;
 import java.time.Clock;
 import java.time.LocalDateTime;
+import java.util.List;
 import java.util.stream.Collectors;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
@@ -24,25 +27,13 @@ public class MinimumExamScoreService {
 
     public MinimumExamScoreResponse solveMinimumExamScore(MinimumExamScoreRequest request) {
         var response = MinimumExamScoreResponse.builder().calculatedAt(LocalDateTime.now(clock));
-        if (request == null) return clarification(response, "Hãy điền tên môn, TP1, TP2 và mức điểm chữ muốn đạt.");
-        String subjectName = TextsNormalizer.normalizeOptionalText(request.subjectName());
+        if (request == null) return clarification(response, "Hãy điền điểm TP1 và TP2.");
         String targetLetter = TextsNormalizer.normalizeKey(request.targetGradeLetter());
-        response.subjectName(subjectName)
-                .componentScore1(request.componentScore1())
+        response.componentScore1(request.componentScore1())
                 .componentScore2(request.componentScore2())
                 .targetGradeLetter(targetLetter.isEmpty() ? null : targetLetter);
-        if (subjectName == null
-                || subjectName.contains("...")
-                || subjectName.contains("…")
-                || request.componentScore1() == null
-                || request.componentScore2() == null
-                || targetLetter.isEmpty()
-                || targetLetter.contains("...")
-                || targetLetter.contains("…"))
-            return clarification(
-                    response,
-                    "Hãy điền đủ tên môn, TP1, TP2 và điểm chữ mục tiêu; không để lại dấu ... trong mẫu câu.");
-        if (subjectName.length() > 255) return clarification(response, "Tên môn không được vượt quá 255 ký tự.");
+        if (request.componentScore1() == null || request.componentScore2() == null)
+            return clarification(response, "Hãy điền đủ điểm TP1 và TP2.");
         if (!ProcessScorePolicy.isValidComponentScore(request.componentScore1())
                 || !ProcessScorePolicy.isValidComponentScore(request.componentScore2()))
             return clarification(
@@ -52,6 +43,8 @@ public class MinimumExamScoreService {
                 .map(band -> new CourseGradeScaleResponse.GradeBandResponse(
                         band.minimumScore(), band.letter(), band.gradePoint()))
                 .toList()));
+        if (targetLetter.isEmpty()) return solveGradeThresholds(request, scale, response);
+
         var target = scale.stream()
                 .filter(band -> band.letter().equals(targetLetter))
                 .findFirst()
@@ -80,6 +73,35 @@ public class MinimumExamScoreService {
                 .achievedGradeLetter(calculation.achievedGrade().letter())
                 .message(
                         "Đã tính và kiểm tra điểm thi tối thiểu theo bước 0,001. Đây là phép tính thử từ điểm bạn nhập.")
+                .build();
+    }
+
+    private MinimumExamScoreResponse solveGradeThresholds(
+            MinimumExamScoreRequest request,
+            List<CourseGradePolicy.GradeBand> scale,
+            MinimumExamScoreResponse.MinimumExamScoreResponseBuilder response) {
+        // Cùng một phép tính cho từng ngưỡng để kết quả bảng và kết quả hỏi riêng có cùng cách làm tròn.
+        var thresholds = scale.reversed().stream()
+                .map(band -> {
+                    var calculation = MinimumExamScorePolicy.solve(
+                            request.componentScore1(), request.componentScore2(), band.letter(), scale);
+                    return new GradeThresholdResponse(
+                            band.letter(),
+                            band.minimumScore(),
+                            calculation.reachable(),
+                            calculation.minimumExamScore(),
+                            calculation.minimumExamScoreTwoDecimals());
+                })
+                .toList();
+        var processScore =
+                ProcessScorePolicy.calculateProcessScore(request.componentScore1(), request.componentScore2());
+        var maximumGrade = CourseGradePolicy.calculateGrade(processScore, BigDecimal.TEN, scale);
+        return response.status(MinimumExamScoreStatus.SOLVED)
+                .processScore(processScore)
+                .maximumCourseScore10(maximumGrade.score10())
+                .maximumGradeLetter(maximumGrade.letter())
+                .gradeThresholds(thresholds)
+                .message("Điểm thi tối thiểu để đạt từng mức điểm chữ từ TP1 và TP2 đã nhập.")
                 .build();
     }
 

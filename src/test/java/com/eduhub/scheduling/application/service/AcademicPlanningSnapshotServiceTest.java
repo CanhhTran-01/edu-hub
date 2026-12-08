@@ -53,9 +53,7 @@ class AcademicPlanningSnapshotServiceTest {
                         new CurriculumAssignmentResponse(10L, "CQ", 3L, 4L, TrainingType.CHINH_QUY),
                         new CurriculumAssignmentResponse(11L, "LT", 3L, 4L, TrainingType.LIEN_THONG)));
         when(provider.getIfAvailable()).thenReturn(enrollment);
-        when(enrollment.findScope())
-                .thenReturn(new EnrollmentScopeResponse(
-                        2026, "Phạm vi khóa mới"));
+        when(enrollment.findScope()).thenReturn(new EnrollmentScopeResponse(2026, "Phạm vi khóa mới"));
         when(enrollment.findLearningHistory(Set.of(1L, 2L)))
                 .thenReturn(new LearningHistoryResponse(
                         true, List.of(new LearningAttemptResponse(1L, "CS101", 2026, 1, "FAILED"))));
@@ -81,9 +79,7 @@ class AcademicPlanningSnapshotServiceTest {
     void missingCurriculumAssignmentDoesNotSilentlyExcludeTheStudent() {
         when(people.findStudentsForPlanning()).thenReturn(List.of(student(1L, TrainingType.CHINH_QUY, 2026)));
         when(provider.getIfAvailable()).thenReturn(enrollment);
-        when(enrollment.findScope())
-                .thenReturn(new EnrollmentScopeResponse(
-                        2026, "Phạm vi khóa mới"));
+        when(enrollment.findScope()).thenReturn(new EnrollmentScopeResponse(2026, "Phạm vi khóa mới"));
         assertUnavailable();
         verify(enrollment, never()).findLearningHistory(anySet());
     }
@@ -98,9 +94,7 @@ class AcademicPlanningSnapshotServiceTest {
     void excludesUnmigratedCohortsAndReturnsTheScopeAlongsideCounts() {
         when(people.findStudentsForPlanning()).thenReturn(List.of(student(1L, TrainingType.CHINH_QUY, 2025)));
         when(provider.getIfAvailable()).thenReturn(enrollment);
-        when(enrollment.findScope())
-                .thenReturn(new EnrollmentScopeResponse(
-                        2026, "Chưa bao gồm khóa cũ"));
+        when(enrollment.findScope()).thenReturn(new EnrollmentScopeResponse(2026, "Chưa bao gồm khóa cũ"));
         var snapshot = academicPlanningSnapshotService.loadPlanningSnapshot();
         assertThat(snapshot.students()).isEmpty();
         assertThat(snapshot.excludedStudentCount()).isEqualTo(1);
@@ -113,9 +107,7 @@ class AcademicPlanningSnapshotServiceTest {
     void incompleteOrInvalidHistoryCannotBeUsedForEstimatingMissedSubjects() {
         prepareStudentAndProgram();
         when(provider.getIfAvailable()).thenReturn(enrollment);
-        when(enrollment.findScope())
-                .thenReturn(new EnrollmentScopeResponse(
-                        2026, "Phạm vi khóa mới"));
+        when(enrollment.findScope()).thenReturn(new EnrollmentScopeResponse(2026, "Phạm vi khóa mới"));
         when(enrollment.findLearningHistory(Set.of(1L))).thenReturn(new LearningHistoryResponse(false, List.of()));
         assertUnavailable();
         when(enrollment.findLearningHistory(Set.of(1L)))

@@ -61,10 +61,6 @@ public class AiAdvisorProperties {
     @Max(8)
     private int maximumConcurrentRequests = 1;
 
-    @Min(1)
-    @Max(20)
-    private int recentMessages = 10;
-
     @Min(1000)
     private int maximumContextTokens = 12000;
 

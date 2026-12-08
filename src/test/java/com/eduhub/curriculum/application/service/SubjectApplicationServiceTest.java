@@ -48,8 +48,9 @@ import org.springframework.data.jpa.domain.Specification;
 @ExtendWith(MockitoExtension.class)
 class SubjectApplicationServiceTest {
     @Spy
-    private Clock clock =
-            Clock.fixed(Instant.parse("2026-11-18T17:30:00Z"), new TimeConfig().applicationClock().getZone());
+    private Clock clock = Clock.fixed(
+            Instant.parse("2026-11-18T17:30:00Z"),
+            new TimeConfig().applicationClock().getZone());
 
     @Mock
     private SubjectRepository subjectRepository;

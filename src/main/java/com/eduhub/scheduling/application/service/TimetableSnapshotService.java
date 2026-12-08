@@ -9,7 +9,6 @@ import com.eduhub.scheduling.application.specification.ClassScheduleSpecificatio
 import com.eduhub.scheduling.domain.enums.RoomStatus;
 import com.eduhub.scheduling.domain.enums.TimetablePlanState;
 import com.eduhub.scheduling.domain.model.*;
-import com.eduhub.scheduling.domain.model.*;
 import com.eduhub.scheduling.domain.policy.TimetablePolicy;
 import com.eduhub.scheduling.domain.repository.*;
 import com.eduhub.scheduling.domain.repository.ClassScheduleRepository;

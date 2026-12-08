@@ -6,9 +6,8 @@ import com.eduhub.admission.domain.model.AdmissionApplicant;
 import com.eduhub.admission.domain.model.AdmissionPlan;
 import com.eduhub.admission.domain.model.AdmissionPlanClass;
 import com.eduhub.shared.exception.*;
-import java.util.*;
-
 import com.eduhub.shared.exception.ErrorCode;
+import java.util.*;
 import lombok.AccessLevel;
 import lombok.NoArgsConstructor;
 

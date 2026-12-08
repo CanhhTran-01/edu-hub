@@ -7,12 +7,11 @@ import static org.mockito.Mockito.*;
 import com.eduhub.academic.api.dto.request.GpaGoalRequest;
 import com.eduhub.academic.api.dto.request.GpaGoalRequest.CourseGradeConditionRequest;
 import com.eduhub.academic.api.dto.request.GraduationGoalRequest;
+import com.eduhub.academic.api.dto.response.*;
 import com.eduhub.academic.api.dto.response.GpaGoalResponse;
 import com.eduhub.academic.api.dto.response.GpaSimulationSnapshotResponse;
 import com.eduhub.academic.api.dto.response.GraduationGoalResponse;
 import com.eduhub.academic.api.dto.response.PrerequisiteImpactResponse;
-import com.eduhub.academic.domain.enums.*;
-import com.eduhub.academic.api.dto.response.*;
 import com.eduhub.academic.application.exception.GpaSimulationException;
 import com.eduhub.academic.application.facade.AcademicFacade;
 import com.eduhub.academic.domain.enums.*;
@@ -182,10 +181,9 @@ class AdvisorToolServiceTest {
     void examFollowUpKeepsOtherInputsAndAcceptsZeroAsAnExplicitChange() {
         var execution = examExecution();
         when(examScores.solveMinimumExamScore(any())).thenReturn(previousExam());
-        service.solveExamScore(execution, null, BigDecimal.ZERO, null, null, false);
+        service.solveExamScore(execution, BigDecimal.ZERO, null, null, false);
         var request = ArgumentCaptor.forClass(MinimumExamScoreRequest.class);
         verify(examScores).solveMinimumExamScore(request.capture());
-        assertThat(request.getValue().subjectName()).isEqualTo("Giải tích 1");
         assertThat(request.getValue().componentScore1()).isZero();
         assertThat(request.getValue().componentScore2()).isEqualByComparingTo("7");
         assertThat(request.getValue().targetGradeLetter()).isEqualTo("A");
@@ -193,16 +191,16 @@ class AdvisorToolServiceTest {
     }
 
     @Test
-    void aNewSubjectOrExplicitResetDoesNotReuseAnotherCalculationsScores() {
+    void newScoresDoNotCarryAnOldTargetAndResetDoesNotCarryMissingScores() {
         when(examScores.solveMinimumExamScore(any())).thenReturn(previousExam());
-        service.solveExamScore(examExecution(), "Môn khác", null, null, "B", false);
-        service.solveExamScore(examExecution(), "Giải tích 1", null, null, "B", true);
+        service.solveExamScore(examExecution(), BigDecimal.TEN, BigDecimal.ZERO, null, false);
+        service.solveExamScore(examExecution(), null, null, "B", true);
         var request = ArgumentCaptor.forClass(MinimumExamScoreRequest.class);
         verify(examScores, times(2)).solveMinimumExamScore(request.capture());
-        assertThat(request.getAllValues()).allSatisfy(inputs -> {
-            assertThat(inputs.componentScore1()).isNull();
-            assertThat(inputs.componentScore2()).isNull();
-        });
+        assertThat(request.getAllValues())
+                .containsExactly(
+                        new MinimumExamScoreRequest(BigDecimal.TEN, BigDecimal.ZERO, null),
+                        new MinimumExamScoreRequest(null, null, "B"));
     }
 
     @Test
@@ -231,7 +229,7 @@ class AdvisorToolServiceTest {
             execution.cancel("USER_REQUEST");
             return previousExam();
         });
-        assertThatThrownBy(() -> service.solveExamScore(execution, null, null, BigDecimal.TEN, null, false))
+        assertThatThrownBy(() -> service.solveExamScore(execution, null, BigDecimal.TEN, null, false))
                 .isInstanceOf(AdvisorChatExecution.AdvisorExecutionStoppedException.class);
         assertThat(execution.getExamScore()).isNull();
     }

@@ -10,7 +10,6 @@ import com.eduhub.identity.domain.model.User;
 import com.eduhub.shared.exception.ErrorCode;
 import java.time.Instant;
 import java.util.Objects;
-
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -96,7 +95,9 @@ class TokenServiceTest {
         assertThat(claims.getSubject()).isEqualTo("student");
         if (firstLogin) assertThat(claims.getClaims()).doesNotContainKey("role");
         else assertThat(claims.getClaimAsString("role")).isEqualTo("STUDENT");
-        assertThat(Objects.requireNonNull(parameters.getValue().getJwsHeader()).getAlgorithm().getName())
+        assertThat(Objects.requireNonNull(parameters.getValue().getJwsHeader())
+                        .getAlgorithm()
+                        .getName())
                 .isEqualTo("HS256");
     }
 }

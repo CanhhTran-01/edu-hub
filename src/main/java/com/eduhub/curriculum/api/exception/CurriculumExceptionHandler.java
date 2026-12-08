@@ -1,10 +1,10 @@
 package com.eduhub.curriculum.api.exception;
 
-import com.eduhub.curriculum.application.exception.SubjectException;
 import com.eduhub.curriculum.api.controller.SubjectController;
 import com.eduhub.curriculum.api.dto.response.SubjectSimpleResponse;
 import com.eduhub.curriculum.application.exception.PrerequisiteCycleException;
 import com.eduhub.curriculum.application.exception.StudentCurriculumException;
+import com.eduhub.curriculum.application.exception.SubjectException;
 import com.eduhub.curriculum.application.exception.SubjectHasDependentsException;
 import com.eduhub.shared.common.ApiResponse;
 import com.eduhub.shared.common.ApiResponseFactory;
@@ -35,9 +35,7 @@ public class CurriculumExceptionHandler {
     }
 
     @ExceptionHandler(SubjectException.class)
-    public ResponseEntity<ApiResponse<Void>> handleSubject(
-            SubjectException exception,
-            HttpServletRequest request) {
+    public ResponseEntity<ApiResponse<Void>> handleSubject(SubjectException exception, HttpServletRequest request) {
         var error = exception.getErrorCode();
         return ResponseEntity.status(error.getHttpStatus())
                 .body(apiResponseFactory.error(error, request.getRequestURI()));

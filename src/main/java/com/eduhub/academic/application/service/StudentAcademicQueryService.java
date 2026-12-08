@@ -1,10 +1,10 @@
 package com.eduhub.academic.application.service;
 
+import com.eduhub.academic.api.dto.response.*;
 import com.eduhub.academic.api.dto.response.AcademicProgressResponse;
 import com.eduhub.academic.api.dto.response.StudentAcademicOverviewResponse;
 import com.eduhub.academic.api.dto.response.StudentSemesterRegistrationResponse;
 import com.eduhub.academic.api.dto.response.StudentTranscriptResponse;
-import com.eduhub.academic.api.dto.response.*;
 import com.eduhub.academic.api.dto.response.StudentTranscriptResponse.*;
 import com.eduhub.academic.application.exception.StudentAcademicException;
 import com.eduhub.academic.domain.policy.AcademicPerformancePolicy;

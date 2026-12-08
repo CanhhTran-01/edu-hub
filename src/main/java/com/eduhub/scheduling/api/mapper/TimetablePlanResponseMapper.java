@@ -8,7 +8,6 @@ import com.eduhub.scheduling.domain.model.*;
 import com.eduhub.scheduling.domain.model.TimetableAllocation;
 import com.eduhub.scheduling.domain.model.TimetablePlan;
 import com.eduhub.scheduling.domain.model.TimetableProblem;
-
 import java.time.LocalDate;
 import java.util.*;
 import java.util.function.Function;

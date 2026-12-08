@@ -11,12 +11,11 @@ import com.eduhub.people.domain.model.AdministrativeClass;
 import com.eduhub.people.domain.model.Cohort;
 import com.eduhub.people.domain.repository.StudentRepository;
 import com.eduhub.shared.exception.BaseException;
-import java.util.List;
-
 import com.eduhub.shared.systemconfig.SystemConfigTestData;
 import com.eduhub.shared.systemconfig.application.exception.SystemConfigException;
 import com.eduhub.shared.systemconfig.application.service.SystemConfigService;
 import com.eduhub.shared.systemconfig.domain.enums.SystemConfigKey;
+import java.util.List;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -31,8 +30,7 @@ class StudentCodeGeneratorTest {
     @Mock
     CurriculumFacade.Majors majors;
 
-    private final SystemConfigService systemConfigService =
-            SystemConfigTestData.configuredService();
+    private final SystemConfigService systemConfigService = SystemConfigTestData.configuredService();
     private StudentCodeGenerator generator;
 
     @BeforeEach
@@ -98,8 +96,7 @@ class StudentCodeGeneratorTest {
         AdministrativeClass value = administrativeClass(1L, "CT", "CT8", "L01");
         when(systemConfigService.getSnapshot())
                 .thenReturn(SystemConfigTestData.snapshot(java.util.Map.of(
-                        SystemConfigKey.STUDENT_CODE_FORMAT,
-                        "[MaNganh]-[SttKhoa]-[SttLop]-[SttSVTrongLop]")));
+                        SystemConfigKey.STUDENT_CODE_FORMAT, "[MaNganh]-[SttKhoa]-[SttLop]-[SttSVTrongLop]")));
         assertThat(generator.generateStudentCode(value, 1)).isEqualTo("CT-08-01-01");
         value.setLastStudentSequence(28);
         assertThat(generator.allocateNextStudentSequence(value)).isEqualTo(29);
@@ -110,9 +107,8 @@ class StudentCodeGeneratorTest {
     void rejectsFormulaThatOmitsAnIdentityComponent() {
         AdministrativeClass value = administrativeClass(1L, "CT", "CT8", "L01");
         when(systemConfigService.getSnapshot())
-                .thenReturn(SystemConfigTestData.snapshot(java.util.Map.of(
-                        SystemConfigKey.STUDENT_CODE_FORMAT,
-                        "[MaNganh][SttSVTrongLop]")));
+                .thenReturn(SystemConfigTestData.snapshot(
+                        java.util.Map.of(SystemConfigKey.STUDENT_CODE_FORMAT, "[MaNganh][SttSVTrongLop]")));
         assertThatThrownBy(() -> generator.generateStudentCode(value, 1)).isInstanceOf(BaseException.class);
     }
 
@@ -129,9 +125,7 @@ class StudentCodeGeneratorTest {
         var administrativeClass = administrativeClass(1L, "CT", "K8", "CT8A");
         administrativeClass.setLastStudentSequence(12);
         when(systemConfigService.getSnapshot())
-                .thenReturn(SystemConfigTestData.snapshot(java.util.Map.of(
-                        SystemConfigKey.MAJOR_CODE_PREFIXES,
-                        "{}")));
+                .thenReturn(SystemConfigTestData.snapshot(java.util.Map.of(SystemConfigKey.MAJOR_CODE_PREFIXES, "{}")));
         assertThatThrownBy(() -> generator.allocateNextStudentSequence(administrativeClass))
                 .isInstanceOf(SystemConfigException.class);
         assertThat(administrativeClass.getLastStudentSequence()).isEqualTo(12);

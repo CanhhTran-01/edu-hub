@@ -7,8 +7,8 @@ import static org.mockito.Mockito.*;
 import com.eduhub.people.application.exception.ProfileCreationException;
 import com.eduhub.people.domain.model.Faculty;
 import com.eduhub.people.infrastructure.persistence.LecturerCodeCounterRepository;
-import com.eduhub.shared.exception.ErrorCode;
 import com.eduhub.shared.exception.BaseException;
+import com.eduhub.shared.exception.ErrorCode;
 import com.eduhub.shared.systemconfig.SystemConfigTestData;
 import com.eduhub.shared.systemconfig.api.dto.response.SystemConfigSnapshotResponse;
 import com.eduhub.shared.systemconfig.application.service.SystemConfigService;
@@ -69,10 +69,8 @@ class LecturerCodeGeneratorTest {
         Faculty faculty = faculty(1L, "CNTT");
         faculty.setFacultyName("Khoa mới");
         assertThatThrownBy(() -> allocateAndGenerateLecturerCode(faculty, 2026))
-                .isInstanceOfSatisfying(
-                        BaseException.class,
-                        exception ->
-                                assertThat(exception.getErrorCode()).isEqualTo(ErrorCode.CODE_PREFIX_MAPPING_MISSING));
+                .isInstanceOfSatisfying(BaseException.class, exception -> assertThat(exception.getErrorCode())
+                        .isEqualTo(ErrorCode.CODE_PREFIX_MAPPING_MISSING));
         verifyNoInteractions(jdbcTemplate);
     }
 

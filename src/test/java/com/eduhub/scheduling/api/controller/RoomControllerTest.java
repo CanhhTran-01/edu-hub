@@ -297,11 +297,9 @@ class RoomControllerTest {
 
     @Test
     void a2AndA3ReturnAffectedClassesInErrors() throws Exception {
-        var errors = List.of(new FieldErrorDetail(
-                "moduleClasses[20]", "MC_TEST_20; sức chứa tối đa: 60"));
+        var errors = List.of(new FieldErrorDetail("moduleClasses[20]", "MC_TEST_20; sức chứa tối đa: 60"));
         when(service.changeRoomStatus(eq(1L), any(ChangeRoomStatusRequest.class)))
-                .thenThrow(new RoomConflictException(
-                        ErrorCode.ROOM_IN_USE, errors));
+                .thenThrow(new RoomConflictException(ErrorCode.ROOM_IN_USE, errors));
         mvc.perform(patch("/api/v1/rooms/1/status")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"status\":\"INACTIVE\"}"))
@@ -309,8 +307,7 @@ class RoomControllerTest {
                 .andExpect(jsonPath("$.code").value(4330))
                 .andExpect(jsonPath("$.errors[0].message").value(org.hamcrest.Matchers.containsString("MC_TEST_20")));
         when(service.updateRoom(eq(1L), any(UpdateRoomRequest.class)))
-                .thenThrow(new RoomConflictException(
-                        ErrorCode.ROOM_CAPACITY_BELOW_CLASS, errors));
+                .thenThrow(new RoomConflictException(ErrorCode.ROOM_CAPACITY_BELOW_CLASS, errors));
         mvc.perform(put("/api/v1/rooms/1")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(BODY))

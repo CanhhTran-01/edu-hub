@@ -10,28 +10,27 @@ import com.eduhub.scheduling.api.dto.request.CreateModuleClassesRequest;
 import com.eduhub.scheduling.api.dto.request.ModuleClassSearchRequest;
 import com.eduhub.scheduling.api.dto.request.UpdateModuleClassRequest;
 import com.eduhub.scheduling.api.dto.response.ClassScheduleResponse;
-import com.eduhub.scheduling.api.dto.response.ModuleClassResponse;
 import com.eduhub.scheduling.api.dto.response.ModuleClassCapacityResponse;
+import com.eduhub.scheduling.api.dto.response.ModuleClassResponse;
 import com.eduhub.scheduling.api.dto.response.ModuleClassSimpleResponse;
 import com.eduhub.scheduling.api.exception.ModuleClassExceptionHandler;
 import com.eduhub.scheduling.application.exception.ModuleClassConflictException;
 import com.eduhub.scheduling.application.exception.ModuleClassException;
 import com.eduhub.scheduling.application.exception.ModuleClassOpeningException;
 import com.eduhub.scheduling.application.service.ModuleClassApplicationService;
+import com.eduhub.scheduling.application.service.ModuleClassPublicationService;
 import com.eduhub.scheduling.domain.enums.ModuleClassStatus;
 import com.eduhub.shared.common.ApiResponseFactory;
 import com.eduhub.shared.common.FieldErrorDetail;
 import com.eduhub.shared.common.PageResponse;
 import com.eduhub.shared.config.TimeConfig;
 import com.eduhub.shared.exception.*;
+import com.eduhub.shared.exception.ErrorCode;
+import com.eduhub.shared.exception.GlobalExceptionHandler;
 import java.sql.SQLException;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.List;
-
-import com.eduhub.scheduling.application.service.ModuleClassPublicationService;
-import com.eduhub.shared.exception.ErrorCode;
-import com.eduhub.shared.exception.GlobalExceptionHandler;
 import org.hibernate.exception.ConstraintViolationException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -369,8 +368,7 @@ class ModuleClassControllerTest {
 
     @Test
     void readsCurrentCapacityLimitsForCreationForm() throws Exception {
-        when(service.getCapacityConfiguration())
-                .thenReturn(new ModuleClassCapacityResponse(60, 120));
+        when(service.getCapacityConfiguration()).thenReturn(new ModuleClassCapacityResponse(60, 120));
         mvc.perform(get("/api/v1/module-classes/configuration"))
                 .andExpect(status().isOk())
                 .andExpect(header().string("Cache-Control", "no-store"))

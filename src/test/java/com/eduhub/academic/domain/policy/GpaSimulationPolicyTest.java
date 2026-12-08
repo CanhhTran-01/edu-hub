@@ -9,7 +9,6 @@ import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.*;
 import java.util.stream.Stream;
-
 import org.junit.jupiter.api.Test;
 
 class GpaSimulationPolicyTest {

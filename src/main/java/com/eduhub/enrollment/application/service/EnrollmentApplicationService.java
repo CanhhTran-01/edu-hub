@@ -2,10 +2,10 @@ package com.eduhub.enrollment.application.service;
 
 import static com.eduhub.shared.systemconfig.domain.enums.SystemConfigKey.*;
 
-import com.eduhub.curriculum.api.dto.response.SubjectResponse;
-import com.eduhub.curriculum.api.dto.response.SubjectSimpleResponse;
 import com.eduhub.curriculum.api.dto.response.*;
 import com.eduhub.curriculum.api.dto.response.CurriculumSubjectResponse;
+import com.eduhub.curriculum.api.dto.response.SubjectResponse;
+import com.eduhub.curriculum.api.dto.response.SubjectSimpleResponse;
 import com.eduhub.curriculum.application.facade.CurriculumFacade;
 import com.eduhub.enrollment.api.dto.request.RegisterModuleClassRequest;
 import com.eduhub.enrollment.api.dto.response.*;

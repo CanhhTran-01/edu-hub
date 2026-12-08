@@ -17,9 +17,8 @@ import com.eduhub.curriculum.application.facade.CurriculumFacade;
 import com.eduhub.people.application.facade.PeopleFacade;
 import com.eduhub.shared.common.FieldErrorDetail;
 import com.eduhub.shared.exception.ErrorCode;
-import java.util.List;
-
 import com.eduhub.shared.systemconfig.SystemConfigTestData;
+import java.util.List;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;

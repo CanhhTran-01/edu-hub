@@ -3,15 +3,15 @@ package com.eduhub.curriculum.application.facade.impl;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.*;
 
+import com.eduhub.curriculum.domain.enums.*;
 import com.eduhub.curriculum.domain.enums.SubjectStatus;
 import com.eduhub.curriculum.domain.enums.SubjectType;
+import com.eduhub.curriculum.domain.enums.TrainingType;
+import com.eduhub.curriculum.domain.model.*;
 import com.eduhub.curriculum.domain.model.Curriculum;
 import com.eduhub.curriculum.domain.model.CurriculumSubject;
 import com.eduhub.curriculum.domain.model.Major;
 import com.eduhub.curriculum.domain.model.Subject;
-import com.eduhub.curriculum.domain.enums.*;
-import com.eduhub.curriculum.domain.enums.TrainingType;
-import com.eduhub.curriculum.domain.model.*;
 import com.eduhub.curriculum.domain.repository.CurriculumRepository;
 import com.eduhub.curriculum.domain.repository.CurriculumSubjectRepository;
 import com.eduhub.people.api.dto.response.CohortResponse;

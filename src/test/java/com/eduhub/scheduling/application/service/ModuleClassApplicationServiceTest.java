@@ -23,13 +23,13 @@ import com.eduhub.scheduling.domain.model.AcademicPlanningSnapshot;
 import com.eduhub.scheduling.domain.model.ModuleClass;
 import com.eduhub.scheduling.domain.model.Semester;
 import com.eduhub.scheduling.domain.policy.OpeningDemandPolicy;
-import com.eduhub.scheduling.domain.repository.ModuleClassRepository;
 import com.eduhub.scheduling.domain.repository.ClassScheduleRepository;
+import com.eduhub.scheduling.domain.repository.ModuleClassRepository;
+import com.eduhub.scheduling.domain.repository.RoomRepository;
 import com.eduhub.scheduling.domain.repository.SemesterRepository;
 import com.eduhub.shared.config.TimeConfig;
 import com.eduhub.shared.exception.BaseException;
 import com.eduhub.shared.exception.ErrorCode;
-import com.eduhub.scheduling.domain.repository.RoomRepository;
 import com.eduhub.shared.systemconfig.SystemConfigTestData;
 import com.eduhub.shared.systemconfig.application.service.SystemConfigService;
 import com.eduhub.shared.systemconfig.domain.enums.SystemConfigKey;
@@ -88,8 +88,7 @@ class ModuleClassApplicationServiceTest {
     private RoomRepository roomRepository;
 
     private ModuleClassApplicationService service;
-    private final SystemConfigService systemConfigService =
-            SystemConfigTestData.configuredService();
+    private final SystemConfigService systemConfigService = SystemConfigTestData.configuredService();
 
     @BeforeEach
     void setUp() {
@@ -359,12 +358,8 @@ class ModuleClassApplicationServiceTest {
         prepare(semester());
         when(systemConfigService.getSnapshot())
                 .thenReturn(SystemConfigTestData.snapshot(Map.of(
-                        SystemConfigKey
-                                        .MODULE_CLASS_DEFAULT_CAPACITY,
-                                "60",
-                        SystemConfigKey
-                                        .MODULE_CLASS_MAXIMUM_CAPACITY,
-                                "120")));
+                        SystemConfigKey.MODULE_CLASS_DEFAULT_CAPACITY, "60",
+                        SystemConfigKey.MODULE_CLASS_MAXIMUM_CAPACITY, "120")));
         var subject = subjectRequest(1, 100);
         subject.setClasses(
                 List.of(new CreateModuleClassRequest(), subject.getClasses().getFirst()));

@@ -4,11 +4,11 @@ import static org.assertj.core.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 
+import com.eduhub.curriculum.api.dto.response.*;
 import com.eduhub.curriculum.api.dto.response.CurriculumResponse;
 import com.eduhub.curriculum.api.dto.response.CurriculumSubjectResponse;
 import com.eduhub.curriculum.api.dto.response.SubjectResponse;
 import com.eduhub.curriculum.api.dto.response.SubjectSimpleResponse;
-import com.eduhub.curriculum.api.dto.response.*;
 import com.eduhub.curriculum.application.facade.CurriculumFacade;
 import com.eduhub.curriculum.domain.enums.TrainingType;
 import com.eduhub.enrollment.api.dto.request.RegisterModuleClassRequest;
@@ -29,12 +29,11 @@ import com.eduhub.scheduling.api.dto.response.SemesterResponse;
 import com.eduhub.scheduling.application.facade.SchedulingFacade;
 import com.eduhub.scheduling.domain.enums.ModuleClassStatus;
 import com.eduhub.shared.exception.ErrorCode;
-import java.time.*;
-import java.util.*;
-
 import com.eduhub.shared.systemconfig.SystemConfigTestData;
 import com.eduhub.shared.systemconfig.application.service.SystemConfigService;
 import com.eduhub.shared.systemconfig.domain.enums.SystemConfigKey;
+import java.time.*;
+import java.util.*;
 import org.junit.jupiter.api.*;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.*;
@@ -66,8 +65,7 @@ class EnrollmentApplicationServiceTest {
     private final Jwt principal =
             Jwt.withTokenValue("token").header("alg", "HS256").subject("sv").build();
     private EnrollmentApplicationService service;
-    private final SystemConfigService systemConfigService =
-            SystemConfigTestData.configuredService();
+    private final SystemConfigService systemConfigService = SystemConfigTestData.configuredService();
     private final EnrollmentStudentResponse student = new EnrollmentStudentResponse(
             10L, "SV10", "Sinh viên", 1L, 2L, TrainingType.CHINH_QUY, 2026, StudentActivityStatus.STUDYING);
 
@@ -190,18 +188,14 @@ class EnrollmentApplicationServiceTest {
         prepareRegistration(List.of());
         when(systemConfigService.getSnapshot())
                 .thenReturn(SystemConfigTestData.snapshot(Map.of(
-                        SystemConfigKey.ENROLLMENT_MINIMUM_CREDITS,
-                                "0",
-                        SystemConfigKey.ENROLLMENT_MAXIMUM_CREDITS,
-                                "2")));
+                        SystemConfigKey.ENROLLMENT_MINIMUM_CREDITS, "0",
+                        SystemConfigKey.ENROLLMENT_MAXIMUM_CREDITS, "2")));
         assertError(() -> service.register(principal, request()), ErrorCode.ENROLLMENT_CREDIT_LIMIT_EXCEEDED);
         verify(schedulingFacade, never()).reserveSeat(anyLong());
         when(systemConfigService.getSnapshot())
                 .thenReturn(SystemConfigTestData.snapshot(Map.of(
-                        SystemConfigKey.ENROLLMENT_MINIMUM_CREDITS,
-                                "0",
-                        SystemConfigKey.ENROLLMENT_MAXIMUM_CREDITS,
-                                "4")));
+                        SystemConfigKey.ENROLLMENT_MINIMUM_CREDITS, "0",
+                        SystemConfigKey.ENROLLMENT_MAXIMUM_CREDITS, "4")));
         when(enrollmentRepository.saveAndFlush(any())).thenAnswer(invocation -> invocation.getArgument(0));
         var response = service.register(principal, request());
         assertThat(response.maximumCredits()).isEqualTo(4);

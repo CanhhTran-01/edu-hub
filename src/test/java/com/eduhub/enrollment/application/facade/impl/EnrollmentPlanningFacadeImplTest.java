@@ -3,10 +3,10 @@ package com.eduhub.enrollment.application.facade.impl;
 import static org.assertj.core.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
+import com.eduhub.enrollment.application.exception.EnrollmentException;
 import com.eduhub.enrollment.domain.enums.EnrollmentStatus;
 import com.eduhub.enrollment.domain.model.Enrollment;
 import com.eduhub.enrollment.domain.repository.EnrollmentRepository;
-import com.eduhub.enrollment.application.exception.EnrollmentException;
 import com.eduhub.enrollment.infrastructure.config.EnrollmentRegistrationSettings;
 import com.eduhub.people.application.facade.PeopleFacade;
 import java.util.*;
@@ -57,11 +57,9 @@ class EnrollmentPlanningFacadeImplTest {
     @Test
     void rejectsMissingOrMalformedHistoryScopeYear() {
         settings.setFirstSupportedAdmissionYear(null);
-        assertThatThrownBy(settings::validate)
-                .isInstanceOf(EnrollmentException.class);
+        assertThatThrownBy(settings::validate).isInstanceOf(EnrollmentException.class);
         settings.setFirstSupportedAdmissionYear(26);
-        assertThatThrownBy(settings::validate)
-                .isInstanceOf(EnrollmentException.class);
+        assertThatThrownBy(settings::validate).isInstanceOf(EnrollmentException.class);
         settings.setFirstSupportedAdmissionYear(2026);
         settings.validate();
     }

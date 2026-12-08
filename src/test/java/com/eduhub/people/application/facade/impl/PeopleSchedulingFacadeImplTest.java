@@ -9,7 +9,6 @@ import com.eduhub.people.application.service.LecturerApplicationService;
 import com.eduhub.people.domain.enums.LecturerStatus;
 import com.eduhub.people.domain.enums.StudentActivityStatus;
 import com.eduhub.people.domain.model.*;
-import com.eduhub.people.domain.model.*;
 import com.eduhub.people.domain.repository.LecturerRepository;
 import com.eduhub.people.domain.repository.LecturerTeachingSubjectRepository;
 import com.eduhub.people.domain.repository.StudentRepository;

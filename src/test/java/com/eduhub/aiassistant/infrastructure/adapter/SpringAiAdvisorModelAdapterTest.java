@@ -14,13 +14,13 @@ import com.eduhub.aiassistant.api.dto.response.AdvisorChatConfigResponse.ChatMod
 import com.eduhub.aiassistant.api.dto.response.AdvisorEventResponse;
 import com.eduhub.aiassistant.application.exception.AiAssistantConfigurationException;
 import com.eduhub.aiassistant.application.exception.AiAssistantException;
-import com.eduhub.aiassistant.application.port.AiAdvisorModelPort.ConversationMessage;
-import com.eduhub.aiassistant.application.service.AdvisorChatExecution;
-import com.eduhub.aiassistant.application.service.AdvisorToolService;
-import com.eduhub.aiassistant.application.service.ChatHistoryService;
+import com.eduhub.aiassistant.application.port.AiAdvisorModelPort.ConversationExchange;
 import com.eduhub.aiassistant.application.service.*;
+import com.eduhub.aiassistant.application.service.AdvisorChatExecution;
 import com.eduhub.aiassistant.application.service.AdvisorChatExecution.AdvisorExecutionStoppedException;
 import com.eduhub.aiassistant.application.service.AdvisorChatExecution.ModelUsage;
+import com.eduhub.aiassistant.application.service.AdvisorToolService;
+import com.eduhub.aiassistant.application.service.ChatHistoryService;
 import com.eduhub.aiassistant.domain.enums.AdvisorRequestState;
 import com.eduhub.aiassistant.infrastructure.config.AiAdvisorProperties;
 import com.eduhub.aiassistant.infrastructure.config.AiRagProperties;
@@ -34,6 +34,7 @@ import java.util.*;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -373,7 +374,7 @@ class SpringAiAdvisorModelAdapterTest {
                 finalResponse());
         when(tools.searchAcademicKnowledge(execution, "Quy chế học lại?")).thenReturn(List.of());
 
-        var history = List.of(new ConversationMessage("USER", "Quy chế học lại?"));
+        var history = List.of(new ConversationExchange("Quy chế học lại?", "Đây là quy chế học lại."));
         var answer = adapter.answer(execution, history);
 
         assertThat(answer).isEqualTo("Đã tra cứu.");
@@ -382,7 +383,10 @@ class SpringAiAdvisorModelAdapterTest {
         var prompts = ArgumentCaptor.forClass(Prompt.class);
         verify(model, times(3)).stream(prompts.capture());
         assertThat(prompts.getAllValues().getFirst().getUserMessage().getText())
-                .contains("\"history\"", "\"role\":\"USER\"", "\"content\":\"Quy chế học lại?\"");
+                .contains(
+                        "\"history\"",
+                        "\"userQuestion\":\"Quy chế học lại?\"",
+                        "\"assistantReply\":\"Đây là quy chế học lại.\"");
         assertThat(prompts.getAllValues().get(1).getInstructions()).contains(profileCall);
         var toolResponses = prompts.getAllValues().get(2).getInstructions().stream()
                 .filter(ToolResponseMessage.class::isInstance)
@@ -477,7 +481,8 @@ class SpringAiAdvisorModelAdapterTest {
                                 .asString())
                         .isEqualTo("boolean");
             } else if (definition.name().equals("solveExamScore")) {
-                assertThat(schema.get("properties").size()).isEqualTo(5);
+                assertThat(schema.get("properties").size()).isEqualTo(4);
+                assertThat(schema.get("properties").has("subjectName")).isFalse();
                 assertThat(schema.at("/properties/resetInputs/type").asString()).isEqualTo("boolean");
                 assertThat(schema.get("required").toString()).doesNotContain("componentScore1", "componentScore2");
             } else {
@@ -728,6 +733,56 @@ class SpringAiAdvisorModelAdapterTest {
     }
 
     @Test
+    void simulationStreamForwardsEachChunkBeforeTheModelFinishes() {
+        properties.setSimulationCommentPrompt("Chỉ nhận xét định tính cho popup.");
+        properties.setThinkDefault(true);
+        var upstream = Sinks.many().unicast().<ChatResponse>onBackpressureBuffer();
+        when(model.stream(any(Prompt.class))).thenReturn(upstream.asFlux());
+        assertThat(upstream.tryEmitNext(textResponse("Xem lại mục tiêu "))).isEqualTo(Sinks.EmitResult.OK);
+
+        var deltas = new ArrayList<String>();
+        adapter.streamSimulationComment("{}", Duration.ofSeconds(5), text -> {
+            deltas.add(text);
+            if (deltas.size() == 1) {
+                // Ollama chỉ gửi đoạn cuối sau khi consumer đã nhận được đoạn đầu.
+                assertThat(upstream.tryEmitNext(textResponse("<nhận xét 2>"))).isEqualTo(Sinks.EmitResult.OK);
+                assertThat(upstream.tryEmitComplete()).isEqualTo(Sinks.EmitResult.OK);
+            }
+        });
+
+        assertThat(deltas).containsExactly("Xem lại mục tiêu ", "<nhận xét 2>");
+        var prompt = ArgumentCaptor.forClass(Prompt.class);
+        verify(model).stream(prompt.capture());
+        verify(model, never()).call(any(Prompt.class));
+        var options = (OllamaChatOptions) prompt.getValue().getOptions();
+        assertThat(options.getModel()).isEqualTo(properties.getDefaultChatModel());
+        assertThat(options.getThinkOption()).isEqualTo(ThinkBoolean.DISABLED);
+        assertThat(options.getToolCallbacks()).isEmpty();
+    }
+
+    @Test
+    void simulationStreamCapsTheOutputAndCancelsTheUpstreamWithoutSplittingACharacter() {
+        properties.setSimulationCommentPrompt("Chỉ nhận xét định tính cho popup.");
+        properties.setMaximumSimulationCommentCharacters(100);
+        String prefix = "a".repeat(99);
+        var cancelled = new AtomicBoolean();
+        when(model.stream(any(Prompt.class)))
+                .thenReturn(Flux.just(textResponse(prefix + "😀b"))
+                        .concatWith(Flux.never())
+                        .doOnCancel(() -> cancelled.set(true)));
+
+        var deltas = new ArrayList<String>();
+        adapter.streamSimulationComment("{}", Duration.ofSeconds(5), deltas::add);
+
+        assertThat(deltas).containsExactly(prefix);
+        assertThat(cancelled).isTrue();
+    }
+
+    private ChatResponse textResponse(String text) {
+        return new ChatResponse(List.of(new Generation(new AssistantMessage(text))));
+    }
+
+    @Test
     void capturesOllamaUsageEvenWhenChatWasCancelledWhileTheModelWasRunning() {
         var observedExecution = spy(execution);
         var totalDuration = Duration.ofMillis(1200);
@@ -822,8 +877,7 @@ class SpringAiAdvisorModelAdapterTest {
                         "e1",
                         "solveExamScore",
                         """
-                        {"subjectName":" Giải tích 1 ","componentScore1":8,"componentScore2":7.25,
-                         "targetGradeLetter":"A","resetInputs":true}
+                        {"componentScore1":8,"componentScore2":7.25,"resetInputs":true}
                         """),
                 responseWithTool("e2", "solveExamScore", "{\"componentScore2\":0,\"resetInputs\":false}"),
                 finalResponse());
@@ -831,14 +885,8 @@ class SpringAiAdvisorModelAdapterTest {
         adapter.answer(execution, List.of());
 
         verify(tools)
-                .solveExamScore(
-                        eq(execution),
-                        eq("Giải tích 1"),
-                        eq(new BigDecimal("8")),
-                        eq(new BigDecimal("7.25")),
-                        eq("A"),
-                        eq(true));
-        verify(tools).solveExamScore(execution, null, null, BigDecimal.ZERO, null, false);
+                .solveExamScore(eq(execution), eq(new BigDecimal("8")), eq(new BigDecimal("7.25")), isNull(), eq(true));
+        verify(tools).solveExamScore(execution, null, BigDecimal.ZERO, null, false);
         assertThat(eventNames)
                 .containsExactly(
                         "tool.started",
@@ -939,7 +987,7 @@ class SpringAiAdvisorModelAdapterTest {
                 .minimumExamScore(new BigDecimal("8.643"))
                 .calculatedAt(LocalDateTime.now(clock))
                 .build();
-        when(tools.solveExamScore(execution, null, null, new BigDecimal("8"), null, false))
+        when(tools.solveExamScore(execution, null, new BigDecimal("8"), null, false))
                 .thenAnswer(invocation -> {
                     execution.recordExamScore(newExam);
                     return newExam;

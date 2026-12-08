@@ -9,8 +9,10 @@ import com.eduhub.aiassistant.application.exception.AiAssistantException;
 import com.eduhub.aiassistant.application.port.AiAdvisorModelPort;
 import com.eduhub.aiassistant.infrastructure.adapter.AiTokenCounter;
 import com.eduhub.aiassistant.infrastructure.config.AiAdvisorProperties;
+import com.eduhub.shared.exception.BaseException;
 import com.eduhub.shared.exception.ErrorCode;
 import java.math.BigDecimal;
+import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.*;
 import org.springframework.beans.factory.annotation.Qualifier;
@@ -31,6 +33,19 @@ public class AiGpaSimulationService {
     private final ObjectMapper objectMapper;
     private final Executor executor;
     private final Semaphore capacity;
+
+    public interface SimulationCommentListener {
+        void onPreview(GpaSimulationPreviewResponse preview, String summary);
+
+        void onText(String text);
+
+        void onComplete();
+
+        void onError(ErrorCode error);
+    }
+
+    private record PreparedComment(
+            Long userId, GpaSimulationPreviewResponse preview, String verifiedJson, long deadline) {}
 
     private record CommentContext(
             BigDecimal semesterGpa,
@@ -75,6 +90,37 @@ public class AiGpaSimulationService {
     }
 
     public GpaSimulationCommentResponse analyzeMySimulation(Jwt principal, GpaSimulationRequest request) {
+        var prepared = prepareComment(principal, request);
+        var task = submitCommentTask(() -> {
+            consumeCommentAllowance(prepared);
+            return modelPort.commentOnSimulation(prepared.verifiedJson());
+        });
+        String comment = awaitComment(task, prepared.deadline());
+        return new GpaSimulationCommentResponse(
+                prepared.preview(), renderVerifiedSummary(prepared.preview()) + comment);
+    }
+
+    public Future<?> streamMySimulation(
+            Jwt principal, GpaSimulationRequest request, SimulationCommentListener listener) {
+        var prepared = prepareComment(principal, request);
+        return submitCommentTask(() -> {
+            try {
+                consumeCommentAllowance(prepared);
+                listener.onPreview(prepared.preview(), renderVerifiedSummary(prepared.preview()));
+                modelPort.streamSimulationComment(
+                        prepared.verifiedJson(), remainingTime(prepared.deadline()), listener::onText);
+                listener.onComplete();
+            } catch (RuntimeException exception) {
+                var error = exception instanceof BaseException businessException
+                        ? businessException.getErrorCode()
+                        : ErrorCode.AI_SERVICE_UNAVAILABLE;
+                listener.onError(error);
+            }
+            return null;
+        });
+    }
+
+    private PreparedComment prepareComment(Jwt principal, GpaSimulationRequest request) {
         Long userId = accessService.requireStudent(principal).getId();
         long deadline = System.nanoTime() + properties.getExecutionTimeout().toNanos();
         // Xác minh và kết thúc snapshot transaction trước khi chi quota hoặc gọi model.
@@ -82,9 +128,18 @@ public class AiGpaSimulationService {
         String prompt = properties.requireSimulationCommentPrompt();
         String verifiedJson = serializeSimulationContext(preview);
         validateCommentBudget(prompt, verifiedJson, deadline);
-        var task = submitCommentTask(userId, verifiedJson, deadline);
-        String comment = awaitComment(task, deadline);
-        return new GpaSimulationCommentResponse(preview, renderVerifiedSummary(preview) + comment);
+        return new PreparedComment(userId, preview, verifiedJson, deadline);
+    }
+
+    private void consumeCommentAllowance(PreparedComment prepared) {
+        remainingTime(prepared.deadline());
+        rateLimiter.consumeQuestionAllowance(prepared.userId());
+    }
+
+    private Duration remainingTime(long deadline) {
+        long remainingNanos = deadline - System.nanoTime();
+        if (remainingNanos <= 0) throw unavailable();
+        return Duration.ofNanos(remainingNanos);
     }
 
     private String serializeSimulationContext(GpaSimulationPreviewResponse preview) {
@@ -107,13 +162,9 @@ public class AiGpaSimulationService {
                 || System.nanoTime() >= deadline) throw unavailable();
     }
 
-    private FutureTask<String> submitCommentTask(Long userId, String verifiedJson, long deadline) {
+    private <T> FutureTask<T> submitCommentTask(Callable<T> commentWork) {
         if (!capacity.tryAcquire()) throw new AiAssistantException(ErrorCode.AI_ADVISOR_CAPACITY_EXCEEDED);
-        var task = new FutureTask<>(() -> {
-            if (System.nanoTime() >= deadline) throw unavailable();
-            rateLimiter.consumeQuestionAllowance(userId);
-            return modelPort.commentOnSimulation(verifiedJson);
-        });
+        var task = new FutureTask<>(commentWork);
         try {
             // Dùng chung pool hữu hạn, không có hàng chờ với chat. Worker vẫn chiếm suất nếu SDK chưa thoát sau hủy.
             executor.execute(() -> {

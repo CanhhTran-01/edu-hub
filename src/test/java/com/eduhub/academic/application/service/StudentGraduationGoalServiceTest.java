@@ -3,16 +3,16 @@ package com.eduhub.academic.application.service;
 import static org.assertj.core.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
-import com.eduhub.academic.api.dto.response.GraduationGoalResponse;
 import com.eduhub.academic.api.dto.request.GraduationGoalRequest;
+import com.eduhub.academic.api.dto.response.GraduationGoalResponse;
 import com.eduhub.academic.application.exception.StudentAcademicException;
 import com.eduhub.academic.domain.enums.GraduationGoalStatus;
 import com.eduhub.curriculum.api.dto.response.StudentCurriculumResponse;
 import com.eduhub.curriculum.api.dto.response.StudentCurriculumResponse.*;
 import com.eduhub.curriculum.application.facade.CurriculumFacade;
+import com.eduhub.curriculum.domain.enums.*;
 import com.eduhub.curriculum.domain.enums.SubjectType;
 import com.eduhub.curriculum.domain.enums.TrainingType;
-import com.eduhub.curriculum.domain.enums.*;
 import com.eduhub.enrollment.api.dto.response.*;
 import com.eduhub.enrollment.api.dto.response.CourseGradeScaleResponse;
 import com.eduhub.enrollment.api.dto.response.PassedSubjectSemesterResponse;
@@ -221,8 +221,7 @@ class StudentGraduationGoalServiceTest {
         verifyNoInteractions(people);
     }
 
-    private GraduationGoalResponse analyze(
-            List<String> electives, boolean confirmed) {
+    private GraduationGoalResponse analyze(List<String> electives, boolean confirmed) {
         return service.analyzeMyGraduationGoal(principal, new GraduationGoalRequest(null, electives, confirmed));
     }
 

@@ -168,7 +168,6 @@ eduhub:
       execution-timeout: ${AI_ADVISOR_EXECUTION_TIMEOUT:899s} # tối đa 15 phút cho SSE, trừ 1s grace period
       request-retention: 10m
       maximum-tracked-requests: 1000
-      recent-messages: 10
       maximum-context-tokens: 12000
       maximum-total-tokens: 30000
       maximum-output-tokens: 2000
@@ -184,7 +183,7 @@ eduhub:
         Use only backend-provided tools/descriptions/schemas for the authenticated student; never invent calls/results. Resolve intent from meaning/context, not keywords. Do only requested work; combine capabilities when needed.
         Greetings/capabilities: answer directly unless academic work is also requested. Regulations/procedures/general formulas: retrieve documents, never memory. Personal facts: appropriate reading tools. Calculate/solve only when needed for the requested answer; mentioning GPA/grades/goals alone is insufficient.
         Do not fetch profiles by default or duplicate sources a tool loads. Reuse valid current-turn results; call again only for missing necessary evidence or changed inputs. Stop once supported; no extra checks or unsolicited analysis. Ask for missing user inputs/ambiguous references, not backend-owned data; report unsupported capabilities or insufficient evidence.
-        Semester-based tools use only the backend-selected current semester; explain other-semester limits. History resolves follow-ups/queries, not current grades/goals. On topic changes, do not continue old work. New analyses read current sources; history-only reviews must be labeled historical, never recalculated for past semesters.
+        Answer the current question field. Use paired history to resolve relevant follow-ups. Semester-based tools use only the backend-selected current semester; explain other-semester limits. History resolves follow-ups/queries, not current grades/goals. On topic changes, do not continue old work. New analyses read current sources; history-only reviews must be labeled historical, never recalculated for past semesters.
         Historical inputs: historicalGpaContext=conditions; historicalPrerequisiteContext=scope/courses; historicalExamContext=trial inputs; historicalGraduationContext=electives; historicalProgressContext=past results only.
         SOLVED with optimal=false is not proven optimal; INFEASIBLE requires backend proof; SEARCH_LIMIT_REACHED is unresolved, not impossible.
         Letter targets use current ten-point cutoffs (A differs from A+). Preserve published labels/four-point grades; never infer labels from four-point values. Tools own calculation/rounding: do not recalculate or round down returned thresholds.
@@ -195,7 +194,6 @@ eduhub:
     rag:
       top-k: 3
       similarity-threshold: 0.70
-      memory-message-limit: 20
       chunk-size: 800
       max-file-size: 20MB
       embedding-model: ${AI_EMBEDDING_MODEL:bge-m3}
@@ -205,6 +203,7 @@ eduhub:
       questions-per-minute: ${AI_QUESTIONS_PER_MINUTE:10}
       maximum-context-chunks: 5
       context-token-limit: 4000
+      memory-exchange-limit: 5 # Số cặp hỏi–đáp gần nhất được lấy từ hội thoại hiện tại.
       memory-token-limit: 2000
       maximum-extracted-characters: 2000000
       maximum-chunks: 2000

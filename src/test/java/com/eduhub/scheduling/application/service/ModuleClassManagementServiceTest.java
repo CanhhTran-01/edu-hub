@@ -16,18 +16,18 @@ import com.eduhub.scheduling.api.dto.request.CancelModuleClassRequest;
 import com.eduhub.scheduling.api.dto.request.UpdateModuleClassRequest;
 import com.eduhub.scheduling.application.exception.ModuleClassConflictException;
 import com.eduhub.scheduling.domain.enums.ModuleClassStatus;
-import com.eduhub.scheduling.domain.model.ModuleClass;
 import com.eduhub.scheduling.domain.model.ClassSchedule;
-import com.eduhub.scheduling.domain.model.Semester;
+import com.eduhub.scheduling.domain.model.ModuleClass;
 import com.eduhub.scheduling.domain.model.Room;
+import com.eduhub.scheduling.domain.model.Semester;
 import com.eduhub.scheduling.domain.policy.OpeningDemandPolicy;
-import com.eduhub.scheduling.domain.repository.ModuleClassRepository;
 import com.eduhub.scheduling.domain.repository.ClassScheduleRepository;
+import com.eduhub.scheduling.domain.repository.ModuleClassRepository;
+import com.eduhub.scheduling.domain.repository.RoomRepository;
 import com.eduhub.scheduling.domain.repository.SemesterRepository;
 import com.eduhub.shared.config.TimeConfig;
 import com.eduhub.shared.exception.BaseException;
 import com.eduhub.shared.exception.ErrorCode;
-import com.eduhub.scheduling.domain.repository.RoomRepository;
 import com.eduhub.shared.systemconfig.SystemConfigTestData;
 import jakarta.persistence.EntityManager;
 import java.time.*;
@@ -291,20 +291,12 @@ class ModuleClassManagementServiceTest {
         item.changeCapacity(40);
         when(people.findLecturersByIds(Set.of(5001L))).thenReturn(List.of());
         when(curriculum.findSubjectsByIds(Set.of(1L))).thenReturn(List.of());
-        var room = Room.builder()
-                .roomCode("101-TA1")
-                .capacity(50)
-                .build();
+        var room = Room.builder().roomCode("101-TA1").capacity(50).build();
         room.setId(501L);
-        var schedule = ClassSchedule.builder()
-                .moduleClass(item)
-                .room(room)
-                .build();
+        var schedule = ClassSchedule.builder().moduleClass(item).room(room).build();
         when(classScheduleRepository.findAll(
                         org.mockito.ArgumentMatchers
-                                .<org.springframework.data.jpa.domain.Specification<
-                                        ClassSchedule>>
-                                        any(),
+                                .<org.springframework.data.jpa.domain.Specification<ClassSchedule>>any(),
                         any(org.springframework.data.domain.Sort.class)))
                 .thenReturn(List.of(schedule));
         when(roomRepository.findForUpdateByIdAndDeletedFalse(501L)).thenReturn(Optional.of(room));

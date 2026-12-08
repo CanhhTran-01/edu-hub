@@ -17,7 +17,6 @@ import com.eduhub.aiassistant.domain.policy.AiContentPolicy;
 import com.eduhub.enrollment.api.dto.request.MinimumExamScoreRequest;
 import com.eduhub.enrollment.api.dto.response.MinimumExamScoreResponse;
 import com.eduhub.enrollment.application.facade.EnrollmentFacade;
-import com.eduhub.shared.common.TextsNormalizer;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.util.List;
@@ -89,7 +88,6 @@ public class AdvisorToolService {
 
     public MinimumExamScoreResponse solveExamScore(
             AdvisorChatExecution execution,
-            String subjectName,
             BigDecimal componentScore1,
             BigDecimal componentScore2,
             String targetGradeLetter,
@@ -97,14 +95,9 @@ public class AdvisorToolService {
         accessService.requireStudent(execution.getPrincipal());
         var previous = execution.getExamScoreContext();
         execution.beginExamScoreCalculation();
-        // Chỉ kế thừa số đã nhập của cùng môn; đổi môn phải cung cấp lại đủ đầu vào.
-        boolean canInherit = !resetInputs
-                && previous != null
-                && (subjectName == null
-                        || TextsNormalizer.normalizeKey(subjectName)
-                                .equals(TextsNormalizer.normalizeKey(previous.subjectName())));
+        // Đủ hai điểm bắt đầu phép tính mới. Chỉ kế thừa đầu vào còn thiếu khi người dùng hỏi tiếp.
+        boolean canInherit = !resetInputs && previous != null && (componentScore1 == null || componentScore2 == null);
         var request = new MinimumExamScoreRequest(
-                subjectName != null ? subjectName : canInherit ? previous.subjectName() : null,
                 componentScore1 != null ? componentScore1 : canInherit ? previous.componentScore1() : null,
                 componentScore2 != null ? componentScore2 : canInherit ? previous.componentScore2() : null,
                 targetGradeLetter != null ? targetGradeLetter : canInherit ? previous.targetGradeLetter() : null);

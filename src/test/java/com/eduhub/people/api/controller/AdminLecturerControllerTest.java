@@ -170,9 +170,7 @@ class AdminLecturerControllerTest {
                         .facultyCode("CNTT")
                         .email("new@example.com")
                         .teachingSubjects(
-                                List.of(SubjectSimpleResponse.builder()
-                                        .id(10L)
-                                        .build()))
+                                List.of(SubjectSimpleResponse.builder().id(10L).build()))
                         .build());
         mockMvc.perform(
                         put("/api/v1/lecturers/1")
@@ -435,9 +433,7 @@ class AdminLecturerControllerTest {
                         .recruitmentYear(2026)
                         .status(LecturerStatus.INACTIVE)
                         .teachingSubjects(
-                                List.of(SubjectSimpleResponse.builder()
-                                        .id(10L)
-                                        .build()))
+                                List.of(SubjectSimpleResponse.builder().id(10L).build()))
                         .build());
 
         mockMvc.perform(get("/api/v1/lecturers/1"))

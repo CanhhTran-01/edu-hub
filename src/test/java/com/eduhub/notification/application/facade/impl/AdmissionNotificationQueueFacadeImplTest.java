@@ -13,17 +13,16 @@ import com.eduhub.notification.domain.enums.NotificationDeliveryState;
 import com.eduhub.notification.domain.enums.NotificationStatus;
 import com.eduhub.notification.domain.model.QueuedAdmissionNotification;
 import com.eduhub.notification.domain.repository.QueuedAdmissionNotificationRepository;
+import com.eduhub.people.application.facade.PeopleFacade;
+import com.eduhub.people.application.facade.dto.AdmissionStudentInfo;
 import com.eduhub.shared.config.TimeConfig;
+import com.eduhub.shared.systemconfig.SystemConfigTestData;
+import com.eduhub.shared.systemconfig.domain.enums.SystemConfigKey;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.stream.LongStream;
-
-import com.eduhub.people.application.facade.PeopleFacade;
-import com.eduhub.people.application.facade.dto.AdmissionStudentInfo;
-import com.eduhub.shared.systemconfig.SystemConfigTestData;
-import com.eduhub.shared.systemconfig.domain.enums.SystemConfigKey;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -37,14 +36,9 @@ class AdmissionNotificationQueueFacadeImplTest {
     private final QueuedAdmissionNotificationRepository notifications =
             mock(QueuedAdmissionNotificationRepository.class);
     private final ApplicationEventPublisher events = mock(ApplicationEventPublisher.class);
-    private final PeopleFacade.Admission people =
-            mock(PeopleFacade.Admission.class);
+    private final PeopleFacade.Admission people = mock(PeopleFacade.Admission.class);
     private final AdmissionNotificationQueueFacadeImpl facade = new AdmissionNotificationQueueFacadeImpl(
-            notifications,
-            events,
-            CLOCK,
-            SystemConfigTestData.configuredService(),
-            people);
+            notifications, events, CLOCK, SystemConfigTestData.configuredService(), people);
 
     @BeforeEach
     void assignId() {
@@ -195,10 +189,8 @@ class AdmissionNotificationQueueFacadeImplTest {
                 notifications,
                 events,
                 CLOCK,
-                SystemConfigTestData.configuredService(java.util.Map.of(
-                        SystemConfigKey
-                                .ADMISSION_NOTIFICATIONS_ENABLED,
-                        "false")),
+                SystemConfigTestData.configuredService(
+                        java.util.Map.of(SystemConfigKey.ADMISSION_NOTIFICATIONS_ENABLED, "false")),
                 people);
         when(notifications.countDeliveryStates(List.of(2L)))
                 .thenReturn(List.of(deliveryCount(NotificationStatus.PENDING, 0, 1)));
@@ -232,8 +224,7 @@ class AdmissionNotificationQueueFacadeImplTest {
         var response = facade.searchNotifications(List.of(2L), request);
         assertThat(response.getContent()).singleElement().satisfies(detail -> {
             assertThat(detail.fullName()).isEqualTo("Nguyễn Văn An");
-            assertThat(detail.deliveryState())
-                    .isEqualTo(NotificationDeliveryState.WAITING_RETRY);
+            assertThat(detail.deliveryState()).isEqualTo(NotificationDeliveryState.WAITING_RETRY);
             assertThat(detail.nextAttemptAt()).isNotNull();
         });
         notification.setState(NotificationStatus.SENT);

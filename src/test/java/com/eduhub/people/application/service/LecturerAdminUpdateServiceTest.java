@@ -20,6 +20,7 @@ import com.eduhub.people.domain.model.Lecturer;
 import com.eduhub.people.domain.model.LecturerTeachingSubject;
 import com.eduhub.people.domain.repository.LecturerRepository;
 import com.eduhub.people.domain.repository.LecturerTeachingSubjectRepository;
+import com.eduhub.scheduling.application.facade.SchedulingFacade;
 import com.eduhub.shared.common.TextsNormalizer;
 import com.eduhub.shared.config.TimeConfig;
 import com.eduhub.shared.exception.ErrorCode;
@@ -31,8 +32,6 @@ import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
-
-import com.eduhub.scheduling.application.facade.SchedulingFacade;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -53,9 +52,8 @@ class LecturerAdminUpdateServiceTest {
     private final IdentityFacade identityFacade = mock(IdentityFacade.class);
     private final CurriculumFacade.TeachingSubjects curriculumTeachingSubjects =
             mock(CurriculumFacade.TeachingSubjects.class);
-    private final SchedulingFacade.TeachingAssignments
-            teachingAssignments =
-                    mock(SchedulingFacade.TeachingAssignments.class);
+    private final SchedulingFacade.TeachingAssignments teachingAssignments =
+            mock(SchedulingFacade.TeachingAssignments.class);
     private final LecturerAdminUpdateService lecturerAdminUpdateService = new LecturerAdminUpdateService(
             lecturerRepository,
             teachingSubjectRepository,

@@ -8,12 +8,12 @@ import com.eduhub.curriculum.api.dto.response.SubjectSimpleResponse;
 import com.eduhub.curriculum.application.facade.CurriculumFacade;
 import com.eduhub.enrollment.application.facade.EnrollmentFacade;
 import com.eduhub.identity.api.dto.response.UserInfoResponse;
+import com.eduhub.identity.application.exception.IdentityAuthenticationException;
 import com.eduhub.identity.application.facade.IdentityFacade;
 import com.eduhub.people.application.facade.PeopleFacade;
 import com.eduhub.people.domain.model.Lecturer;
 import com.eduhub.scheduling.api.dto.request.ModuleClassRosterSearchRequest;
 import com.eduhub.scheduling.api.dto.response.ModuleClassResponse;
-import com.eduhub.identity.application.exception.IdentityAuthenticationException;
 import com.eduhub.scheduling.application.exception.ModuleClassRosterException;
 import com.eduhub.scheduling.domain.enums.ModuleClassStatus;
 import com.eduhub.scheduling.domain.model.ModuleClass;
@@ -79,8 +79,7 @@ class ModuleClassRosterServiceTest {
     @Test
     void propagatesInvalidAccountOrRevokedSessionWithoutReadingClassData() {
         when(identity.requireCurrentUser(principal))
-                .thenThrow(new IdentityAuthenticationException(
-                        ErrorCode.UNAUTHENTICATED));
+                .thenThrow(new IdentityAuthenticationException(ErrorCode.UNAUTHENTICATED));
         assertThatThrownBy(() -> service.findRoster(principal, 100L))
                 .isInstanceOf(IdentityAuthenticationException.class);
         verifyNoInteractions(classes, semesters, people, enrollment, classService);

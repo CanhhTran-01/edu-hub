@@ -16,7 +16,7 @@ import com.eduhub.admission.api.exception.AdmissionExceptionHandler;
 import com.eduhub.admission.application.exception.AdmissionImportScopeException;
 import com.eduhub.admission.application.exception.AdmissionPlanException;
 import com.eduhub.admission.application.service.*;
-import com.eduhub.admission.application.service.*;
+import com.eduhub.notification.api.dto.response.AdmissionNotificationProgressResponse;
 import com.eduhub.shared.common.ApiResponseFactory;
 import com.eduhub.shared.common.FieldErrorDetail;
 import com.eduhub.shared.config.TimeConfig;
@@ -25,8 +25,6 @@ import com.eduhub.shared.exception.GlobalExceptionHandler;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.List;
-
-import com.eduhub.notification.api.dto.response.AdmissionNotificationProgressResponse;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -46,7 +44,7 @@ class AdmissionControllerTest {
     private final AdmissionImportService admissionImportService = mock(AdmissionImportService.class);
     private final AdmissionAllocationService allocationService = mock(AdmissionAllocationService.class);
     private final AdmissionApplicantCorrectionService correctionService =
-                    mock(AdmissionApplicantCorrectionService.class);
+            mock(AdmissionApplicantCorrectionService.class);
     private final AdmissionNotificationQueryService notificationQueryService =
             mock(AdmissionNotificationQueryService.class);
     private MockMvc mvc;

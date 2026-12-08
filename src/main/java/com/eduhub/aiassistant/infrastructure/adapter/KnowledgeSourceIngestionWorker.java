@@ -1,9 +1,9 @@
 package com.eduhub.aiassistant.infrastructure.adapter;
 
 import com.eduhub.aiassistant.application.exception.AiAssistantException;
+import com.eduhub.aiassistant.application.port.*;
 import com.eduhub.aiassistant.application.port.DocumentChunkingPort;
 import com.eduhub.aiassistant.application.port.KnowledgeChunkPort;
-import com.eduhub.aiassistant.application.port.*;
 import com.eduhub.aiassistant.application.service.KnowledgeSourceIngestionService;
 import com.eduhub.aiassistant.application.service.KnowledgeSourceIngestionService.IngestionTask;
 import com.eduhub.aiassistant.domain.policy.AiContentPolicy;

@@ -1,11 +1,10 @@
 package com.eduhub.scheduling.api.mapper;
 
 import com.eduhub.curriculum.api.dto.response.SubjectSimpleResponse;
+import com.eduhub.scheduling.api.dto.response.ClassScheduleResponse;
 import com.eduhub.scheduling.api.dto.response.ModuleClassResponse;
 import com.eduhub.scheduling.api.dto.response.ModuleClassSimpleResponse;
 import com.eduhub.scheduling.domain.model.ModuleClass;
-import com.eduhub.scheduling.api.dto.response.ClassScheduleResponse;
-
 import java.util.List;
 import java.util.Map;
 

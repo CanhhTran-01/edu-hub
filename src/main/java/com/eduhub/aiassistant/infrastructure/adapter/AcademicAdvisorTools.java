@@ -90,30 +90,30 @@ public final class AcademicAdvisorTools {
 
     @Tool(
             name = EXAM_SCORE_TOOL,
-            description =
-                    "Trial minimum exam score for a target letter from entered TP1/TP2; the course is a label, with no registration, semester, or GPA goal required. "
-                            + "Missing inputs/... require clarification; never infer or fetch grades. Backend uses Enrollment scale/rounding, "
-                            + "returning 0.001-step and safe two-decimal thresholds. UNREACHABLE only if backend confirms exam=10 still fails. "
-                            + "Same-course follow-ups send changed fields only; a new course/template needs complete inputs.")
+            description = "Calculate trial process score and minimum exam scores from entered TP1 and TP2. "
+                    + "Without a target letter, return the thresholds for all configured grade bands. "
+                    + "For a specific target letter, return only that threshold. A course name is unnecessary. "
+                    + "Ask for missing scores; never infer or fetch grades. Backend verifies the rounding and reachability. "
+                    + "For an explicit follow-up on the last calculation, pass only changed inputs.")
     public MinimumExamScoreResponse solveExamScore(
-            @ToolParam(description = "Course label; null preserves the previous course.", required = false)
-                    String subjectName,
             @ToolParam(
-                            description = "TP1: number 0..10, at most 3 decimals; null if missing/unchanged.",
+                            description = "TP1: number 0..10, up to 3 decimals; null if missing or unchanged.",
                             required = false)
                     BigDecimal componentScore1,
             @ToolParam(
-                            description = "TP2: number 0..10, at most 3 decimals; null if missing/unchanged.",
+                            description = "TP2: number 0..10, up to 3 decimals; null if missing or unchanged.",
                             required = false)
                     BigDecimal componentScore2,
-            @ToolParam(description = "Target letter (e.g. A, A+, B); null if missing/unchanged.", required = false)
+            @ToolParam(
+                            description =
+                                    "Optional target letter, e.g. A or B+. Omit for a new calculation across all bands.",
+                            required = false)
                     String targetGradeLetter,
             @ToolParam(
                             description =
-                                    "true for a new question/template/course; false for same-course follow-ups retaining other inputs.")
+                                    "True for a fresh calculation; false only when the user follows up on the prior calculation.")
                     boolean resetInputs) {
-        return toolService.solveExamScore(
-                execution, subjectName, componentScore1, componentScore2, targetGradeLetter, resetInputs);
+        return toolService.solveExamScore(execution, componentScore1, componentScore2, targetGradeLetter, resetInputs);
     }
 
     @Tool(

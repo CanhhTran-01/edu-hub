@@ -21,9 +21,8 @@ import org.springframework.data.repository.query.Param;
 public interface UserRepository extends JpaRepository<User, Long>, JpaSpecificationExecutor<User> {
     boolean existsByUsername(String username);
 
-    @Query(
-            "select new com.eduhub.identity.api.dto.response.UserAccountEmailResponse(account.id, account.email) "
-                    + "from User account where account.id in :userIds order by account.id")
+    @Query("select new com.eduhub.identity.api.dto.response.UserAccountEmailResponse(account.id, account.email) "
+            + "from User account where account.id in :userIds order by account.id")
     List<UserAccountEmailResponse> findAccountEmailsByUserIds(@Param("userIds") Set<Long> userIds);
 
     @Query("select account.id from User account where lower(trim(account.email)) = lower(trim(:email))")

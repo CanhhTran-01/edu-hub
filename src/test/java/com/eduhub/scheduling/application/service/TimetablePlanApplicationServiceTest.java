@@ -14,8 +14,6 @@ import com.eduhub.scheduling.api.dto.request.ApplyTimetablePlanRequest;
 import com.eduhub.scheduling.api.dto.request.CreateTimetablePlanRequest;
 import com.eduhub.scheduling.application.exception.TimetableException;
 import com.eduhub.scheduling.domain.enums.*;
-import com.eduhub.scheduling.domain.model.*;
-import com.eduhub.scheduling.domain.repository.*;
 import com.eduhub.scheduling.domain.enums.ModuleClassStatus;
 import com.eduhub.scheduling.domain.enums.RoomStatus;
 import com.eduhub.scheduling.domain.enums.TimetablePlanState;

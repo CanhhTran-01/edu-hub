@@ -9,14 +9,13 @@ import com.eduhub.scheduling.domain.model.Semester;
 import com.eduhub.scheduling.domain.model.TimetableProblem;
 import com.eduhub.scheduling.domain.policy.ModuleClassLifecyclePolicy;
 import com.eduhub.scheduling.domain.repository.*;
+import com.eduhub.scheduling.domain.repository.ClassScheduleRepository;
+import com.eduhub.scheduling.domain.repository.ModuleClassRepository;
+import com.eduhub.scheduling.domain.repository.SemesterRepository;
 import java.time.*;
 import java.util.*;
 import java.util.function.Function;
 import java.util.stream.Collectors;
-
-import com.eduhub.scheduling.domain.repository.ClassScheduleRepository;
-import com.eduhub.scheduling.domain.repository.ModuleClassRepository;
-import com.eduhub.scheduling.domain.repository.SemesterRepository;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.domain.Sort;

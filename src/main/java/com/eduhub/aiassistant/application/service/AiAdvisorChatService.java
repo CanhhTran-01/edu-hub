@@ -18,11 +18,8 @@ import com.eduhub.aiassistant.api.dto.response.AdvisorChatConfigResponse;
 import com.eduhub.aiassistant.api.dto.response.AdvisorMessagePayloadResponse;
 import com.eduhub.aiassistant.api.dto.response.AdvisorRequestStatusResponse;
 import com.eduhub.aiassistant.application.exception.AiAssistantException;
-import com.eduhub.aiassistant.application.port.AiAdvisorModelPort;
-import com.eduhub.aiassistant.infrastructure.config.AiAdvisorProperties;
-import com.eduhub.aiassistant.infrastructure.config.AiRagProperties;
 import com.eduhub.aiassistant.application.port.*;
-import com.eduhub.aiassistant.application.port.AiAdvisorModelPort.ConversationMessage;
+import com.eduhub.aiassistant.application.port.AiAdvisorModelPort;
 import com.eduhub.aiassistant.application.port.KnowledgeChunkPort.RetrievedChunk;
 import com.eduhub.aiassistant.application.service.AdvisorChatExecution.AdvisorExecutionStoppedException;
 import com.eduhub.aiassistant.application.service.AdvisorChatExecution.ChatUsageSnapshot;
@@ -31,6 +28,8 @@ import com.eduhub.aiassistant.domain.policy.AiContentPolicy;
 import com.eduhub.aiassistant.infrastructure.adapter.AiTokenCounter;
 import com.eduhub.aiassistant.infrastructure.adapter.OllamaChatModelCatalog;
 import com.eduhub.aiassistant.infrastructure.config.*;
+import com.eduhub.aiassistant.infrastructure.config.AiAdvisorProperties;
+import com.eduhub.aiassistant.infrastructure.config.AiRagProperties;
 import com.eduhub.enrollment.api.dto.response.MinimumExamScoreResponse;
 import com.eduhub.enrollment.domain.enums.MinimumExamScoreStatus;
 import com.eduhub.shared.exception.BaseException;
@@ -211,8 +210,8 @@ public class AiAdvisorChatService {
         try {
             // 1. Đăng ký worker thread và gọi AI Agent để xử lý câu hỏi.
             execution.registerWorkerThread();
-            String modelAnswerText = modelPort.answer(
-                    execution, selectHistory(execution.getConversation().messages()));
+            String modelAnswerText =
+                    modelPort.answer(execution, execution.getConversation().exchanges());
             execution.checkCanContinue();
 
             processingStage = "VERIFY_AND_SAVE";
@@ -581,21 +580,6 @@ public class AiAdvisorChatService {
         return new AiAssistantException(ErrorCode.AI_CHAT_REQUEST_CONFLICT, "requestId", requestId.toString());
     }
 
-    private List<ConversationMessage> selectHistory(List<ConversationMessage> history) {
-        var selected = new ArrayList<ConversationMessage>();
-        int estimatedTokens = 0;
-        for (int index = history.size() - 1; index >= 0 && selected.size() < properties.getRecentMessages(); index--) {
-            var message = history.get(index);
-            String content = AiContentPolicy.redactPromptText(message.content());
-            int messageTokens = tokenCounter.countTokens(content) + 16;
-            if (estimatedTokens + messageTokens > ragProperties.getMemoryTokenLimit()) break;
-            selected.add(new ConversationMessage(message.role(), content));
-            estimatedTokens += messageTokens;
-        }
-        Collections.reverse(selected);
-        return List.copyOf(selected);
-    }
-
     private boolean isSafeClarification(String modelAnswerText) {
         return modelAnswerText != null
                 && !modelAnswerText.isBlank()
@@ -666,8 +650,7 @@ public class AiAdvisorChatService {
         String letters = String.join("/", course.gradeLetters());
         var exact = goal.conditions().stream()
                 .filter(condition -> condition.enrollmentId().equals(course.enrollmentId())
-                        && condition.comparison()
-                                == CourseGradeComparison.EXACT)
+                        && condition.comparison() == CourseGradeComparison.EXACT)
                 .findFirst();
         if (exact.isPresent() && !course.hasPublishedGrade())
             letters = exact.get().gradeLetter();
@@ -765,10 +748,7 @@ public class AiAdvisorChatService {
     }
 
     private String renderExamScore(MinimumExamScoreResponse response) {
-        var text = new StringBuilder("Tính điểm thi tối thiểu — ")
-                .append(Objects.requireNonNullElse(response.subjectName(), "chưa điền tên môn"))
-                .append('\n')
-                .append(response.message());
+        var text = new StringBuilder("Tính điểm thi tối thiểu\n").append(response.message());
         if (response.componentScore1() != null)
             text.append("\nTP1 đã nhập: ").append(displayNumber(response.componentScore1()));
         if (response.componentScore2() != null)
@@ -777,7 +757,16 @@ public class AiAdvisorChatService {
             text.append("\nMục tiêu: từ ").append(response.targetGradeLetter()).append(" trở lên");
         if (response.processScore() != null)
             text.append("\nĐiểm quá trình sau làm tròn: ").append(displayNumber(response.processScore()));
-        if (response.status() == MinimumExamScoreStatus.SOLVED) {
+        if (response.gradeThresholds() != null) {
+            for (var threshold : response.gradeThresholds()) {
+                text.append("\n").append(threshold.targetGradeLetter()).append(": ");
+                if (threshold.reachable()) {
+                    text.append(displayNumber(threshold.minimumExamScoreTwoDecimals()));
+                } else {
+                    text.append("Chưa thể đạt kể cả khi thi 10");
+                }
+            }
+        } else if (response.status() == MinimumExamScoreStatus.SOLVED) {
             text.append("\nĐiểm thi tối thiểu (bước 0,001): ")
                     .append(displayNumber(response.minimumExamScore()))
                     .append("\nNếu chỉ nhập hai chữ số thập phân: ")

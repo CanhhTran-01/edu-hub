@@ -37,6 +37,7 @@ import java.time.Duration;
 import java.util.*;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 import lombok.extern.slf4j.Slf4j;
 import org.jspecify.annotations.NonNull;
 import org.springframework.ai.chat.messages.*;
@@ -95,7 +96,7 @@ public class SpringAiAdvisorModelAdapter implements AiAdvisorModelPort {
     }
 
     @Override
-    public String answer(AdvisorChatExecution execution, List<ConversationMessage> history) {
+    public String answer(AdvisorChatExecution execution, List<ConversationExchange> history) {
         // 1. Khởi tạo context cho AI.
         List<Message> messages = buildInitialMessages(execution, history);
 
@@ -130,18 +131,18 @@ public class SpringAiAdvisorModelAdapter implements AiAdvisorModelPort {
         }
     }
 
-    private List<Message> buildInitialMessages(AdvisorChatExecution execution, List<ConversationMessage> history) {
+    private List<Message> buildInitialMessages(AdvisorChatExecution execution, List<ConversationExchange> history) {
         List<Message> messages = new ArrayList<>();
         messages.add(new SystemMessage(properties.requireSystemPrompt()));
         var context = new LinkedHashMap<String, Object>();
-        context.put("question", execution.getQuestion());
         context.put("history", history);
-        // Trạng thái chính xác nằm ngoài sliding window nhưng vẫn được tính vào ngân sách toàn prompt.
+        // Ngữ cảnh học vụ lấy từ các cặp được chọn và vẫn tính vào ngân sách toàn prompt.
         context.put("historicalGpaContext", gpaContext(execution.getGpaContext()));
         context.put("historicalPrerequisiteContext", prerequisiteContext(execution.getPrerequisiteContext()));
         context.put("historicalExamContext", examContext(execution.getExamScoreContext()));
         context.put("historicalProgressContext", progressContext(execution.getAcademicProgressContext()));
         context.put("historicalGraduationContext", graduationContext(execution.getGraduationContext()));
+        context.put("question", execution.getQuestion());
         messages.add(new UserMessage(objectMapper.writeValueAsString(context)));
         return messages;
     }
@@ -401,18 +402,7 @@ public class SpringAiAdvisorModelAdapter implements AiAdvisorModelPort {
 
     @Override
     public String commentOnSimulation(String verifiedSimulationJson) {
-        var chatModelName = chatModelCatalog
-                .findChatModel(properties.getDefaultChatModel())
-                .orElseThrow(() -> new AiAssistantException(ErrorCode.AI_SERVICE_UNAVAILABLE))
-                .name();
-        var options = configureRequestOptions(chatModelName, false, properties.getMaximumOutputTokens(), List.of())
-                .format(null)
-                .build();
-        var response = chatModel.call(new Prompt(
-                List.of(
-                        new SystemMessage(properties.requireSimulationCommentPrompt()),
-                        new UserMessage(verifiedSimulationJson)),
-                options));
+        var response = chatModel.call(simulationPrompt(verifiedSimulationJson));
         if (response == null || response.hasToolCalls() || response.getResults().isEmpty())
             throw new AiAssistantException(ErrorCode.AI_SERVICE_UNAVAILABLE);
         String comment = extractVisibleContent(response);
@@ -425,6 +415,59 @@ public class SpringAiAdvisorModelAdapter implements AiAdvisorModelPort {
                 || comment.contains("<")
                 || comment.contains(">")) throw new AiAssistantException(ErrorCode.AI_SERVICE_UNAVAILABLE);
         return comment.replaceAll("\\s+", " ");
+    }
+
+    @Override
+    public void streamSimulationComment(
+            String verifiedSimulationJson, Duration remainingTime, Consumer<String> onText) {
+        long deadline = System.nanoTime() + remainingTime.toNanos();
+        var prompt = simulationPrompt(verifiedSimulationJson);
+        Duration timeLeft = Duration.ofNanos(deadline - System.nanoTime());
+        if (timeLeft.isNegative() || timeLeft.isZero())
+            throw new AiAssistantException(ErrorCode.AI_SERVICE_UNAVAILABLE);
+        Duration timeout = timeLeft.compareTo(ollamaRequestTimeout) < 0 ? timeLeft : ollamaRequestTimeout;
+        var responseChunks = chatModel.stream(prompt)
+                .takeUntilOther(Mono.delay(timeout)
+                        .then(Mono.error(new TimeoutException("Quá hạn nhận nhận xét What-If từ Ollama"))));
+
+        int remainingCharacters = properties.getMaximumSimulationCommentCharacters();
+        boolean hasVisibleText = false;
+        // Đọc theo nhịp gửi SSE và đóng đăng ký với Ollama khi dừng hoặc khi client ngắt kết nối.
+        try (var stream = responseChunks.toStream(1)) {
+            var chunks = stream.iterator();
+            while (remainingCharacters > 0 && chunks.hasNext()) {
+                var chunk = chunks.next();
+                if (chunk.hasToolCalls()) throw new AiAssistantException(ErrorCode.AI_SERVICE_UNAVAILABLE);
+                var generation = chunk.getResult();
+                String text = generation == null ? null : generation.getOutput().getText();
+                if (text == null || text.isEmpty()) continue;
+
+                int length = Math.min(text.length(), remainingCharacters);
+                if (length < text.length() && Character.isHighSurrogate(text.charAt(length - 1))) length--;
+                if (length == 0) break;
+                String delta = text.substring(0, length);
+                onText.accept(delta);
+                hasVisibleText |= !delta.isBlank();
+                remainingCharacters -= length;
+                if (length < text.length()) break;
+            }
+        }
+        if (!hasVisibleText) throw new AiAssistantException(ErrorCode.AI_SERVICE_UNAVAILABLE);
+    }
+
+    private Prompt simulationPrompt(String verifiedSimulationJson) {
+        var chatModelName = chatModelCatalog
+                .findChatModel(properties.getDefaultChatModel())
+                .orElseThrow(() -> new AiAssistantException(ErrorCode.AI_SERVICE_UNAVAILABLE))
+                .name();
+        var options = configureRequestOptions(chatModelName, false, properties.getMaximumOutputTokens(), List.of())
+                .format(null)
+                .build();
+        return new Prompt(
+                List.of(
+                        new SystemMessage(properties.requireSimulationCommentPrompt()),
+                        new UserMessage(verifiedSimulationJson)),
+                options);
     }
 
     private String canonicalGpaArguments(JsonNode arguments) {
@@ -744,23 +787,21 @@ public class SpringAiAdvisorModelAdapter implements AiAdvisorModelPort {
 
     private String canonicalExamArguments(JsonNode arguments) {
         for (String field : arguments.propertyNames())
-            if (!Set.of("subjectName", "componentScore1", "componentScore2", "targetGradeLetter", "resetInputs")
+            if (!Set.of("componentScore1", "componentScore2", "targetGradeLetter", "resetInputs")
                     .contains(field)) throw new IllegalArgumentException();
         if (!arguments.has("resetInputs") || !arguments.get("resetInputs").isBoolean())
             throw new IllegalArgumentException();
         var canonical = new LinkedHashMap<String, Object>();
-        for (String field : List.of("subjectName", "targetGradeLetter")) {
-            var text = arguments.get(field);
-            if (text != null
-                    && !text.isNull()
-                    && (!text.isString() || text.asString().length() > (field.equals("subjectName") ? 255 : 10)))
-                throw new IllegalArgumentException();
-            canonical.put(
-                    field,
-                    text == null || text.isNull()
-                            ? null
-                            : AiContentPolicy.redactPromptText(AiContentPolicy.normalizeQuestion(text.asString())));
-        }
+        var targetLetter = arguments.get("targetGradeLetter");
+        if (targetLetter != null
+                && !targetLetter.isNull()
+                && (!targetLetter.isString() || targetLetter.asString().length() > 10))
+            throw new IllegalArgumentException();
+        canonical.put(
+                "targetGradeLetter",
+                targetLetter == null || targetLetter.isNull()
+                        ? null
+                        : AiContentPolicy.redactPromptText(AiContentPolicy.normalizeQuestion(targetLetter.asString())));
         for (String field : List.of("componentScore1", "componentScore2")) {
             var score = arguments.get(field);
             if (score != null && !score.isNull() && !score.isNumber()) throw new IllegalArgumentException();
@@ -816,7 +857,6 @@ public class SpringAiAdvisorModelAdapter implements AiAdvisorModelPort {
         if (response == null) return null;
         var context = new LinkedHashMap<String, Object>();
         context.put("status", response.status());
-        context.put("subjectName", response.subjectName());
         context.put("componentScore1", response.componentScore1());
         context.put("componentScore2", response.componentScore2());
         context.put("targetGradeLetter", response.targetGradeLetter());

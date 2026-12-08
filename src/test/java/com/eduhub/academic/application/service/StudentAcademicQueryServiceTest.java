@@ -5,9 +5,9 @@ import static org.mockito.Mockito.*;
 
 import com.eduhub.academic.api.dto.response.AcademicProgressResponse;
 import com.eduhub.academic.application.exception.StudentAcademicException;
+import com.eduhub.curriculum.api.dto.response.*;
 import com.eduhub.curriculum.api.dto.response.SubjectPrerequisitesResponse;
 import com.eduhub.curriculum.api.dto.response.SubjectSimpleResponse;
-import com.eduhub.curriculum.api.dto.response.*;
 import com.eduhub.curriculum.application.facade.CurriculumFacade;
 import com.eduhub.curriculum.domain.enums.TrainingType;
 import com.eduhub.enrollment.api.dto.response.StudentLearningHistoryResponse;

@@ -17,16 +17,15 @@ import com.eduhub.admission.domain.repository.AdmissionApplicantRepository;
 import com.eduhub.admission.domain.repository.AdmissionPlanClassRepository;
 import com.eduhub.people.application.facade.PeopleFacade;
 import com.eduhub.people.application.facade.dto.*;
-import com.eduhub.people.domain.model.*;
-import com.eduhub.people.domain.repository.*;
 import com.eduhub.people.application.facade.dto.AdmissionClassInfo;
 import com.eduhub.people.application.facade.dto.AdmissionClassPrefix;
+import com.eduhub.people.domain.model.*;
+import com.eduhub.people.domain.repository.*;
 import com.eduhub.scheduling.application.facade.SchedulingFacade;
+import com.eduhub.shared.systemconfig.SystemConfigTestData;
 import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.List;
-
-import com.eduhub.shared.systemconfig.SystemConfigTestData;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -201,8 +200,7 @@ class AdmissionPlanQueryServiceTest {
             rooms,
             new AdmissionScoreBalancePolicy(),
             new AdmissionPlanResponseMapper(),
-            org.mapstruct.factory.Mappers.getMapper(
-                    AdmissionScenarioResponseMapper.class),
+            org.mapstruct.factory.Mappers.getMapper(AdmissionScenarioResponseMapper.class),
             SystemConfigTestData.configuredService());
 
     @ParameterizedTest

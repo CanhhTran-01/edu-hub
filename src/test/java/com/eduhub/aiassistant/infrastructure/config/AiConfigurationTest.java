@@ -103,10 +103,14 @@ class AiConfigurationTest {
                 new YamlPropertySourceLoader().load("application", new ClassPathResource("application.yaml"))) {
             environment.getPropertySources().addLast(source);
         }
+        assertThat(environment.getProperty("eduhub.ai.rag.memory-exchange-limit", Integer.class))
+                .isEqualTo(5);
+        environment.setProperty("eduhub.ai.rag.memory-exchange-limit", "7");
         var properties = Binder.get(environment)
                 .bind("eduhub.ai.rag", AiRagProperties.class)
                 .orElseThrow(
                         () -> new IllegalStateException("Không bind được cấu hình eduhub.ai.rag từ application.yaml"));
+        assertThat(properties.getMemoryExchangeLimit()).isEqualTo(7);
         assertThat(properties.getFallbackMessage()).isNotBlank();
         assertThat(properties.getEmbeddingModel()).isEqualTo("bge-m3");
         assertThat(properties.getEmbeddingDimensions()).isEqualTo(1024);

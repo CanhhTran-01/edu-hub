@@ -4,15 +4,7 @@ import static org.assertj.core.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 
-import com.eduhub.academic.api.dto.response.*;
 import com.eduhub.academic.api.dto.request.GpaGoalRequest.CourseGradeConditionRequest;
-import com.eduhub.academic.domain.enums.*;
-import com.eduhub.aiassistant.domain.enums.ChatMessageRole;
-import com.eduhub.aiassistant.domain.model.ChatMessage;
-import com.eduhub.aiassistant.domain.model.ChatSession;
-import com.eduhub.aiassistant.domain.repository.ChatMessageRepository;
-import com.eduhub.aiassistant.domain.repository.ChatSessionRepository;
-import com.eduhub.aiassistant.domain.repository.MessageChunkReferenceRepository;
 import com.eduhub.academic.api.dto.response.*;
 import com.eduhub.academic.domain.enums.*;
 import com.eduhub.aiassistant.api.dto.request.RenameChatSessionRequest;
@@ -20,12 +12,19 @@ import com.eduhub.aiassistant.api.dto.request.SearchChatSessionsRequest;
 import com.eduhub.aiassistant.api.dto.request.UpdateChatSessionPinRequest;
 import com.eduhub.aiassistant.api.dto.response.AdvisorMessagePayloadResponse;
 import com.eduhub.aiassistant.application.exception.AiAssistantException;
-import com.eduhub.aiassistant.application.port.AiAdvisorModelPort.ConversationMessage;
+import com.eduhub.aiassistant.application.port.AiAdvisorModelPort.ConversationExchange;
 import com.eduhub.aiassistant.application.port.KnowledgeChunkPort;
 import com.eduhub.aiassistant.application.port.KnowledgeChunkPort.RetrievedChunk;
 import com.eduhub.aiassistant.domain.enums.*;
+import com.eduhub.aiassistant.domain.enums.ChatMessageRole;
 import com.eduhub.aiassistant.domain.model.*;
+import com.eduhub.aiassistant.domain.model.ChatMessage;
+import com.eduhub.aiassistant.domain.model.ChatSession;
 import com.eduhub.aiassistant.domain.repository.*;
+import com.eduhub.aiassistant.domain.repository.ChatMessageRepository;
+import com.eduhub.aiassistant.domain.repository.ChatSessionRepository;
+import com.eduhub.aiassistant.domain.repository.MessageChunkReferenceRepository;
+import com.eduhub.aiassistant.infrastructure.adapter.AiTokenCounter;
 import com.eduhub.aiassistant.infrastructure.config.AiRagProperties;
 import com.eduhub.aiassistant.infrastructure.serialization.AdvisorMessageContentCodec;
 import com.eduhub.enrollment.api.dto.response.MinimumExamScoreResponse;
@@ -53,11 +52,12 @@ class ChatHistoryServiceTest {
     MessageChunkReferenceRepository references = mock(MessageChunkReferenceRepository.class);
     KnowledgeChunkPort chunks = mock(KnowledgeChunkPort.class);
     AiRagProperties properties = new AiRagProperties();
+    AiTokenCounter tokenCounter = mock(AiTokenCounter.class);
     AdvisorMessageContentCodec codec = new AdvisorMessageContentCodec(
             JsonMapper.builder().findAndAddModules().build());
     Clock clock = Clock.fixed(Instant.parse("2026-11-18T17:00:00Z"), ZoneId.of("Asia/Ho_Chi_Minh"));
-    ChatHistoryService service =
-            new ChatHistoryService(accessService, sessions, messages, references, chunks, properties, clock, codec);
+    ChatHistoryService service = new ChatHistoryService(
+            accessService, sessions, messages, references, chunks, properties, tokenCounter, clock, codec);
     Jwt principal = Jwt.withTokenValue("token")
             .header("alg", "HS256")
             .subject("student")
@@ -419,37 +419,42 @@ class ChatHistoryServiceTest {
     }
 
     @Test
-    void memoryKeepsUserQuestionAndOnlyAnswersWithAllReferencesAvailable() {
+    void pairsRecentExchangesAndDropsThePairWithUnavailableReferences() {
         when(sessions.findByIdAndUserIdAndDeletedFalse(3L, 7L)).thenReturn(Optional.of(session));
-        var userQuestion = new ChatMessage(session, ChatMessageRole.USER, "Quy chế học lại?", LocalDateTime.now(clock));
-        userQuestion.setId(10L);
-        var answerWithoutReferences = message(11L, "Chưa đủ căn cứ.");
-        var answerWithUnavailableSource = message(12L, "Quy chế cũ [K21] [K22].");
-        var answerWithAvailableSource = message(13L, "Quy chế hiện hành [K23].");
+        var firstQuestion = question(10L, "Quy chế học lại?");
+        var lastQuestion = question(14L, "Đăng ký lại thế nào?");
         when(messages.findBySessionIdAndSessionUserIdAndSessionDeletedFalseAndDeletedFalseOrderByIdDesc(
-                        eq(3L), eq(7L), any()))
+                        3L, 7L, PageRequest.of(0, 10)))
                 .thenReturn(List.of(
-                        answerWithAvailableSource, answerWithUnavailableSource, answerWithoutReferences, userQuestion));
-        var availableOldReference = mock(MessageChunkReferenceRepository.ReferenceProjection.class);
-        when(availableOldReference.getMessageId()).thenReturn(12L);
-        when(availableOldReference.getSourceAvailable()).thenReturn(true);
+                        message(15L, "Hướng dẫn hiện hành [K23]."), lastQuestion,
+                        message(13L, "Quy chế cũ [K22]."), question(12L, "Quy chế cũ?"),
+                        message(11L, "Quy chế hiện hành [K21]."), firstQuestion));
+        var firstReference = mock(MessageChunkReferenceRepository.ReferenceProjection.class);
+        when(firstReference.getMessageId()).thenReturn(11L);
+        when(firstReference.getSourceAvailable()).thenReturn(true);
         var unavailableReference = mock(MessageChunkReferenceRepository.ReferenceProjection.class);
-        when(unavailableReference.getMessageId()).thenReturn(12L);
+        when(unavailableReference.getMessageId()).thenReturn(13L);
         when(unavailableReference.getSourceAvailable()).thenReturn(false);
-        var availableReference = mock(MessageChunkReferenceRepository.ReferenceProjection.class);
-        when(availableReference.getMessageId()).thenReturn(13L);
-        when(availableReference.getSourceAvailable()).thenReturn(true);
-        when(references.findOwnedReferences(eq(7L), eq(List.of(13L, 12L, 11L, 10L)), any()))
-                .thenReturn(List.of(availableOldReference, unavailableReference, availableReference));
+        var lastReference = mock(MessageChunkReferenceRepository.ReferenceProjection.class);
+        when(lastReference.getMessageId()).thenReturn(15L);
+        when(lastReference.getSourceAvailable()).thenReturn(true);
+        when(references.findOwnedReferences(eq(7L), eq(List.of(15L, 14L, 13L, 12L, 11L, 10L)), any()))
+                .thenReturn(List.of(firstReference, unavailableReference, lastReference));
 
         var context = service.loadConversation(7L, "3");
 
-        assertThat(context.lastMessageId()).isEqualTo(13L);
-        assertThat(context.messages())
+        assertThat(context.lastMessageId()).isEqualTo(15L);
+        assertThat(context.exchanges())
                 .containsExactly(
-                        new ConversationMessage("USER", userQuestion.getContent()),
-                        new ConversationMessage("ASSISTANT", answerWithAvailableSource.getContent()));
+                        new ConversationExchange(firstQuestion.getContent(), "Quy chế hiện hành [K21]."),
+                        new ConversationExchange(lastQuestion.getContent(), "Hướng dẫn hiện hành [K23]."));
         verify(messages, never()).save(any());
+    }
+
+    private ChatMessage question(Long id, String text) {
+        var question = new ChatMessage(session, ChatMessageRole.USER, text, LocalDateTime.now(clock));
+        question.setId(id);
+        return question;
     }
 
     private ChatMessage message(Long id, String content) {
@@ -491,24 +496,30 @@ class ChatHistoryServiceTest {
 
         assertThat(detail.messages().getLast().content()).isEqualTo(payload.text());
         assertThat(detail.messages().getLast().payload()).isEqualTo(response.getPayload());
-        assertThat(context.messages()).contains(new ConversationMessage("ASSISTANT", payload.text()));
+        assertThat(context.exchanges()).containsExactly(new ConversationExchange("X đúng B", payload.text()));
         assertThat(context.latestGpaGoal()).isEqualTo(response.getPayload().gpaGoal());
         assertThat(context.latestGpaGoal().conditions().getFirst().gradeLetter())
                 .isEqualTo("B");
     }
 
     @Test
-    void latestGpaConditionsAreLoadedEvenWhenTheResultIsOutsideTheRecentMessageWindow() {
+    void tokenBudgetDiscardsWholeOlderPairsAndTheirTypedContext() {
         when(sessions.findByIdAndUserIdAndDeletedFalse(3L, 7L)).thenReturn(Optional.of(session));
+        var recent = new AdvisorMessagePayloadResponse(
+                1, AdvisorMessagePayloadResponse.TYPE, "Bạn muốn tính môn nào?", true, null, null);
         when(messages.findBySessionIdAndSessionUserIdAndSessionDeletedFalseAndDeletedFalseOrderByIdDesc(
-                        eq(3L), eq(7L), any()))
-                .thenReturn(List.of(message(99L, "Tin gần đây không chứa phương án.")));
-        when(messages.findAcademicContextMessages(eq(3L), eq(7L), eq("%\"gpaGoal\":{%"), any()))
-                .thenReturn(List.of(message(11L, codec.encode(payload(false)))));
+                        3L, 7L, PageRequest.of(0, 10)))
+                .thenReturn(List.of(
+                        message(13L, codec.encode(recent)), question(12L, "Tính học vụ giúp tôi"),
+                        message(11L, codec.encode(payload(false))), question(10L, "Tìm phương án GPA")));
+        when(tokenCounter.countTokens("Tìm phương án GPA")).thenReturn(properties.getMemoryTokenLimit());
+
         var context = service.loadConversation(7L, "3");
-        assertThat(context.lastMessageId()).isEqualTo(99L);
-        assertThat(context.latestGpaGoal().conditions()).hasSize(1);
-        assertThat(context.latestGpaGoal().snapshot().semester().getId()).isEqualTo(2L);
+
+        assertThat(context.lastMessageId()).isEqualTo(13L);
+        assertThat(context.exchanges())
+                .containsExactly(new ConversationExchange("Tính học vụ giúp tôi", recent.text()));
+        assertThat(context.latestGpaGoal()).isNull();
     }
 
     @Test
@@ -518,9 +529,9 @@ class ChatHistoryServiceTest {
                 1, AdvisorMessagePayloadResponse.TYPE, "Bạn muốn đúng B hay từ B trở lên?", true, null, null);
         when(messages.findBySessionIdAndSessionUserIdAndSessionDeletedFalseAndDeletedFalseOrderByIdDesc(
                         eq(3L), eq(7L), any()))
-                .thenReturn(List.of(message(11L, codec.encode(clarification))));
-        assertThat(service.loadConversation(7L, "3").messages())
-                .containsExactly(new ConversationMessage("ASSISTANT", clarification.text()));
+                .thenReturn(List.of(message(11L, codec.encode(clarification)), question(10L, "Tôi muốn điểm B")));
+        assertThat(service.loadConversation(7L, "3").exchanges())
+                .containsExactly(new ConversationExchange("Tôi muốn điểm B", clarification.text()));
     }
 
     @Test
@@ -591,39 +602,20 @@ class ChatHistoryServiceTest {
                 .thenReturn(List.of(stored));
         when(messages.findBySessionIdAndSessionUserIdAndSessionDeletedFalseAndDeletedFalseOrderByIdDesc(
                         eq(3L), eq(7L), any()))
-                .thenReturn(List.of(stored));
+                .thenReturn(List.of(stored, question(10L, "Tôi cần bao nhiêu điểm thi?")));
         var detail = service.getSessionById(principal, "3");
         var context = service.loadConversation(7L, "3");
         assertThat(detail.messages().getFirst().payload()).isEqualTo(payload);
-        assertThat(context.messages()).containsExactly(new ConversationMessage("ASSISTANT", payload.text()));
+        assertThat(context.exchanges())
+                .containsExactly(new ConversationExchange("Tôi cần bao nhiêu điểm thi?", payload.text()));
         assertThat(context.latestExamScore().componentScore2()).isEqualByComparingTo("7");
         assertThat(context.latestPrerequisiteImpact().courseReferences()).containsExactly("S1");
     }
 
     @Test
-    void eachAcademicContextCanBeRecoveredOutsideTheWindowIndependently() {
+    void progressAndGraduationContextRemainAvailableWithOneConfiguredPair() {
+        properties.setMemoryExchangeLimit(1);
         when(sessions.findByIdAndUserIdAndDeletedFalse(3L, 7L)).thenReturn(Optional.of(session));
-        when(messages.findBySessionIdAndSessionUserIdAndSessionDeletedFalseAndDeletedFalseOrderByIdDesc(
-                        eq(3L), eq(7L), any()))
-                .thenReturn(List.of(message(99L, "Tin mới không chứa kết quả học vụ.")));
-        var previous = message(11L, codec.encode(extendedPayload()));
-        when(messages.findAcademicContextMessages(eq(3L), eq(7L), eq("%\"prerequisiteImpact\":{%"), any()))
-                .thenReturn(List.of(previous));
-        when(messages.findAcademicContextMessages(eq(3L), eq(7L), eq("%\"examScore\":{%"), any()))
-                .thenReturn(List.of(previous));
-        var context = service.loadConversation(7L, "3");
-        assertThat(context.latestGpaGoal()).isNull();
-        assertThat(context.latestExamScore().subjectName()).isEqualTo("Giải tích 1");
-        assertThat(context.latestPrerequisiteImpact().scope()).isEqualTo(PrerequisiteAnalysisScope.COURSE_IMPACT);
-        assertThat(context.lastMessageId()).isEqualTo(99L);
-    }
-
-    @Test
-    void progressAndGraduationContextCanBeRestoredOutsideTheSlidingWindow() {
-        when(sessions.findByIdAndUserIdAndDeletedFalse(3L, 7L)).thenReturn(Optional.of(session));
-        when(messages.findBySessionIdAndSessionUserIdAndSessionDeletedFalseAndDeletedFalseOrderByIdDesc(
-                        eq(3L), eq(7L), any()))
-                .thenReturn(List.of(message(99L, "Tin gần nhất")));
         var progress = new AcademicProgressResponse(
                 false,
                 "Phạm vi",
@@ -659,16 +651,15 @@ class ChatHistoryServiceTest {
                 progress,
                 graduation);
         var previous = message(11L, codec.encode(payload));
-        when(messages.findAcademicContextMessages(eq(3L), eq(7L), eq("%\"academicProgress\":{%"), any()))
-                .thenReturn(List.of(previous));
-        when(messages.findAcademicContextMessages(eq(3L), eq(7L), eq("%\"graduationGoal\":{%"), any()))
-                .thenReturn(List.of(previous));
+        when(messages.findBySessionIdAndSessionUserIdAndSessionDeletedFalseAndDeletedFalseOrderByIdDesc(
+                        3L, 7L, PageRequest.of(0, 2)))
+                .thenReturn(List.of(previous, question(10L, "Phân tích tiến độ và tốt nghiệp")));
         when(messages.findBySessionIdAndSessionUserIdAndSessionDeletedFalseAndDeletedFalseOrderByIdAsc(3L, 7L))
                 .thenReturn(List.of(previous));
         var context = service.loadConversation(7L, "3");
         assertThat(context.latestAcademicProgress()).isEqualTo(progress);
         assertThat(context.latestGraduationGoal().electiveCourseReferences()).containsExactly("S2");
-        assertThat(context.lastMessageId()).isEqualTo(99L);
+        assertThat(context.lastMessageId()).isEqualTo(11L);
         assertThat(service.getSessionById(principal, "3").messages().getFirst().payload())
                 .isEqualTo(payload);
     }

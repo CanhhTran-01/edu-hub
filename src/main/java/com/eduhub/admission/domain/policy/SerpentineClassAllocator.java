@@ -5,10 +5,9 @@ import com.eduhub.admission.domain.model.AdmissionApplicant;
 import com.eduhub.admission.domain.model.AdmissionPlanClass;
 import com.eduhub.shared.common.TextsNormalizer;
 import com.eduhub.shared.exception.*;
+import com.eduhub.shared.exception.ErrorCode;
 import java.math.BigDecimal;
 import java.util.*;
-
-import com.eduhub.shared.exception.ErrorCode;
 import org.springframework.stereotype.Component;
 
 @Component

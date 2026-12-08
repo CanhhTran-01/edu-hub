@@ -10,6 +10,7 @@ import com.eduhub.academic.application.exception.GpaSimulationException;
 import com.eduhub.academic.application.facade.AcademicFacade;
 import com.eduhub.aiassistant.application.exception.AiAssistantException;
 import com.eduhub.aiassistant.application.port.AiAdvisorModelPort;
+import com.eduhub.aiassistant.application.service.AiGpaSimulationService.SimulationCommentListener;
 import com.eduhub.aiassistant.infrastructure.adapter.AiTokenCounter;
 import com.eduhub.aiassistant.infrastructure.config.AiAdvisorProperties;
 import com.eduhub.identity.api.dto.response.UserInfoResponse;
@@ -21,6 +22,7 @@ import java.util.concurrent.Executor;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -79,6 +81,78 @@ class AiGpaSimulationServiceTest {
         order.verify(academic).previewMyGpa(principal, request);
         order.verify(rateLimiter).consumeQuestionAllowance(7L);
         order.verify(model).commentOnSimulation(anyString());
+    }
+
+    @Test
+    void streamingPublishesThePreviewAndModelDeltasBeforeTheTerminalEvent() {
+        var listener = mock(SimulationCommentListener.class);
+        var submittedTask = new AtomicReference<Runnable>();
+        var streamingService = createService(submittedTask::set);
+        var verifiedPreview = preview(true);
+        when(academic.previewMyGpa(principal, request)).thenReturn(verifiedPreview);
+        doAnswer(invocation -> {
+                    Consumer<String> onText = invocation.getArgument(2);
+                    onText.accept("Đoạn đầu ");
+                    onText.accept("và phần cuối.");
+                    return null;
+                })
+                .when(model)
+                .streamSimulationComment(anyString(), any(Duration.class), any());
+        int initialPermits = capacity.availablePermits();
+
+        var task = streamingService.streamMySimulation(principal, request, listener);
+        verifyNoInteractions(model, listener);
+        assertThat(capacity.availablePermits()).isEqualTo(initialPermits - 1);
+        submittedTask.get().run();
+
+        var calls = inOrder(academic, rateLimiter, listener, model);
+        calls.verify(academic).previewMyGpa(principal, request);
+        calls.verify(rateLimiter).consumeQuestionAllowance(7L);
+        calls.verify(listener).onPreview(eq(verifiedPreview), contains("3.25"));
+        calls.verify(model).streamSimulationComment(anyString(), any(Duration.class), any());
+        calls.verify(listener).onText("Đoạn đầu ");
+        calls.verify(listener).onText("và phần cuối.");
+        calls.verify(listener).onComplete();
+        verifyNoMoreInteractions(listener);
+        assertThat(task.isDone()).isTrue();
+        assertThat(capacity.availablePermits()).isEqualTo(initialPermits);
+    }
+
+    @Test
+    void providerFailureAfterADeltaEmitsAnErrorWithoutMarkingTheCommentComplete() {
+        var listener = mock(SimulationCommentListener.class);
+        doAnswer(invocation -> {
+                    Consumer<String> onText = invocation.getArgument(2);
+                    onText.accept("Đoạn đã nhận.");
+                    throw new IllegalStateException("Ollama ngắt kết nối");
+                })
+                .when(model)
+                .streamSimulationComment(anyString(), any(Duration.class), any());
+        int initialPermits = capacity.availablePermits();
+
+        service.streamMySimulation(principal, request, listener);
+
+        var events = inOrder(listener);
+        events.verify(listener).onText("Đoạn đã nhận.");
+        events.verify(listener).onError(ErrorCode.AI_SERVICE_UNAVAILABLE);
+        verify(listener, never()).onComplete();
+        assertThat(capacity.availablePermits()).isEqualTo(initialPermits);
+    }
+
+    @Test
+    void cancelledStreamDoesNotStartAQueuedModelCallAndReleasesItsPermit() {
+        var submittedTask = new AtomicReference<Runnable>();
+        var streamingService = createService(submittedTask::set);
+        var listener = mock(SimulationCommentListener.class);
+        int initialPermits = capacity.availablePermits();
+
+        var task = streamingService.streamMySimulation(principal, request, listener);
+        assertThat(task.cancel(true)).isTrue();
+        assertThat(capacity.availablePermits()).isEqualTo(initialPermits - 1);
+        submittedTask.get().run();
+
+        verifyNoInteractions(model, listener, rateLimiter);
+        assertThat(capacity.availablePermits()).isEqualTo(initialPermits);
     }
 
     @Test

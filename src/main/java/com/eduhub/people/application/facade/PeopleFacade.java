@@ -8,8 +8,6 @@ import com.eduhub.people.api.dto.response.StudentAcademicProfileResponse;
 import com.eduhub.people.api.dto.response.StudentRosterProfileResponse;
 import com.eduhub.people.api.dto.response.TimetableLecturerResponse;
 import com.eduhub.people.application.facade.dto.*;
-import com.eduhub.people.application.facade.dto.*;
-
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;

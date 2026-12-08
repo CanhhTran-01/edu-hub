@@ -53,8 +53,6 @@ class AdministrativeClassNamesTest {
     }
 
     private java.util.Map<String, String> prefixes() {
-        return SystemConfigTestData.snapshot(java.util.Map.of())
-                .getCodePrefixes(
-                        SystemConfigKey.MAJOR_CODE_PREFIXES);
+        return SystemConfigTestData.snapshot(java.util.Map.of()).getCodePrefixes(SystemConfigKey.MAJOR_CODE_PREFIXES);
     }
 }

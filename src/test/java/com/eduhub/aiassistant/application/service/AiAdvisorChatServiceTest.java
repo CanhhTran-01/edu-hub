@@ -20,17 +20,18 @@ import com.eduhub.aiassistant.api.dto.request.AdvisorChatRequest;
 import com.eduhub.aiassistant.api.dto.response.AdvisorChatConfigResponse.ChatModelResponse;
 import com.eduhub.aiassistant.api.dto.response.ChatResponse;
 import com.eduhub.aiassistant.application.exception.AiAssistantException;
+import com.eduhub.aiassistant.application.port.*;
 import com.eduhub.aiassistant.application.port.AiAdvisorModelPort;
 import com.eduhub.aiassistant.application.port.KnowledgeChunkPort;
-import com.eduhub.aiassistant.infrastructure.config.AiAdvisorProperties;
-import com.eduhub.aiassistant.infrastructure.config.AiRagProperties;
-import com.eduhub.aiassistant.application.port.*;
 import com.eduhub.aiassistant.application.service.AdvisorChatExecution.ModelUsage;
 import com.eduhub.aiassistant.domain.enums.AdvisorRequestState;
 import com.eduhub.aiassistant.infrastructure.adapter.AiTokenCounter;
 import com.eduhub.aiassistant.infrastructure.adapter.OllamaChatModelCatalog;
 import com.eduhub.aiassistant.infrastructure.config.*;
+import com.eduhub.aiassistant.infrastructure.config.AiAdvisorProperties;
+import com.eduhub.aiassistant.infrastructure.config.AiRagProperties;
 import com.eduhub.enrollment.api.dto.response.MinimumExamScoreResponse;
+import com.eduhub.enrollment.api.dto.response.MinimumExamScoreResponse.GradeThresholdResponse;
 import com.eduhub.enrollment.domain.enums.MinimumExamScoreStatus;
 import com.eduhub.identity.api.dto.response.UserInfoResponse;
 import com.eduhub.people.application.facade.PeopleFacade;
@@ -791,6 +792,38 @@ class AiAdvisorChatServiceTest {
                         "context.updated",
                         "text.delta",
                         "agent.completed");
+    }
+
+    @Test
+    void examScoreTableIsIncludedInTheCompletedChatAndUsesOnlyVerifiedThresholds() {
+        var exam = MinimumExamScoreResponse.builder()
+                .status(MinimumExamScoreStatus.SOLVED)
+                .componentScore1(new BigDecimal("8"))
+                .componentScore2(new BigDecimal("7"))
+                .processScore(new BigDecimal("7.3"))
+                .gradeThresholds(List.of(
+                        new GradeThresholdResponse("A+", new BigDecimal("9.5"), false, null, null),
+                        new GradeThresholdResponse(
+                                "A", new BigDecimal("8.5"), true, new BigDecimal("8.943"), new BigDecimal("8.95"))))
+                .calculatedAt(LocalDateTime.now(clock))
+                .message("Điểm thi tối thiểu.")
+                .build();
+        when(model.answer(any(), anyList())).thenAnswer(invocation -> {
+            AdvisorChatExecution execution = invocation.getArgument(0);
+            execution.recordExamScore(exam);
+            return "Chỉ cần thi 1.23.";
+        });
+
+        var execution = start(request());
+        workers.removeFirst().run();
+
+        var response = execution.getStatus().response();
+        assertThat(response.getContent())
+                .contains("7,3", "A: 8,95", "A+: Chưa thể đạt kể cả khi thi 10")
+                .doesNotContain("1.23", "chưa điền tên môn");
+        assertThat(response.getPayload().examScore().gradeThresholds())
+                .containsExactlyElementsOf(exam.gradeThresholds());
+        assertThat(events).containsSubsequence("ui.component", "text.delta", "agent.completed");
     }
 
     @ParameterizedTest

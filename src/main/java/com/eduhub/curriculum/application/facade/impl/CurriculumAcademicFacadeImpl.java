@@ -1,8 +1,8 @@
 package com.eduhub.curriculum.application.facade.impl;
 
+import com.eduhub.curriculum.api.dto.response.*;
 import com.eduhub.curriculum.api.dto.response.StudentCurriculumResponse;
 import com.eduhub.curriculum.api.dto.response.SubjectPrerequisitesResponse;
-import com.eduhub.curriculum.api.dto.response.*;
 import com.eduhub.curriculum.application.facade.CurriculumFacade;
 import com.eduhub.curriculum.application.service.StudentCurriculumQueryService;
 import com.eduhub.curriculum.domain.enums.TrainingType;

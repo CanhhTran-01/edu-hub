@@ -38,7 +38,9 @@ class EnrollmentClassRosterFacadeImplTest {
 
         var students = facade.findStudentsByModuleClassId(100L);
 
-        assertThat(students).extracting(ModuleClassStudentResponse::studentCode).containsExactly("00001", "SV002", "SV003");
+        assertThat(students)
+                .extracting(ModuleClassStudentResponse::studentCode)
+                .containsExactly("00001", "SV002", "SV003");
         assertThat(students).allSatisfy(student -> {
             assertThat(student.componentScore1()).isEqualByComparingTo("0");
             assertThat(student.componentScore2()).isNull();

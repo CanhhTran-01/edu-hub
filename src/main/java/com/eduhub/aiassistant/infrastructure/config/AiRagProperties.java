@@ -28,10 +28,6 @@ public class AiRagProperties {
     @DecimalMax("1.0")
     private double similarityThreshold = 0.70;
 
-    @Min(1)
-    @Max(100)
-    private int memoryMessageLimit = 20;
-
     @Min(100)
     @Max(2000)
     private int chunkSize = 800;
@@ -52,6 +48,11 @@ public class AiRagProperties {
 
     @Min(100)
     private int contextTokenLimit = 4000;
+
+    // Mỗi cặp gồm hai tin nhắn, tổng số tin phải nằm trong giới hạn int của PageRequest.
+    @Min(1)
+    @Max(Integer.MAX_VALUE / 2)
+    private int memoryExchangeLimit = 5;
 
     @Min(100)
     private int memoryTokenLimit = 2000;

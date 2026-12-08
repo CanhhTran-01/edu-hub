@@ -1,9 +1,9 @@
 package com.eduhub.academic.api.controller;
 
+import com.eduhub.academic.api.dto.response.*;
 import com.eduhub.academic.api.dto.response.StudentAcademicOverviewResponse;
 import com.eduhub.academic.api.dto.response.StudentSemesterRegistrationResponse;
 import com.eduhub.academic.api.dto.response.StudentTranscriptResponse;
-import com.eduhub.academic.api.dto.response.*;
 import com.eduhub.academic.application.service.StudentAcademicQueryService;
 import com.eduhub.shared.common.ApiResponse;
 import com.eduhub.shared.common.ApiResponseFactory;
