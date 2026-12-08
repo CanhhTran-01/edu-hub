@@ -235,6 +235,27 @@ class ModuleClassApplicationServiceTest {
     }
 
     @Test
+    void findsLecturerNamesByClassIdForRegisteredClassesRegardlessOfClassStatus() {
+        var openClass = ModuleClass.builder().status(ModuleClassStatus.OPEN).lecturerId(11L).build();
+        openClass.setId(101L);
+        var closedClass = ModuleClass.builder().status(ModuleClassStatus.CLOSED).lecturerId(12L).build();
+        closedClass.setId(102L);
+        var classWithoutLecturer = ModuleClass.builder().status(ModuleClassStatus.UNSCHEDULED).build();
+        classWithoutLecturer.setId(103L);
+        var classIds = Set.of(101L, 102L, 103L);
+        when(classes.findAllByIdInAndDeletedFalse(classIds))
+                .thenReturn(List.of(openClass, closedClass, classWithoutLecturer));
+        when(people.findLecturersByIds(Set.of(11L, 12L)))
+                .thenReturn(List.of(
+                        LecturerDetailResponse.builder().id(12L).fullName("Trần Thị Bình").build(),
+                        LecturerDetailResponse.builder().id(11L).fullName("Nguyễn Văn An").build()));
+
+        assertThat(service.findLecturerNamesByModuleClassIds(classIds))
+                .containsExactlyInAnyOrderEntriesOf(Map.of(101L, "Nguyễn Văn An", 102L, "Trần Thị Bình"));
+        verifyNoInteractions(classScheduleQueryService, classScheduleRepository);
+    }
+
+    @Test
     void openingSuggestionsKeepDemandMetadataAndCountHiddenNonCancelledClasses() {
         var targetSemester = semester();
         when(semesters.findByIdAndDeletedFalse(7L)).thenReturn(Optional.of(targetSemester));

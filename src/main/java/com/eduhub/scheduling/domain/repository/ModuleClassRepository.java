@@ -26,6 +26,8 @@ public interface ModuleClassRepository extends JpaRepository<ModuleClass, Long>,
     @EntityGraph(attributePaths = "semester")
     Optional<ModuleClass> findByIdAndDeletedFalse(Long id);
 
+    List<ModuleClass> findAllByIdInAndDeletedFalse(Set<Long> moduleClassIds);
+
     // Chỉ đọc ID để chưa đưa entity vào persistence context trước khi chờ khóa kỳ/lớp.
     @Query("select m.semester.id from ModuleClass m where m.id = :id and m.deleted = false")
     Optional<Long> findSemesterIdByIdAndDeletedFalse(@Param("id") Long id);
@@ -35,6 +37,10 @@ public interface ModuleClassRepository extends JpaRepository<ModuleClass, Long>,
 
     @EntityGraph(attributePaths = "semester")
     List<ModuleClass> findAllBySemester_IdOrderByIdAsc(Long semesterId);
+
+    @EntityGraph(attributePaths = "semester")
+    List<ModuleClass> findAllBySemester_IdAndSubjectIdInAndStatusAndDeletedFalseOrderByIdAsc(
+            Long semesterId, Set<Long> subjectIds, ModuleClassStatus status);
 
     boolean existsBySemester_IdAndStatusNot(Long semesterId, ModuleClassStatus status);
 

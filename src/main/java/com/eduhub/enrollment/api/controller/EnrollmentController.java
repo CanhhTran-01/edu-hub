@@ -4,11 +4,15 @@ import com.eduhub.enrollment.api.dto.request.RegisterModuleClassRequest;
 import com.eduhub.enrollment.api.dto.response.*;
 import com.eduhub.enrollment.api.dto.response.EnrollmentRegistrationOptionsResponse;
 import com.eduhub.enrollment.api.dto.response.EnrollmentRegistrationResponse;
+import com.eduhub.enrollment.api.dto.response.StudentRegistrationPageResponse;
+import com.eduhub.enrollment.api.dto.response.StudentRegistrationScheduleOptionsResponse;
 import com.eduhub.enrollment.application.service.EnrollmentApplicationService;
 import com.eduhub.shared.common.ApiResponse;
 import com.eduhub.shared.common.ApiResponseFactory;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
+import org.springframework.http.CacheControl;
+import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.web.bind.annotation.*;
@@ -19,6 +23,22 @@ import org.springframework.web.bind.annotation.*;
 public class EnrollmentController {
     private final ApiResponseFactory apiResponseFactory;
     private final EnrollmentApplicationService enrollmentService;
+
+    @GetMapping("/registration")
+    public ResponseEntity<ApiResponse<StudentRegistrationPageResponse>> findRegistrationPage(
+            @AuthenticationPrincipal Jwt principal) {
+        return ResponseEntity.ok()
+                .cacheControl(CacheControl.noStore())
+                .body(apiResponseFactory.success(enrollmentService.findRegistrationPage(principal)));
+    }
+
+    @GetMapping("/registration/schedule-options")
+    public ResponseEntity<ApiResponse<StudentRegistrationScheduleOptionsResponse>> findRegistrationScheduleOptions(
+            @AuthenticationPrincipal Jwt principal) {
+        return ResponseEntity.ok()
+                .cacheControl(CacheControl.noStore())
+                .body(apiResponseFactory.success(enrollmentService.findRegistrationScheduleOptions(principal)));
+    }
 
     @GetMapping("/semesters/{semesterId}/registration")
     public ApiResponse<EnrollmentRegistrationOptionsResponse> findOptions(

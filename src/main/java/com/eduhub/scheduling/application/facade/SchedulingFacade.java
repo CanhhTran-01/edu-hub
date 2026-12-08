@@ -4,7 +4,9 @@ import com.eduhub.scheduling.api.dto.response.ClassScheduleConflictResponse;
 import com.eduhub.scheduling.api.dto.response.ModuleClassGradingResponse;
 import com.eduhub.scheduling.api.dto.response.ModuleClassResponse;
 import com.eduhub.scheduling.api.dto.response.SemesterResponse;
+import java.time.LocalDate;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 
@@ -25,6 +27,8 @@ public interface SchedulingFacade {
     }
 
     interface Registration {
+        Optional<SemesterResponse> findLatestSemesterForRegistrationPage(LocalDate today);
+
         List<ClassScheduleConflictResponse> findScheduleConflicts(Long targetClassId, Set<Long> registeredClassIds);
 
         Long findSemesterIdByModuleClassId(Long moduleClassId);
@@ -36,6 +40,8 @@ public interface SchedulingFacade {
         ModuleClassResponse lockModuleClass(Long moduleClassId);
 
         List<ModuleClassResponse> findOpenClasses(Long semesterId, Set<Long> subjectIds);
+
+        Map<Long, String> findLecturerNamesByModuleClassIds(Set<Long> moduleClassIds);
 
         void reserveSeat(Long moduleClassId);
 

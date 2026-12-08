@@ -36,6 +36,14 @@ public class SchedulingRegistrationFacadeImpl implements SchedulingFacade.Regist
     private final Clock clock;
 
     @Override
+    public Optional<SemesterResponse> findLatestSemesterForRegistrationPage(LocalDate today) {
+        // Quản trị tạo kỳ nối tiếp theo ngày học. Trang chuyển kỳ ngay khi kỳ mới được tạo.
+        return semesterRepository
+                .findFirstByDeletedFalseOrderByStartDateDescIdDesc()
+                .map(semester -> SemesterResponseMapper.toResponse(semester, today));
+    }
+
+    @Override
     public Long findSemesterIdByModuleClassId(Long moduleClassId) {
         return moduleClassRepository
                 .findSemesterIdByIdAndDeletedFalse(moduleClassId)
@@ -102,10 +110,12 @@ public class SchedulingRegistrationFacadeImpl implements SchedulingFacade.Regist
 
     @Override
     public List<ModuleClassResponse> findOpenClasses(Long semesterId, Set<Long> subjectIds) {
-        return moduleClassService.findSemesterModuleClasses(semesterId).stream()
-                .filter(moduleClass -> moduleClass.getStatus() == ModuleClassStatus.OPEN
-                        && subjectIds.contains(moduleClass.getSubjectId()))
-                .toList();
+        return moduleClassService.findOpenModuleClasses(semesterId, subjectIds);
+    }
+
+    @Override
+    public Map<Long, String> findLecturerNamesByModuleClassIds(Set<Long> moduleClassIds) {
+        return moduleClassService.findLecturerNamesByModuleClassIds(moduleClassIds);
     }
 
     @Override

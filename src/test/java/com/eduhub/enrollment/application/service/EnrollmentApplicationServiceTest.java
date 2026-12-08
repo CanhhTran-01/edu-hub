@@ -10,10 +10,14 @@ import com.eduhub.curriculum.api.dto.response.CurriculumSubjectResponse;
 import com.eduhub.curriculum.api.dto.response.SubjectResponse;
 import com.eduhub.curriculum.api.dto.response.SubjectSimpleResponse;
 import com.eduhub.curriculum.application.facade.CurriculumFacade;
+import com.eduhub.curriculum.domain.enums.SubjectType;
 import com.eduhub.curriculum.domain.enums.TrainingType;
 import com.eduhub.enrollment.api.dto.request.RegisterModuleClassRequest;
+import com.eduhub.enrollment.api.dto.response.StudentRegistrationPageResponse.RegistrationSubjectResponse;
+import com.eduhub.enrollment.api.dto.response.StudentRegistrationScheduleOptionsResponse.ScheduleOptionSubjectResponse;
 import com.eduhub.enrollment.application.exception.EnrollmentException;
 import com.eduhub.enrollment.domain.enums.EnrollmentStatus;
+import com.eduhub.enrollment.domain.enums.RegistrationPeriodStatus;
 import com.eduhub.enrollment.domain.model.Enrollment;
 import com.eduhub.enrollment.domain.repository.EnrollmentRepository;
 import com.eduhub.enrollment.infrastructure.config.EnrollmentRegistrationSettings;
@@ -89,6 +93,185 @@ class EnrollmentApplicationServiceTest {
     void rejectsMissingPrincipalBeforeAnyDataAccess() {
         assertError(() -> service.register(null, request()), ErrorCode.UNAUTHENTICATED);
         verifyNoInteractions(enrollmentRepository, peopleFacade, schedulingFacade);
+    }
+
+    @Test
+    void showsNewSemesterWithoutPublishedClassesInsteadOfPreviousRegistrations() {
+        authenticate();
+        when(peopleFacade.findStudentByUserId(1L)).thenReturn(student);
+        var upcomingSemester = semester();
+        upcomingSemester.setId(8L);
+        upcomingSemester.setSemesterCode("HK_2_2026_2027");
+        upcomingSemester.setRegistrationStart(LocalDate.of(2026, 9, 2));
+        upcomingSemester.setRegistrationEnd(LocalDate.of(2026, 9, 3));
+        when(schedulingFacade.findLatestSemesterForRegistrationPage(LocalDate.of(2026, 9, 1)))
+                .thenReturn(Optional.empty(), Optional.of(upcomingSemester));
+
+        var noPeriod = service.findRegistrationPage(principal);
+        assertThat(noPeriod.status()).isEqualTo(RegistrationPeriodStatus.NO_PERIOD);
+        assertThat(noPeriod.semester()).isNull();
+        verifyNoInteractions(curriculumCatalog, enrollmentRepository);
+
+        when(enrollmentRepository.findAllByStudentIdOrderByRegisteredAtAscIdAsc(10L))
+                .thenReturn(List.of(enrollment(EnrollmentStatus.REGISTERED, 100L, 5L, 3)));
+        when(curriculumCatalog.findCurriculum(1L, 2L, TrainingType.CHINH_QUY))
+                .thenReturn(Optional.of(CurriculumResponse.builder()
+                        .subjects(List.of(curriculumSubject(6L, 2, SubjectType.REQUIRED)))
+                        .build()));
+        when(schedulingFacade.findOpenClasses(8L, Set.of(6L))).thenReturn(List.of());
+
+        var preview = service.findRegistrationPage(principal);
+
+        assertThat(preview.status()).isEqualTo(RegistrationPeriodStatus.PREVIEW);
+        assertThat(preview.semester().semesterId()).isEqualTo(8L);
+        assertThat(preview.semester().registrationStart()).isEqualTo(LocalDate.of(2026, 9, 2));
+        assertThat(preview.registeredCredits()).isZero();
+        assertThat(preview.minimumCredits()).isNotNull();
+        assertThat(preview.maximumCredits()).isNotNull();
+        assertThat(preview.neededSubjects()).isEmpty();
+        assertThat(preview.advanceSubjects()).isEmpty();
+        assertThat(preview.enrollments()).isEmpty();
+    }
+
+    @Test
+    void keepsClosedSemesterRegistrationResultsAfterGradesAreRecorded() {
+        authenticate();
+        when(peopleFacade.findStudentByUserId(1L)).thenReturn(student);
+        var closedSemester = semester();
+        closedSemester.setRegistrationEnd(LocalDate.of(2026, 8, 31));
+        when(schedulingFacade.findLatestSemesterForRegistrationPage(LocalDate.of(2026, 9, 1)))
+                .thenReturn(Optional.of(closedSemester));
+        var registered = enrollment(EnrollmentStatus.REGISTERED, 100L, 5L, 3);
+        var completed = enrollment(EnrollmentStatus.COMPLETED, 101L, 6L, 2);
+        var failed = enrollment(EnrollmentStatus.FAILED, 102L, 7L, 4);
+        var dropped = enrollment(EnrollmentStatus.DROPPED, 103L, 8L, 3);
+        when(enrollmentRepository.findAllByStudentIdOrderByRegisteredAtAscIdAsc(10L))
+                .thenReturn(List.of(registered, completed, failed, dropped));
+        when(schedulingFacade.findLecturerNamesByModuleClassIds(Set.of(100L, 101L, 102L)))
+                .thenReturn(Map.of(101L, "Nguyễn Văn An"));
+
+        var page = service.findRegistrationPage(principal);
+
+        assertThat(page.status()).isEqualTo(RegistrationPeriodStatus.CLOSED);
+        assertThat(page.semester().semesterId()).isEqualTo(7L);
+        assertThat(page.registeredCredits()).isEqualTo(9);
+        assertThat(page.neededSubjects()).isEmpty();
+        assertThat(page.advanceSubjects()).isEmpty();
+        assertThat(page.enrollments())
+                .extracting(enrollment -> enrollment.moduleClassId())
+                .containsExactly(100L, 101L, 102L);
+        assertThat(page.enrollments().get(1).lecturerName()).isEqualTo("Nguyễn Văn An");
+
+        var scheduleOptions = service.findRegistrationScheduleOptions(principal);
+        assertThat(scheduleOptions.semesterId()).isEqualTo(7L);
+        assertThat(scheduleOptions.minimumCredits()).isEqualTo(page.minimumCredits());
+        assertThat(scheduleOptions.maximumCredits()).isEqualTo(page.maximumCredits());
+        assertThat(scheduleOptions.neededSubjects()).isEmpty();
+        assertThat(scheduleOptions.advanceSubjects()).isEmpty();
+        verifyNoInteractions(curriculumCatalog, curriculumRegistration);
+        verify(schedulingFacade, never()).findOpenClasses(anyLong(), anySet());
+    }
+
+    @Test
+    void groupsPublishedSubjectsForRegistrationPageAndScheduleOptions() {
+        authenticate();
+        when(peopleFacade.findStudentByUserId(1L)).thenReturn(student);
+        var selectedSemester = semester();
+        selectedSemester.setSemesterCode("HK_2_2026_2027");
+        when(schedulingFacade.findLatestSemesterForRegistrationPage(LocalDate.of(2026, 9, 1)))
+                .thenReturn(Optional.of(selectedSemester));
+        when(curriculumCatalog.findCurriculum(1L, 2L, TrainingType.CHINH_QUY))
+                .thenReturn(Optional.of(CurriculumResponse.builder()
+                        .subjects(List.of(
+                                curriculumSubject(5L, 2, SubjectType.REQUIRED),
+                                curriculumSubject(6L, 1, SubjectType.ELECTIVE),
+                                curriculumSubject(7L, 3, SubjectType.ELECTIVE),
+                                curriculumSubject(8L, 4, SubjectType.REQUIRED),
+                                curriculumSubject(9L, 3, SubjectType.REQUIRED),
+                                curriculumSubject(10L, 1, SubjectType.REQUIRED),
+                                curriculumSubject(11L, 2, SubjectType.REQUIRED)))
+                        .build()));
+        var registered = enrollment(EnrollmentStatus.REGISTERED, 100L, 5L, 2);
+        var registeredOutsideSuggestions = enrollment(EnrollmentStatus.REGISTERED, 108L, 8L, 3);
+        registeredOutsideSuggestions.setId(98L);
+        var dropped = enrollment(EnrollmentStatus.DROPPED, 101L, 10L, 3);
+        var passed = enrollment(EnrollmentStatus.COMPLETED, 90L, 11L, 3);
+        var failed = enrollment(EnrollmentStatus.FAILED, 91L, 6L, 3);
+        when(enrollmentRepository.findAllByStudentIdOrderByRegisteredAtAscIdAsc(10L))
+                .thenReturn(List.of(registered, dropped, passed, failed, registeredOutsideSuggestions));
+        var scheduledClass = moduleClass();
+        scheduledClass.setCurrentSize(40);
+        var scheduledClasses = List.of(
+                scheduledClass,
+                registrationClass(106L, 6L),
+                registrationClass(107L, 7L),
+                registrationClass(109L, 9L),
+                registrationClass(110L, 10L));
+        when(schedulingFacade.findOpenClasses(7L, Set.of(5L, 6L, 7L, 9L, 10L))).thenReturn(scheduledClasses);
+        var blockedAdvance = registrationSubject(9L);
+        blockedAdvance.setPrerequisites(
+                List.of(SubjectSimpleResponse.builder().id(99L).build()));
+        when(curriculumRegistration.requireRegistrationSubjects(Set.of(5L, 6L, 7L, 9L, 10L)))
+                .thenReturn(List.of(
+                        subject(),
+                        registrationSubject(6L),
+                        registrationSubject(7L),
+                        blockedAdvance,
+                        registrationSubject(10L)));
+        when(schedulingFacade.findLecturerNamesByModuleClassIds(Set.of(100L, 108L)))
+                .thenReturn(Map.of(100L, "Nguyễn Văn An", 108L, "Trần Thị Bình"));
+
+        var page = service.findRegistrationPage(principal);
+
+        assertThat(page.status()).isEqualTo(RegistrationPeriodStatus.OPEN);
+        assertThat(page.neededSubjects())
+                .extracting(RegistrationSubjectResponse::subjectId)
+                .containsExactly(5L, 6L, 10L);
+        assertThat(page.advanceSubjects())
+                .extracting(RegistrationSubjectResponse::subjectId)
+                .containsExactly(7L);
+        assertThat(page.neededSubjects().getFirst().classes()).singleElement().satisfies(moduleClass -> {
+            assertThat(moduleClass.remainingSeats()).isZero();
+            assertThat(moduleClass.enrollmentId()).isEqualTo(90L);
+        });
+        assertThat(page.registeredCredits()).isEqualTo(5);
+        assertThat(page.enrollments())
+                .satisfiesExactly(
+                        enrollment -> {
+                            assertThat(enrollment.enrollmentId()).isEqualTo(90L);
+                            assertThat(enrollment.lecturerName()).isEqualTo("Nguyễn Văn An");
+                        },
+                        enrollment -> {
+                            assertThat(enrollment.enrollmentId()).isEqualTo(98L);
+                            assertThat(enrollment.lecturerName()).isEqualTo("Trần Thị Bình");
+                        });
+
+        var scheduleOptions = service.findRegistrationScheduleOptions(principal);
+
+        assertThat(scheduleOptions.semesterId()).isEqualTo(7L);
+        assertThat(scheduleOptions.neededSubjects())
+                .extracting(ScheduleOptionSubjectResponse::subjectId)
+                .containsExactly(5L, 6L, 10L);
+        assertThat(scheduleOptions.advanceSubjects())
+                .extracting(ScheduleOptionSubjectResponse::subjectId)
+                .containsExactly(7L);
+        assertThat(scheduleOptions.neededSubjects().getFirst().classes()).singleElement().satisfies(moduleClass -> {
+            assertThat(moduleClass.moduleClassId()).isEqualTo(100L);
+            assertThat(moduleClass.remainingSeats()).isZero();
+            assertThat(moduleClass.schedules()).containsExactlyElementsOf(scheduledClass.getSchedules());
+        });
+        verify(schedulingFacade, never()).reserveSeat(anyLong());
+    }
+
+    @Test
+    void rejectsDirectRegistrationBeyondTheNextProgramSemester() {
+        prepareRegistrationBeforeSubjectRules(List.of(), 3);
+
+        assertError(
+                () -> service.register(principal, request()), ErrorCode.ENROLLMENT_SUBJECT_OUTSIDE_REGISTRATION_PLAN);
+
+        verifyNoInteractions(curriculumRegistration);
+        verify(schedulingFacade, never()).reserveSeat(anyLong());
     }
 
     @Test
@@ -177,28 +360,22 @@ class EnrollmentApplicationServiceTest {
     }
 
     @Test
-    void rejectsCreditOverflowBeforeReservingSeat() {
-        prepareRegistration(List.of(enrollment(EnrollmentStatus.REGISTERED, 101L, 6L, 18)));
-        assertError(() -> service.register(principal, request()), ErrorCode.ENROLLMENT_CREDIT_LIMIT_EXCEEDED);
-        verify(schedulingFacade, never()).reserveSeat(anyLong());
-    }
-
-    @Test
     void readsChangedCreditLimitsOnNextRegistrationAndReturnsTheSameLimitsUsedForValidation() {
-        prepareRegistration(List.of());
+        prepareRegistration(List.of(enrollment(EnrollmentStatus.REGISTERED, 101L, 6L, 18)));
         when(systemConfigService.getSnapshot())
                 .thenReturn(SystemConfigTestData.snapshot(Map.of(
                         SystemConfigKey.ENROLLMENT_MINIMUM_CREDITS, "0",
-                        SystemConfigKey.ENROLLMENT_MAXIMUM_CREDITS, "2")));
+                        SystemConfigKey.ENROLLMENT_MAXIMUM_CREDITS, "20")));
         assertError(() -> service.register(principal, request()), ErrorCode.ENROLLMENT_CREDIT_LIMIT_EXCEEDED);
         verify(schedulingFacade, never()).reserveSeat(anyLong());
         when(systemConfigService.getSnapshot())
                 .thenReturn(SystemConfigTestData.snapshot(Map.of(
                         SystemConfigKey.ENROLLMENT_MINIMUM_CREDITS, "0",
-                        SystemConfigKey.ENROLLMENT_MAXIMUM_CREDITS, "4")));
+                        SystemConfigKey.ENROLLMENT_MAXIMUM_CREDITS, "22")));
         when(enrollmentRepository.saveAndFlush(any())).thenAnswer(invocation -> invocation.getArgument(0));
         var response = service.register(principal, request());
-        assertThat(response.maximumCredits()).isEqualTo(4);
+        assertThat(response.registeredCredits()).isEqualTo(21);
+        assertThat(response.maximumCredits()).isEqualTo(22);
         assertThat(response.minimumCredits()).isZero();
         assertThat(response.warnings()).isEmpty();
     }
@@ -266,6 +443,10 @@ class EnrollmentApplicationServiceTest {
     }
 
     private void prepareRegistrationBeforeSubjectRules(List<Enrollment> history) {
+        prepareRegistrationBeforeSubjectRules(history, 1);
+    }
+
+    private void prepareRegistrationBeforeSubjectRules(List<Enrollment> history, int recommendedSemester) {
         authenticate();
         when(schedulingFacade.findSemesterIdByModuleClassId(100L)).thenReturn(7L);
         when(schedulingFacade.lockSemester(7L)).thenReturn(semester());
@@ -275,9 +456,7 @@ class EnrollmentApplicationServiceTest {
                 .thenReturn(history);
         when(curriculumCatalog.findCurriculum(1L, 2L, TrainingType.CHINH_QUY))
                 .thenReturn(Optional.of(CurriculumResponse.builder()
-                        .subjects(List.of(CurriculumSubjectResponse.builder()
-                                .subjectId(5L)
-                                .build()))
+                        .subjects(List.of(curriculumSubject(5L, recommendedSemester, SubjectType.REQUIRED)))
                         .build()));
     }
 
@@ -317,13 +496,33 @@ class EnrollmentApplicationServiceTest {
     }
 
     private SubjectResponse subject() {
+        return registrationSubject(5L);
+    }
+
+    private SubjectResponse registrationSubject(Long subjectId) {
         return SubjectResponse.builder()
-                .id(5L)
-                .subjectCode("CS5")
+                .id(subjectId)
+                .subjectCode("CS" + subjectId)
                 .subjectName("Môn mới")
                 .credits(3)
                 .prerequisites(List.of())
                 .build();
+    }
+
+    private CurriculumSubjectResponse curriculumSubject(
+            Long subjectId, int recommendedSemester, SubjectType subjectType) {
+        return CurriculumSubjectResponse.builder()
+                .subjectId(subjectId)
+                .recommendSemester(recommendedSemester)
+                .subjectType(subjectType)
+                .build();
+    }
+
+    private ModuleClassResponse registrationClass(Long moduleClassId, Long subjectId) {
+        var moduleClass = moduleClass();
+        moduleClass.setId(moduleClassId);
+        moduleClass.setSubjectId(subjectId);
+        return moduleClass;
     }
 
     private Enrollment enrollment(EnrollmentStatus status, Long classId, Long subjectId, int credits) {

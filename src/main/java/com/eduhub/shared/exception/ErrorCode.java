@@ -171,6 +171,8 @@ public enum ErrorCode {
     ENROLLMENT_DATA_INCOMPLETE(
             4413, "Dữ liệu đăng ký hoặc chương trình đào tạo chưa đầy đủ", HttpStatus.SERVICE_UNAVAILABLE),
     ENROLLMENT_CONFIGURATION_INVALID(4414, "Cấu hình đăng ký học phần không hợp lệ", HttpStatus.INTERNAL_SERVER_ERROR),
+    ENROLLMENT_SUBJECT_OUTSIDE_REGISTRATION_PLAN(
+            4415, "Học phần chưa thuộc phạm vi đăng ký của kỳ này", HttpStatus.CONFLICT),
 
     // Academic
     GRADE_LOCKED(4501, "Điểm đã bị khóa", HttpStatus.BAD_REQUEST),

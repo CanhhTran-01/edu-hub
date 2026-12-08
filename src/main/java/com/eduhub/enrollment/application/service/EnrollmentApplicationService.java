@@ -7,14 +7,24 @@ import com.eduhub.curriculum.api.dto.response.CurriculumSubjectResponse;
 import com.eduhub.curriculum.api.dto.response.SubjectResponse;
 import com.eduhub.curriculum.api.dto.response.SubjectSimpleResponse;
 import com.eduhub.curriculum.application.facade.CurriculumFacade;
+import com.eduhub.curriculum.domain.enums.SubjectType;
 import com.eduhub.enrollment.api.dto.request.RegisterModuleClassRequest;
 import com.eduhub.enrollment.api.dto.response.*;
 import com.eduhub.enrollment.api.dto.response.EnrollmentRegistrationOptionsResponse;
 import com.eduhub.enrollment.api.dto.response.EnrollmentRegistrationResponse;
 import com.eduhub.enrollment.api.dto.response.EnrollmentResponse;
 import com.eduhub.enrollment.api.dto.response.EnrollmentScopeResponse;
+import com.eduhub.enrollment.api.dto.response.StudentRegistrationPageResponse;
+import com.eduhub.enrollment.api.dto.response.StudentRegistrationPageResponse.RegisteredClassResponse;
+import com.eduhub.enrollment.api.dto.response.StudentRegistrationPageResponse.RegistrationClassResponse;
+import com.eduhub.enrollment.api.dto.response.StudentRegistrationPageResponse.RegistrationSemesterResponse;
+import com.eduhub.enrollment.api.dto.response.StudentRegistrationPageResponse.RegistrationSubjectResponse;
+import com.eduhub.enrollment.api.dto.response.StudentRegistrationScheduleOptionsResponse;
+import com.eduhub.enrollment.api.dto.response.StudentRegistrationScheduleOptionsResponse.ScheduleOptionClassResponse;
+import com.eduhub.enrollment.api.dto.response.StudentRegistrationScheduleOptionsResponse.ScheduleOptionSubjectResponse;
 import com.eduhub.enrollment.application.exception.EnrollmentException;
 import com.eduhub.enrollment.domain.enums.EnrollmentStatus;
+import com.eduhub.enrollment.domain.enums.RegistrationPeriodStatus;
 import com.eduhub.enrollment.domain.model.Enrollment;
 import com.eduhub.enrollment.domain.policy.EnrollmentRegistrationPolicy;
 import com.eduhub.enrollment.domain.repository.EnrollmentRepository;
@@ -58,6 +68,217 @@ public class EnrollmentApplicationService {
     private final Clock clock;
 
     @Transactional
+    public StudentRegistrationPageResponse findRegistrationPage(Jwt principal) {
+        var student = requireRegistrationStudent(principal);
+        var today = today();
+        var latestSemester = schedulingFacade.findLatestSemesterForRegistrationPage(today);
+        if (latestSemester.isEmpty())
+            return new StudentRegistrationPageResponse(
+                    RegistrationPeriodStatus.NO_PERIOD,
+                    null,
+                    null,
+                    null,
+                    null,
+                    List.of(),
+                    scope(),
+                    List.of(),
+                    List.of(),
+                    List.of());
+
+        var semester = latestSemester.get();
+        var status = resolveRegistrationPeriodStatus(semester, today);
+        var history = enrollmentRepository.findAllByStudentIdOrderByRegisteredAtAscIdAsc(student.studentId());
+        var semesterEnrollments = history.stream()
+                .filter(enrollment -> semester.getId().equals(enrollment.getSemesterId()))
+                .filter(enrollment -> status == RegistrationPeriodStatus.CLOSED
+                        ? EnrollmentRegistrationPolicy.isRegistrationResult(enrollment)
+                        : EnrollmentRegistrationPolicy.isActiveRegistration(enrollment))
+                .toList();
+        var subjectOptions = status == RegistrationPeriodStatus.CLOSED
+                ? new RegistrationSubjectOptions(List.of(), List.of())
+                : findRegistrationSubjectOptions(student, semester, history);
+        Map<Long, Long> enrollmentIdsByClassId = status == RegistrationPeriodStatus.CLOSED
+                ? Map.of()
+                : semesterEnrollments.stream().collect(Collectors.toMap(Enrollment::getModuleClassId, Enrollment::getId));
+
+        // Tra theo ID lớp đã đăng ký để lấy được giảng viên kể cả khi lớp nằm ngoài hai nhóm gợi ý.
+        var lecturerNamesByClassId = schedulingFacade.findLecturerNamesByModuleClassIds(
+                semesterEnrollments.stream().map(Enrollment::getModuleClassId).collect(Collectors.toSet()));
+        var enrollments = semesterEnrollments.stream()
+                .map(enrollment -> new RegisteredClassResponse(
+                        enrollment.getId(),
+                        enrollment.getSubjectId(),
+                        enrollment.getSubjectCode(),
+                        enrollment.getSubjectName(),
+                        enrollment.getModuleClassId(),
+                        enrollment.getModuleClassCode(),
+                        enrollment.getCredits(),
+                        lecturerNamesByClassId.get(enrollment.getModuleClassId())))
+                .toList();
+        var creditConfiguration = systemConfigService.getSnapshot();
+        int registeredCredits = semesterEnrollments.stream().mapToInt(Enrollment::getCredits).sum();
+        return new StudentRegistrationPageResponse(
+                status,
+                new RegistrationSemesterResponse(
+                        semester.getId(),
+                        semester.getSemesterName(),
+                        semester.getRegistrationStart(),
+                        semester.getRegistrationEnd()),
+                registeredCredits,
+                creditConfiguration.getInteger(ENROLLMENT_MINIMUM_CREDITS),
+                creditConfiguration.getInteger(ENROLLMENT_MAXIMUM_CREDITS),
+                warnings(registeredCredits, creditConfiguration),
+                scope(),
+                subjectOptions.neededSubjects().stream()
+                        .map(subject -> toRegistrationSubjectResponse(subject, enrollmentIdsByClassId))
+                        .toList(),
+                subjectOptions.advanceSubjects().stream()
+                        .map(subject -> toRegistrationSubjectResponse(subject, enrollmentIdsByClassId))
+                        .toList(),
+                enrollments);
+    }
+
+    @Transactional
+    public StudentRegistrationScheduleOptionsResponse findRegistrationScheduleOptions(Jwt principal) {
+        var student = requireRegistrationStudent(principal);
+        var today = today();
+        var latestSemester = schedulingFacade.findLatestSemesterForRegistrationPage(today);
+        if (latestSemester.isEmpty())
+            return new StudentRegistrationScheduleOptionsResponse(null, null, null, List.of(), List.of());
+
+        var semester = latestSemester.get();
+        var status = resolveRegistrationPeriodStatus(semester, today);
+        var subjectOptions = status == RegistrationPeriodStatus.CLOSED
+                ? new RegistrationSubjectOptions(List.of(), List.of())
+                : findRegistrationSubjectOptions(
+                        student,
+                        semester,
+                        enrollmentRepository.findAllByStudentIdOrderByRegisteredAtAscIdAsc(student.studentId()));
+        var creditConfiguration = systemConfigService.getSnapshot();
+        return new StudentRegistrationScheduleOptionsResponse(
+                semester.getId(),
+                creditConfiguration.getInteger(ENROLLMENT_MINIMUM_CREDITS),
+                creditConfiguration.getInteger(ENROLLMENT_MAXIMUM_CREDITS),
+                subjectOptions.neededSubjects().stream().map(this::toScheduleOptionSubjectResponse).toList(),
+                subjectOptions.advanceSubjects().stream().map(this::toScheduleOptionSubjectResponse).toList());
+    }
+
+    private RegistrationSubjectOptions findRegistrationSubjectOptions(
+            EnrollmentStudentResponse student, SemesterResponse semester, List<Enrollment> history) {
+        var curriculum = requireCurriculum(student);
+        var passedSubjectIds = EnrollmentRegistrationPolicy.passedSubjectIds(history);
+        var failedSubjectIds = EnrollmentRegistrationPolicy.failedSubjectIds(history);
+        var otherSemesterSubjectIds = history.stream()
+                .filter(EnrollmentRegistrationPolicy::isActiveRegistration)
+                .filter(enrollment -> !semester.getId().equals(enrollment.getSemesterId()))
+                .map(Enrollment::getSubjectId)
+                .collect(Collectors.toSet());
+        // Dùng kỳ của đợt đăng ký để tính lộ trình, kể cả khi sinh viên đang học một kỳ khác.
+        var semesterKey = parseSemesterCode(semester.getSemesterCode());
+        long programSemester = EnrollmentRegistrationPolicy.programSemester(
+                semesterKey.academicYear(), semesterKey.semesterNumber(), student.admissionYear());
+        var candidateSubjects = curriculum.getSubjects().stream()
+                .filter(subject -> !passedSubjectIds.contains(subject.getSubjectId())
+                        && !otherSemesterSubjectIds.contains(subject.getSubjectId()))
+                .filter(subject ->
+                        isNeededSubject(subject, programSemester, failedSubjectIds.contains(subject.getSubjectId()))
+                                || EnrollmentRegistrationPolicy.isAdvanceSubject(
+                                        subject.getRecommendSemester(), programSemester))
+                .toList();
+        var classesBySubjectId = schedulingFacade
+                .findOpenClasses(
+                        semester.getId(),
+                        candidateSubjects.stream()
+                                .map(CurriculumSubjectResponse::getSubjectId)
+                                .collect(Collectors.toSet()))
+                .stream()
+                .collect(Collectors.groupingBy(ModuleClassResponse::getSubjectId));
+        var subjectsById = findRegistrationSubjectsById(classesBySubjectId.keySet());
+        List<RegistrationSubjectOption> neededSubjects = new ArrayList<>();
+        List<RegistrationSubjectOption> advanceSubjects = new ArrayList<>();
+        for (var candidate : candidateSubjects) {
+            Long subjectId = candidate.getSubjectId();
+            var openClasses = classesBySubjectId.get(subjectId);
+            if (openClasses == null) continue;
+            var subject = subjectsById.get(subjectId);
+            var missing = missingPrerequisites(subject, passedSubjectIds);
+            boolean needed = isNeededSubject(candidate, programSemester, failedSubjectIds.contains(subjectId));
+            if (!needed && !missing.isEmpty()) continue;
+            var suggestedSubject =
+                    new RegistrationSubjectOption(subject, candidate.getSubjectType(), missing, openClasses);
+            (needed ? neededSubjects : advanceSubjects).add(suggestedSubject);
+        }
+
+        return new RegistrationSubjectOptions(neededSubjects, advanceSubjects);
+    }
+
+    private record RegistrationSubjectOptions(
+            List<RegistrationSubjectOption> neededSubjects, List<RegistrationSubjectOption> advanceSubjects) {}
+
+    private record RegistrationSubjectOption(
+            SubjectResponse subject,
+            SubjectType subjectType,
+            List<SubjectSimpleResponse> missingPrerequisites,
+            List<ModuleClassResponse> classes) {}
+
+    private RegistrationSubjectResponse toRegistrationSubjectResponse(
+            RegistrationSubjectOption subjectOption, Map<Long, Long> enrollmentIdsByClassId) {
+        var subject = subjectOption.subject();
+        var classes = subjectOption.classes().stream()
+                .map(moduleClass -> toRegistrationClass(moduleClass, enrollmentIdsByClassId.get(moduleClass.getId())))
+                .toList();
+        return new RegistrationSubjectResponse(
+                subject.getId(),
+                subject.getSubjectCode(),
+                subject.getSubjectName(),
+                subject.getCredits(),
+                subjectOption.subjectType(),
+                subjectOption.missingPrerequisites().isEmpty(),
+                subjectOption.missingPrerequisites(),
+                classes);
+    }
+
+    private ScheduleOptionSubjectResponse toScheduleOptionSubjectResponse(RegistrationSubjectOption subjectOption) {
+        var subject = subjectOption.subject();
+        var classes = subjectOption.classes().stream()
+                .map(moduleClass -> new ScheduleOptionClassResponse(
+                        moduleClass.getId(),
+                        moduleClass.getModuleClassCode(),
+                        calculateRemainingSeats(moduleClass),
+                        moduleClass.getSchedules()))
+                .toList();
+        return new ScheduleOptionSubjectResponse(
+                subject.getId(), subject.getSubjectCode(), subject.getSubjectName(), subject.getCredits(), classes);
+    }
+
+    private RegistrationClassResponse toRegistrationClass(ModuleClassResponse moduleClass, Long enrollmentId) {
+        return new RegistrationClassResponse(
+                moduleClass.getId(),
+                moduleClass.getModuleClassCode(),
+                moduleClass.getLecturerName(),
+                calculateRemainingSeats(moduleClass),
+                enrollmentId);
+    }
+
+    private int calculateRemainingSeats(ModuleClassResponse moduleClass) {
+        return Math.max(0, moduleClass.getMaxCapacity() - moduleClass.getCurrentSize());
+    }
+
+    private RegistrationPeriodStatus resolveRegistrationPeriodStatus(SemesterResponse semester, LocalDate today) {
+        return EnrollmentRegistrationPolicy.resolveRegistrationPeriodStatus(
+                semester.getRegistrationStart(),
+                semester.getRegistrationEnd(),
+                Boolean.TRUE.equals(semester.getIsLocked()),
+                today);
+    }
+
+    private EnrollmentStudentResponse requireRegistrationStudent(Jwt principal) {
+        var student = peopleFacade.findStudentByUserId(requireCurrentUser(principal));
+        requireEligibleStudent(student);
+        return student;
+    }
+
+    @Transactional
     public EnrollmentRegistrationOptionsResponse findOptions(Jwt principal, Long semesterId) {
 
         // TODO: giai đoạn này chỉ là đăng ký môn lần đầu. Học lại và học cải thiện là nghiệp vụ riêng, làm sau.
@@ -73,18 +294,17 @@ public class EnrollmentApplicationService {
                 && !today().isBefore(semester.getRegistrationStart())
                 && !today().isAfter(semester.getRegistrationEnd());
 
-        var curriculumSubjectIds = curriculumSubjectIds(student);
+        var curriculumSubjectIds = requireCurriculum(student).getSubjects().stream()
+                .map(CurriculumSubjectResponse::getSubjectId)
+                .collect(Collectors.toSet());
         var classes = schedulingFacade.findOpenClasses(semesterId, curriculumSubjectIds);
 
         var history = enrollmentRepository.findAllByStudentIdOrderByRegisteredAtAscIdAsc(student.studentId());
         var passedSubjectIds = EnrollmentRegistrationPolicy.passedSubjectIds(history);
         int registeredCredits = EnrollmentRegistrationPolicy.registeredCredits(history, semesterId);
 
-        var subjectsById = curriculumRegistration
-                .requireRegistrationSubjects(
-                        classes.stream().map(ModuleClassResponse::getSubjectId).collect(Collectors.toSet()))
-                .stream()
-                .collect(Collectors.toMap(SubjectResponse::getId, subject -> subject));
+        var subjectsById = findRegistrationSubjectsById(
+                classes.stream().map(ModuleClassResponse::getSubjectId).collect(Collectors.toSet()));
 
         return new EnrollmentRegistrationOptionsResponse(
                 semesterId,
@@ -128,12 +348,12 @@ public class EnrollmentApplicationService {
 
         var history = enrollmentRepository.findAllByStudentIdOrderByRegisteredAtAscIdAsc(student.studentId());
         var existing = history.stream()
-                .filter(enrollment -> !enrollment.isDeleted()
-                        && enrollment.getModuleClassId().equals(moduleClass.getId())
-                        && enrollment.getStatus() == EnrollmentStatus.REGISTERED)
+                .filter(EnrollmentRegistrationPolicy::isActiveRegistration)
+                .filter(enrollment -> enrollment.getModuleClassId().equals(moduleClass.getId()))
                 .findFirst();
         if (existing.isPresent()) return registrationResponse(existing.get(), student, history, creditConfiguration);
-        var subject = requireAvailableSubject(student, moduleClass, history);
+        var semesterKey = parseSemesterCode(semester.getSemesterCode());
+        var subject = requireAvailableSubject(student, moduleClass, semesterKey, history);
         requireConflictFreeSchedule(moduleClass, history);
 
         int registeredCredits = EnrollmentRegistrationPolicy.registeredCredits(history, semesterId);
@@ -142,7 +362,9 @@ public class EnrollmentApplicationService {
         if (moduleClass.getCurrentSize() >= moduleClass.getMaxCapacity())
             throw new EnrollmentException(ErrorCode.CAPACITY_FULL);
 
-        var enrollment = createEnrollment(student, moduleClass, semester, semesterId, subject);
+        // Chờ khóa lớp hoặc môn có thể qua ngày đóng đăng ký.
+        requireRegistrationWindow(semester);
+        var enrollment = createEnrollment(student, moduleClass, semesterKey, semesterId, subject);
 
         // Hai thao tác tham gia cùng transaction; lỗi unique/commit hoàn tác cả lượt đăng ký lẫn chỗ đã giữ.
         schedulingFacade.reserveSeat(moduleClass.getId());
@@ -194,6 +416,7 @@ public class EnrollmentApplicationService {
 
         var moduleClass = schedulingFacade.lockModuleClass(enrollment.getModuleClassId());
         requireOpenClass(moduleClass, semesterId);
+        requireRegistrationWindow(semester);
 
         enrollment.drop(LocalDateTime.now(clock), currentAuditTimestamp());
         schedulingFacade.releaseSeat(moduleClass.getId());
@@ -215,17 +438,27 @@ public class EnrollmentApplicationService {
                 creditConfiguration);
     }
 
-    private Set<Long> curriculumSubjectIds(EnrollmentStudentResponse student) {
+    private CurriculumResponse requireCurriculum(EnrollmentStudentResponse student) {
         if (student.majorId() == null || student.cohortId() == null || student.trainingType() == null)
             throw new EnrollmentException(ErrorCode.ENROLLMENT_DATA_INCOMPLETE);
 
-        var curriculum = curriculumCatalog
+        return curriculumCatalog
                 .findCurriculum(student.majorId(), student.cohortId(), student.trainingType())
                 .orElseThrow(() -> new EnrollmentException(ErrorCode.ENROLLMENT_DATA_INCOMPLETE));
+    }
 
-        return curriculum.getSubjects().stream()
-                .map(CurriculumSubjectResponse::getSubjectId)
-                .collect(Collectors.toSet());
+    private Map<Long, SubjectResponse> findRegistrationSubjectsById(Set<Long> subjectIds) {
+        if (subjectIds.isEmpty()) return Map.of();
+        return curriculumRegistration.requireRegistrationSubjects(subjectIds).stream()
+                .collect(Collectors.toMap(SubjectResponse::getId, subject -> subject));
+    }
+
+    private boolean isNeededSubject(CurriculumSubjectResponse subject, long programSemester, boolean hasFailedAttempt) {
+        return EnrollmentRegistrationPolicy.isNeededSubject(
+                subject.getRecommendSemester(),
+                programSemester,
+                subject.getSubjectType() == SubjectType.REQUIRED,
+                hasFailedAttempt);
     }
 
     private List<SubjectSimpleResponse> missingPrerequisites(SubjectResponse subject, Set<Long> passedSubjectIds) {
@@ -329,11 +562,25 @@ public class EnrollmentApplicationService {
     }
 
     private SubjectResponse requireAvailableSubject(
-            EnrollmentStudentResponse student, ModuleClassResponse moduleClass, List<Enrollment> history) {
-        if (!curriculumSubjectIds(student).contains(moduleClass.getSubjectId()))
-            throw new EnrollmentException(ErrorCode.ENROLLMENT_SUBJECT_NOT_IN_CURRICULUM);
+            EnrollmentStudentResponse student,
+            ModuleClassResponse moduleClass,
+            EnrollmentSemester semesterKey,
+            List<Enrollment> history) {
+        var curriculumSubject = requireCurriculum(student).getSubjects().stream()
+                .filter(subject -> subject.getSubjectId().equals(moduleClass.getSubjectId()))
+                .findFirst()
+                .orElseThrow(() -> new EnrollmentException(ErrorCode.ENROLLMENT_SUBJECT_NOT_IN_CURRICULUM));
 
         EnrollmentRegistrationPolicy.requireSubjectAvailable(moduleClass.getSubjectId(), history);
+        long programSemester = EnrollmentRegistrationPolicy.programSemester(
+                semesterKey.academicYear(), semesterKey.semesterNumber(), student.admissionYear());
+        boolean hasFailedAttempt =
+                EnrollmentRegistrationPolicy.failedSubjectIds(history).contains(moduleClass.getSubjectId());
+        if (!isNeededSubject(curriculumSubject, programSemester, hasFailedAttempt)
+                && !EnrollmentRegistrationPolicy.isAdvanceSubject(
+                        curriculumSubject.getRecommendSemester(), programSemester))
+            throw new EnrollmentException(ErrorCode.ENROLLMENT_SUBJECT_OUTSIDE_REGISTRATION_PLAN);
+
         var subject = curriculumRegistration
                 .requireRegistrationSubjects(Set.of(moduleClass.getSubjectId()))
                 .getFirst();
@@ -358,7 +605,7 @@ public class EnrollmentApplicationService {
 
     private void requireConflictFreeSchedule(ModuleClassResponse moduleClass, List<Enrollment> history) {
         var registeredClassIds = history.stream()
-                .filter(enrollment -> !enrollment.isDeleted() && enrollment.getStatus() == EnrollmentStatus.REGISTERED)
+                .filter(EnrollmentRegistrationPolicy::isActiveRegistration)
                 .map(Enrollment::getModuleClassId)
                 .collect(Collectors.toSet());
         var conflicts = schedulingFacade.findScheduleConflicts(moduleClass.getId(), registeredClassIds);
@@ -377,12 +624,9 @@ public class EnrollmentApplicationService {
     private Enrollment createEnrollment(
             EnrollmentStudentResponse student,
             ModuleClassResponse moduleClass,
-            SemesterResponse semester,
+            EnrollmentSemester semesterKey,
             Long semesterId,
             SubjectResponse subject) {
-        var semesterMatcher = SEMESTER_CODE.matcher(semester.getSemesterCode());
-        if (!semesterMatcher.matches()) throw new EnrollmentException(ErrorCode.ENROLLMENT_DATA_INCOMPLETE);
-
         var registeredAt = LocalDateTime.now(clock);
         var enrollment = Enrollment.builder()
                 .studentId(student.studentId())
@@ -392,8 +636,8 @@ public class EnrollmentApplicationService {
                 .subjectCode(subject.getSubjectCode())
                 .subjectName(subject.getSubjectName())
                 .moduleClassCode(moduleClass.getModuleClassCode())
-                .academicYearStart(Integer.parseInt(semesterMatcher.group(2)))
-                .semesterNumber(Integer.parseInt(semesterMatcher.group(1)))
+                .academicYearStart(semesterKey.academicYear())
+                .semesterNumber(semesterKey.semesterNumber())
                 .credits(subject.getCredits())
                 .registeredAt(registeredAt)
                 .status(EnrollmentStatus.REGISTERED)
@@ -404,4 +648,14 @@ public class EnrollmentApplicationService {
 
         return enrollment;
     }
+
+    private EnrollmentSemester parseSemesterCode(String semesterCode) {
+        if (semesterCode == null) throw new EnrollmentException(ErrorCode.ENROLLMENT_DATA_INCOMPLETE);
+        var semesterMatcher = SEMESTER_CODE.matcher(semesterCode);
+        if (!semesterMatcher.matches()) throw new EnrollmentException(ErrorCode.ENROLLMENT_DATA_INCOMPLETE);
+        return new EnrollmentSemester(
+                Integer.parseInt(semesterMatcher.group(2)), Integer.parseInt(semesterMatcher.group(1)));
+    }
+
+    private record EnrollmentSemester(int academicYear, int semesterNumber) {}
 }

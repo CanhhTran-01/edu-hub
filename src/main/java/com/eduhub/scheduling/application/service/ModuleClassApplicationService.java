@@ -359,6 +359,35 @@ public class ModuleClassApplicationService {
                 .filter(moduleClass ->
                         !moduleClass.isDeleted() && moduleClass.getStatus() != ModuleClassStatus.CANCELLED)
                 .toList();
+        return toModuleClassResponses(classes);
+    }
+
+    @Transactional(readOnly = true)
+    public List<ModuleClassResponse> findOpenModuleClasses(Long semesterId, Set<Long> subjectIds) {
+        if (subjectIds.isEmpty()) return List.of();
+        var classes = moduleClassRepository.findAllBySemester_IdAndSubjectIdInAndStatusAndDeletedFalseOrderByIdAsc(
+                semesterId, subjectIds, ModuleClassStatus.OPEN);
+        return toModuleClassResponses(classes);
+    }
+
+    @Transactional(readOnly = true)
+    public Map<Long, String> findLecturerNamesByModuleClassIds(Set<Long> moduleClassIds) {
+        if (moduleClassIds.isEmpty()) return Map.of();
+
+        var moduleClasses = moduleClassRepository.findAllByIdInAndDeletedFalse(moduleClassIds);
+        var lecturerNamesById = loadLecturerNamesById(moduleClasses);
+        Map<Long, String> lecturerNamesByClassId = new HashMap<>();
+        for (var moduleClass : moduleClasses) {
+            Long lecturerId = moduleClass.getLecturerId();
+            if (lecturerId == null) continue;
+
+            String lecturerName = lecturerNamesById.get(lecturerId);
+            if (lecturerName != null) lecturerNamesByClassId.put(moduleClass.getId(), lecturerName);
+        }
+        return lecturerNamesByClassId;
+    }
+
+    private List<ModuleClassResponse> toModuleClassResponses(List<ModuleClass> classes) {
         if (classes.isEmpty()) return List.of();
         var subjectsById = indexSubjectsById(curriculumFacade.findSubjectsByIds(
                 classes.stream().map(moduleClass -> moduleClass.getSubjectId()).collect(Collectors.toSet())));
