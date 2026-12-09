@@ -8,9 +8,11 @@ import com.eduhub.scheduling.api.dto.request.ExportModuleClassStudentsRequest;
 import com.eduhub.scheduling.api.dto.response.ModuleClassResponse;
 import com.eduhub.scheduling.api.dto.response.ModuleClassRosterResponse;
 import com.eduhub.scheduling.application.exception.ModuleClassRosterException;
+import com.eduhub.scheduling.application.validation.SchedulingRequestValidator;
 import com.eduhub.scheduling.domain.enums.ModuleClassExportColumn;
 import com.eduhub.scheduling.infrastructure.spreadsheet.ModuleClassSpreadsheetWriter;
 import com.eduhub.shared.exception.ErrorCode;
+import jakarta.validation.Validation;
 import java.time.*;
 import java.util.Arrays;
 import java.util.List;
@@ -20,11 +22,15 @@ import org.junit.jupiter.params.provider.NullAndEmptySource;
 import org.springframework.security.oauth2.jwt.Jwt;
 
 class ModuleClassExportServiceTest {
+    private static final SchedulingRequestValidator REQUEST_VALIDATOR = new SchedulingRequestValidator(
+            Validation.buildDefaultValidatorFactory().getValidator());
+
     private static final Clock CLOCK =
             Clock.fixed(Instant.parse("2026-11-16T01:15:00Z"), ZoneId.of("Asia/Ho_Chi_Minh"));
     private final ModuleClassRosterService rosterService = mock(ModuleClassRosterService.class);
     private final ModuleClassSpreadsheetWriter writer = mock(ModuleClassSpreadsheetWriter.class);
-    private final ModuleClassExportService service = new ModuleClassExportService(rosterService, writer, CLOCK);
+    private final ModuleClassExportService service =
+            new ModuleClassExportService(rosterService, writer, CLOCK, REQUEST_VALIDATOR);
     private final Jwt principal =
             Jwt.withTokenValue("token").header("alg", "HS256").claim("uid", 9L).build();
     private final ModuleClassRosterResponse roster = new ModuleClassRosterResponse(

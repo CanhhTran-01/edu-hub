@@ -9,6 +9,7 @@ import com.eduhub.scheduling.application.exception.SemesterConflictException;
 import com.eduhub.scheduling.application.exception.SemesterException;
 import com.eduhub.scheduling.application.specification.ClassScheduleSpecification;
 import com.eduhub.scheduling.application.specification.SemesterSpecification;
+import com.eduhub.scheduling.application.validation.SchedulingRequestValidator;
 import com.eduhub.scheduling.domain.enums.ModuleClassStatus;
 import com.eduhub.scheduling.domain.enums.TimetablePlanState;
 import com.eduhub.scheduling.domain.model.ModuleClass;
@@ -30,6 +31,7 @@ import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.util.List;
+import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
@@ -38,6 +40,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 @Service
 @Slf4j
+@RequiredArgsConstructor
 public class SemesterApplicationService {
     // Khóa tư vấn dành riêng cho mọi thay đổi lịch kỳ học trong EduHub.
     private static final long SEMESTER_CALENDAR_LOCK_KEY = 0x4544554855420001L;
@@ -47,30 +50,17 @@ public class SemesterApplicationService {
     private final ClassScheduleRepository classScheduleRepository;
     private final TimetablePlanRepository timetablePlanRepository;
     private final TimetablePlanCodec timetablePlanCodec;
-
-    public SemesterApplicationService(
-            SemesterRepository semesterRepository,
-            ModuleClassRepository moduleClassRepository,
-            Clock clock,
-            ClassScheduleRepository classScheduleRepository,
-            TimetablePlanRepository timetablePlanRepository,
-            TimetablePlanCodec timetablePlanCodec) {
-        this.semesterRepository = semesterRepository;
-        this.moduleClassRepository = moduleClassRepository;
-        this.clock = clock;
-        this.classScheduleRepository = classScheduleRepository;
-        this.timetablePlanRepository = timetablePlanRepository;
-        this.timetablePlanCodec = timetablePlanCodec;
-    }
+    private final SchedulingRequestValidator requestValidator;
 
     @Transactional
     public SemesterResponse createSemester(CreateSemesterRequest request) {
 
         // chuẩn hóa lại tên kì học
-        String semesterName = SemesterPolicy.normalizeSemesterName(request.getSemesterName());
+        String semesterName = SemesterPolicy.normalizeSemesterName(request == null ? null : request.getSemesterName());
+        requestValidator.requireValidRequest(request, () -> new SemesterException(ErrorCode.VALIDATION_ERROR));
 
         // vaidate nghiệp vụ
-        SemesterPolicy.validateDates(
+        SemesterPolicy.requireValidDateOrder(
                 request.getStartDate(),
                 request.getEndDate(),
                 request.getRegistrationStart(),
@@ -84,7 +74,7 @@ public class SemesterApplicationService {
         }
 
         // check khoảng thời gian chồng lấn
-        checkOverlaps(
+        requireNonOverlappingPeriods(
                 request.getStartDate(),
                 request.getEndDate(),
                 request.getRegistrationStart(),
@@ -93,6 +83,14 @@ public class SemesterApplicationService {
 
         requireNextSemesterAllowed(request.getStartDate());
 
+        // ghi xuống database (ép ghi ngay)
+        Semester savedSemester = semesterRepository.saveAndFlush(buildSemester(semesterName, request));
+        logChange("Tạo", savedSemester);
+
+        return SemesterResponseMapper.toResponse(savedSemester, LocalDate.now(clock));
+    }
+
+    private Semester buildSemester(String semesterName, CreateSemesterRequest request) {
         // tạo entity
         Semester semester = Semester.builder()
                 .semesterName(semesterName)
@@ -107,11 +105,7 @@ public class SemesterApplicationService {
         semester.setCreatedAt(createdAt);
         semester.setUpdatedAt(createdAt);
 
-        // ghi xuống database (ép ghi ngay)
-        Semester savedSemester = semesterRepository.saveAndFlush(semester);
-        logChange("Tạo", savedSemester);
-
-        return SemesterResponseMapper.toResponse(savedSemester, LocalDate.now(clock));
+        return semester;
     }
 
     private void requireNextSemesterAllowed(LocalDate requestedStartDate) {
@@ -147,14 +141,16 @@ public class SemesterApplicationService {
             throw new SemesterException(ErrorCode.SEMESTER_ENDED);
         }
 
-        String semesterName = validateSemesterUpdateRequest(semesterId, request);
+        String semesterName = requireAvailableSemesterUpdate(semesterId, request);
 
         // Kiểm tra mọi ảnh hưởng trước khi sửa instance kỳ học đang được quản lý.
         requireDateChangesAllowed(semesterId, semester, request);
 
         // cập nhật field
-        semester.setSemesterName(semesterName);
-        semester.setSemesterCode(SemesterPolicy.generateSemesterCode(semesterName));
+        if (!semesterName.equals(semester.getSemesterName())) {
+            semester.setSemesterName(semesterName);
+            semester.setSemesterCode(SemesterPolicy.generateSemesterCode(semesterName));
+        }
         semester.setStartDate(request.getStartDate());
         semester.setEndDate(request.getEndDate());
         semester.setRegistrationStart(request.getRegistrationStart());
@@ -181,7 +177,7 @@ public class SemesterApplicationService {
 
     @Transactional(readOnly = true)
     public PageResponse<SemesterResponse> searchSemesters(SemesterSearchRequest request) {
-
+        requestValidator.requireValidRequest(request, () -> new SemesterException(ErrorCode.VALIDATION_ERROR));
         LocalDate today = LocalDate.now(clock);
 
         var pageable =
@@ -192,7 +188,7 @@ public class SemesterApplicationService {
         return PageMapper.toPageResponse(semesters.map(semester -> SemesterResponseMapper.toResponse(semester, today)));
     }
 
-    private void checkOverlaps(
+    private void requireNonOverlappingPeriods(
             LocalDate startDate,
             LocalDate endDate,
             LocalDate registrationStart,
@@ -238,12 +234,13 @@ public class SemesterApplicationService {
                 semester.getRegistrationEnd());
     }
 
-    private String validateSemesterUpdateRequest(Long semesterId, UpdateSemesterRequest request) {
+    private String requireAvailableSemesterUpdate(Long semesterId, UpdateSemesterRequest request) {
         // chuẩn hóa tên
-        String semesterName = SemesterPolicy.normalizeSemesterName(request.getSemesterName());
+        String semesterName = SemesterPolicy.normalizeSemesterName(request == null ? null : request.getSemesterName());
+        requestValidator.requireValidRequest(request, () -> new SemesterException(ErrorCode.VALIDATION_ERROR));
 
         // validate nghiệp vụ cho ngày
-        SemesterPolicy.validateDates(
+        SemesterPolicy.requireValidDateOrder(
                 request.getStartDate(),
                 request.getEndDate(),
                 request.getRegistrationStart(),
@@ -255,7 +252,7 @@ public class SemesterApplicationService {
         }
 
         // check khoảng thời gian chồng lấn
-        checkOverlaps(
+        requireNonOverlappingPeriods(
                 request.getStartDate(),
                 request.getEndDate(),
                 request.getRegistrationStart(),

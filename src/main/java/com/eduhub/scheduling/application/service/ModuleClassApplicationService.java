@@ -23,6 +23,7 @@ import com.eduhub.scheduling.application.exception.ModuleClassOpeningException;
 import com.eduhub.scheduling.application.exception.SemesterException;
 import com.eduhub.scheduling.application.specification.ClassScheduleSpecification;
 import com.eduhub.scheduling.application.specification.ModuleClassSpecification;
+import com.eduhub.scheduling.application.validation.SchedulingRequestValidator;
 import com.eduhub.scheduling.domain.enums.ModuleClassStatus;
 import com.eduhub.scheduling.domain.model.ModuleClass;
 import com.eduhub.scheduling.domain.model.Semester;
@@ -67,6 +68,7 @@ public class ModuleClassApplicationService {
     private final ClassScheduleRepository classScheduleRepository;
     private final RoomRepository roomRepository;
     private final SystemConfigService systemConfigService;
+    private final SchedulingRequestValidator requestValidator;
 
     @Transactional(readOnly = true)
     public ModuleClassCapacityResponse getCapacityConfiguration() {
@@ -127,11 +129,10 @@ public class ModuleClassApplicationService {
     @Transactional
     public List<ModuleClassResponse> createModuleClasses(Long semesterId, CreateModuleClassesRequest request) {
 
-        // validate lại request (refactor sau)
         var configuration = systemConfigService.getSnapshot();
         int defaultCapacity = configuration.getInteger(MODULE_CLASS_DEFAULT_CAPACITY);
         int maximumCapacity = configuration.getInteger(MODULE_CLASS_MAXIMUM_CAPACITY);
-        Set<Long> subjectIds = validateBatch(request, maximumCapacity);
+        Set<Long> subjectIds = requireOpenableBatchSubjectIds(request, maximumCapacity);
 
         // Mọi luồng mở lớp/cập nhật kỳ phải cùng khóa row trong semester_table trước khi kiểm tra và cấp STT.
         Semester semester = semesterRepository
@@ -149,8 +150,8 @@ public class ModuleClassApplicationService {
         requireAdditionalClassesConfirmed(request, historicalClasses, subjectsById);
 
         // Cấp mã từ toàn bộ lịch sử; mọi lớp mới vẫn thuộc transaction mở lô hiện tại.
-        var createdClasses =
-                buildModuleClasses(semesterId, semester, request, historicalClasses, subjectsById, defaultCapacity);
+        var createdClasses = buildModuleClasses(
+                semesterId, semester, request, historicalClasses, subjectsById, defaultCapacity, Set.of());
 
         // ép ghi ngay entity vào DB
         var savedClasses = moduleClassRepository.saveAllAndFlush(createdClasses);
@@ -168,13 +169,22 @@ public class ModuleClassApplicationService {
 
     @Transactional(propagation = Propagation.MANDATORY)
     public List<ModuleClass> prepareTimetableClasses(
-            Semester semester, CreateModuleClassesRequest request, List<ModuleClass> historicalClasses) {
+            Semester semester,
+            CreateModuleClassesRequest request,
+            List<ModuleClass> historicalClasses,
+            Set<String> previewedDraftClassCodes) {
         var configuration = getCapacityConfiguration();
-        var subjectIds = validateBatch(request, configuration.maximumCapacity());
+        var subjectIds = requireOpenableBatchSubjectIds(request, configuration.maximumCapacity());
         var subjectsById = indexSubjectsById(curriculumFacade.requireOpenableSubjects(subjectIds));
         // Lớp dự kiến dùng cùng quy tắc cấp mã với lô mở lớp; chỉ lưu khi học vụ áp dụng lịch.
         return buildModuleClasses(
-                semester.getId(), semester, request, historicalClasses, subjectsById, configuration.defaultCapacity());
+                semester.getId(),
+                semester,
+                request,
+                historicalClasses,
+                subjectsById,
+                configuration.defaultCapacity(),
+                previewedDraftClassCodes);
     }
 
     @Transactional
@@ -183,37 +193,25 @@ public class ModuleClassApplicationService {
         int maximumCapacity = systemConfigService.getSnapshot().getInteger(MODULE_CLASS_MAXIMUM_CAPACITY);
 
         // validate lại request
-        if (request == null
-                || request.getMaxCapacity() == null
-                || request.getMaxCapacity() < 1
-                || request.getMaxCapacity() > maximumCapacity) {
-
-            throw new ModuleClassException(ErrorCode.VALIDATION_ERROR);
-        }
+        requestValidator.requireValidRequest(request, () -> new ModuleClassException(ErrorCode.VALIDATION_ERROR));
+        int requestedCapacity = request.getMaxCapacity();
+        requireWithinConfiguredCapacity(requestedCapacity, maximumCapacity);
 
         // normalize + validate
-        String reason = ModuleClassPolicy.normalizeChangeReason(request.getReason());
+        String reason = request.getReason().strip();
 
         var moduleClass = lockModuleClassForChange(moduleClassId);
-
-        if (request.getMaxCapacity() < moduleClass.getCurrentSize()) {
-            throw new ModuleClassConflictException(
-                    ErrorCode.MODULE_CLASS_CAPACITY_BELOW_SIZE,
-                    List.of(new FieldErrorDetail(
-                            "maxCapacity",
-                            "Sĩ số hiện có: " + moduleClass.getCurrentSize() + "; sức chứa mới phải từ "
-                                    + moduleClass.getCurrentSize() + " đến " + maximumCapacity)));
-        }
+        requireCapacityFitsCurrentClassSize(moduleClass, requestedCapacity, maximumCapacity);
 
         // lấy dữ liệu học phần, giảng viên của lớp học phần, sức chứa
         var lecturerNamesById = loadLecturerNamesById(List.of(moduleClass));
         var subjectsById = indexSubjectsById(curriculumFacade.findSubjectsByIds(Set.of(moduleClass.getSubjectId())));
         int oldCapacity = moduleClass.getMaxCapacity();
 
-        requireScheduledRoomCapacity(moduleClassId, request.getMaxCapacity(), oldCapacity);
+        requireScheduledRoomCapacity(moduleClassId, requestedCapacity, oldCapacity);
 
         // Chỉ thay đổi entity sau khi mọi điều kiện và dữ liệu trả về đã được kiểm tra.
-        moduleClass.changeCapacity(request.getMaxCapacity());
+        moduleClass.changeCapacity(requestedCapacity);
         moduleClass.setUpdatedAt(LocalDateTime.ofInstant(clock.instant(), ZoneOffset.UTC));
 
         // ghi dữ liệu mới xuống DB
@@ -231,11 +229,25 @@ public class ModuleClassApplicationService {
         return toResponseWithSchedules(savedModuleClass, subjectsById, lecturerNamesById);
     }
 
+    private void requireCapacityFitsCurrentClassSize(
+            ModuleClass moduleClass, int requestedCapacity, int maximumCapacity) {
+        int currentSize = moduleClass.getCurrentSize();
+        if (requestedCapacity < currentSize) {
+            throw new ModuleClassConflictException(
+                    ErrorCode.MODULE_CLASS_CAPACITY_BELOW_SIZE,
+                    List.of(new FieldErrorDetail(
+                            "maxCapacity",
+                            "Sĩ số hiện có: " + currentSize + "; sức chứa mới phải từ " + currentSize + " đến "
+                                    + maximumCapacity)));
+        }
+    }
+
     @Transactional
     public ModuleClassResponse cancelModuleClass(Long moduleClassId, CancelModuleClassRequest request) {
 
         // validate lại reason
-        String reason = ModuleClassPolicy.normalizeChangeReason(request == null ? null : request.getReason());
+        requestValidator.requireValidRequest(request, () -> new ModuleClassException(ErrorCode.VALIDATION_ERROR));
+        String reason = request.getReason().strip();
 
         var moduleClass = lockModuleClassForChange(moduleClassId);
 
@@ -258,14 +270,7 @@ public class ModuleClassApplicationService {
         moduleClass.cancel();
         moduleClass.setUpdatedAt(LocalDateTime.ofInstant(clock.instant(), ZoneOffset.UTC));
 
-        // Ngừng hiệu lực lịch cùng transaction hủy lớp; giữ bản ghi lịch sử và không giải phóng mã lớp.
-        var schedules = classScheduleRepository.findAll(
-                ClassScheduleSpecification.notDeletedAndModuleClassIdIn(List.of(moduleClassId)), Sort.by("id"));
-        schedules.forEach(schedule -> {
-            schedule.setDeleted(true);
-            schedule.setUpdatedAt(LocalDateTime.ofInstant(clock.instant(), ZoneOffset.UTC));
-        });
-        classScheduleRepository.saveAll(schedules);
+        softDeleteCancelledClassSchedules(moduleClassId);
 
         // ghi kết quả sau khi cập nhật xuống DB
         var savedModuleClass = moduleClassRepository.saveAndFlush(moduleClass);
@@ -281,6 +286,17 @@ public class ModuleClassApplicationService {
         // TODO(AUDIT_TRAIL): ghi actor và lý do hủy vào AuditLog qua contract shared.
 
         return toResponseWithSchedules(savedModuleClass, subjectsById, lecturerNamesById);
+    }
+
+    private void softDeleteCancelledClassSchedules(Long moduleClassId) {
+        // Ngừng hiệu lực lịch cùng transaction hủy lớp; giữ bản ghi lịch sử và không giải phóng mã lớp.
+        var schedules = classScheduleRepository.findAll(
+                ClassScheduleSpecification.notDeletedAndModuleClassIdIn(List.of(moduleClassId)), Sort.by("id"));
+        schedules.forEach(schedule -> {
+            schedule.setDeleted(true);
+            schedule.setUpdatedAt(LocalDateTime.ofInstant(clock.instant(), ZoneOffset.UTC));
+        });
+        classScheduleRepository.saveAll(schedules);
     }
 
     private ModuleClass lockModuleClassForChange(Long moduleClassId) {
@@ -315,7 +331,7 @@ public class ModuleClassApplicationService {
 
     @Transactional(readOnly = true)
     public PageResponse<ModuleClassSimpleResponse> searchModuleClasses(ModuleClassSearchRequest request) {
-
+        requestValidator.requireValidRequest(request, () -> new ModuleClassException(ErrorCode.VALIDATION_ERROR));
         Pageable pageable = PageRequest.of(request.getPage(), request.getSize(), Sort.by(Sort.Direction.DESC, "id"));
         Page<ModuleClass> moduleClassPage =
                 moduleClassRepository.findAll(ModuleClassSpecification.search(request), pageable);
@@ -416,33 +432,24 @@ public class ModuleClassApplicationService {
                         .getOrDefault(moduleClass.getId(), List.of()));
     }
 
-    private Set<Long> validateBatch(CreateModuleClassesRequest request, int maximumCapacity) {
-        if (request == null
-                || request.getSubjects() == null
-                || request.getSubjects().isEmpty()) throw new ModuleClassException(ErrorCode.VALIDATION_ERROR);
-
+    private Set<Long> requireOpenableBatchSubjectIds(CreateModuleClassesRequest request, int maximumCapacity) {
+        // Cả lô HTTP và lô do phương án sinh đều dùng ràng buộc DTO, gồm field sức chứa có mặt nhưng null.
+        requestValidator.requireValidRequest(request, () -> new ModuleClassException(ErrorCode.VALIDATION_ERROR));
         Set<Long> subjectIds = new HashSet<>();
         for (var subjectRequest : request.getSubjects()) {
-            if (subjectRequest == null
-                    || subjectRequest.getSubjectId() == null
-                    || subjectRequest.getSubjectId() <= 0
-                    || subjectRequest.getClasses() == null
-                    || subjectRequest.getClasses().isEmpty())
-                throw new ModuleClassException(ErrorCode.VALIDATION_ERROR);
-
             if (!subjectIds.add(subjectRequest.getSubjectId()))
                 throw new ModuleClassException(ErrorCode.DUPLICATE_BATCH_SUBJECT);
 
             for (var classRequest : subjectRequest.getClasses()) {
-                if (classRequest == null
-                        || !classRequest.isMaxCapacitySpecifiedCorrectly()
-                        || (classRequest.getMaxCapacity() != null
-                                && (classRequest.getMaxCapacity() < 1
-                                        || classRequest.getMaxCapacity() > maximumCapacity)))
-                    throw new ModuleClassException(ErrorCode.VALIDATION_ERROR);
+                if (classRequest.getMaxCapacity() != null)
+                    requireWithinConfiguredCapacity(classRequest.getMaxCapacity(), maximumCapacity);
             }
         }
         return subjectIds;
+    }
+
+    private void requireWithinConfiguredCapacity(int requestedCapacity, int maximumCapacity) {
+        if (requestedCapacity > maximumCapacity) throw new ModuleClassException(ErrorCode.VALIDATION_ERROR);
     }
 
     private Map<Long, String> loadLecturerNamesById(Collection<ModuleClass> moduleClasses) {
@@ -500,7 +507,8 @@ public class ModuleClassApplicationService {
             CreateModuleClassesRequest request,
             List<ModuleClass> historicalClasses,
             Map<Long, SubjectSimpleResponse> subjectsById,
-            int defaultCapacity) {
+            int defaultCapacity,
+            Set<String> previewedDraftClassCodes) {
         // Tìm số thứ tự lớn nhất hiện có của mỗi môn
         Map<Long, Integer> lastSequencesBySubjectId = new HashMap<>();
         historicalClasses.forEach(historicalClass -> lastSequencesBySubjectId.merge(
@@ -518,7 +526,8 @@ public class ModuleClassApplicationService {
                 String moduleClassCode = ModuleClassPolicy.generateModuleClassCode(
                         semesterId,
                         subjectsById.get(subjectRequest.getSubjectId()).getSubjectCode(),
-                        sequence);
+                        sequence,
+                        previewedDraftClassCodes);
 
                 // tạo mới entity
                 var moduleClass = ModuleClass.builder()

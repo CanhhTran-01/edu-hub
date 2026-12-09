@@ -12,6 +12,7 @@ import com.eduhub.scheduling.application.exception.ModuleClassException;
 import com.eduhub.scheduling.application.exception.RoomException;
 import com.eduhub.scheduling.application.exception.SemesterException;
 import com.eduhub.scheduling.application.specification.ClassScheduleSpecification;
+import com.eduhub.scheduling.application.validation.SchedulingRequestValidator;
 import com.eduhub.scheduling.domain.enums.ModuleClassStatus;
 import com.eduhub.scheduling.domain.model.*;
 import com.eduhub.scheduling.domain.model.ModuleClass;
@@ -53,6 +54,7 @@ public class ModuleClassPublicationService {
     private final EnrollmentFacade.RegistrationUsage enrollmentUsage;
     private final EntityManager entityManager;
     private final Clock clock;
+    private final SchedulingRequestValidator requestValidator;
 
     @Transactional
     public ModuleClassPublicationResponse publish(
@@ -66,15 +68,7 @@ public class ModuleClassPublicationService {
         var unpublishedClasses = selectedClasses.stream()
                 .filter(moduleClass -> moduleClass.getStatus() == ModuleClassStatus.SCHEDULED)
                 .toList();
-        if (!unpublishedClasses.isEmpty()) {
-            lockPublicationResources(unpublishedClasses);
-            List<FieldErrorDetail> errors = new ArrayList<>();
-            var problem = timetableSnapshotService.loadPublicationProblem(semester, unpublishedClasses);
-            TimetablePolicy.findOfficialScheduleViolations(problem)
-                    .forEach((classId, violations) ->
-                            violations.forEach(violation -> errors.add(classError(classId, violation))));
-            rejectErrors(errors);
-        }
+        requireValidOfficialSchedules(semester, unpublishedClasses);
 
         for (var moduleClass : unpublishedClasses) {
             moduleClass.openRegistration();
@@ -92,6 +86,17 @@ public class ModuleClassPublicationService {
         return response(semesterId, unpublishedClasses.size(), selectedClasses);
     }
 
+    private void requireValidOfficialSchedules(Semester semester, List<ModuleClass> unpublishedClasses) {
+        if (unpublishedClasses.isEmpty()) return;
+        lockPublicationResources(unpublishedClasses);
+        List<FieldErrorDetail> errors = new ArrayList<>();
+        var problem = timetableSnapshotService.loadPublicationProblem(semester, unpublishedClasses);
+        TimetablePolicy.findOfficialScheduleViolations(problem)
+                .forEach((classId, violations) ->
+                        violations.forEach(violation -> errors.add(classError(classId, violation))));
+        rejectErrors(errors);
+    }
+
     @Transactional
     public ModuleClassPublicationResponse withdraw(
             Jwt principal, Long semesterId, ModuleClassPublicationRequest request) {
@@ -99,16 +104,7 @@ public class ModuleClassPublicationService {
         lockSemester(semesterId);
         var selectedClasses = lockSelectedClasses(semesterId, request, ModuleClassStatus.OPEN);
 
-        List<FieldErrorDetail> errors = new ArrayList<>();
-        for (var moduleClass : selectedClasses) {
-            if (moduleClass.getStatus() != ModuleClassStatus.OPEN
-                    && moduleClass.getStatus() != ModuleClassStatus.SCHEDULED)
-                errors.add(classError(moduleClass.getId(), "Chỉ thu hồi lớp đang mở đăng ký"));
-            if (moduleClass.getCurrentSize() != 0 || enrollmentUsage.countActiveRegistrations(moduleClass.getId()) != 0)
-                errors.add(classError(
-                        moduleClass.getId(), "Lớp còn sinh viên đăng ký; cần hủy đăng ký trước khi thu hồi"));
-        }
-        rejectErrors(errors);
+        requireClassesAllowWithdrawal(selectedClasses);
 
         int changedClassCount = 0;
         for (var moduleClass : selectedClasses) {
@@ -132,6 +128,19 @@ public class ModuleClassPublicationService {
         return response(semesterId, changedClassCount, selectedClasses);
     }
 
+    private void requireClassesAllowWithdrawal(List<ModuleClass> selectedClasses) {
+        List<FieldErrorDetail> errors = new ArrayList<>();
+        for (var moduleClass : selectedClasses) {
+            if (moduleClass.getStatus() != ModuleClassStatus.OPEN
+                    && moduleClass.getStatus() != ModuleClassStatus.SCHEDULED)
+                errors.add(classError(moduleClass.getId(), "Chỉ thu hồi lớp đang mở đăng ký"));
+            if (moduleClass.getCurrentSize() != 0 || enrollmentUsage.countActiveRegistrations(moduleClass.getId()) != 0)
+                errors.add(classError(
+                        moduleClass.getId(), "Lớp còn sinh viên đăng ký; cần hủy đăng ký trước khi thu hồi"));
+        }
+        rejectErrors(errors);
+    }
+
     private Semester lockSemester(Long semesterId) {
         var semester = semesterRepository
                 .findForUpdateByIdAndDeletedFalse(semesterId)
@@ -144,10 +153,7 @@ public class ModuleClassPublicationService {
 
     private List<ModuleClass> lockSelectedClasses(
             Long semesterId, ModuleClassPublicationRequest request, ModuleClassStatus allStatus) {
-        if (request == null
-                || request.getModuleClassIds() == null
-                || (request.isSelectAll() == !request.getModuleClassIds().isEmpty())
-                || request.getModuleClassIds().stream().anyMatch(classId -> classId == null || classId <= 0))
+        if (!requestValidator.isValidRequest(request) || !request.hasValidClassSelection())
             throw new ModuleClassException(ErrorCode.VALIDATION_ERROR);
 
         var classes = moduleClassRepository.findAllBySemester_IdOrderByIdAsc(semesterId);

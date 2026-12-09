@@ -9,7 +9,7 @@ import lombok.Data;
 @Builder
 public class SemesterResponse {
     private Long id;
-    private String semesterCode; // ví dụ: HK_1_2026_2027
+    private String semesterCode; // Ví dụ HK1_2026_2027. Dữ liệu cũ có thể dùng HK_1_2026_2027.
     private String semesterName; // ví dụ: Học kì 1 năm học 2026-2027
     private LocalDate startDate;
     private LocalDate endDate;

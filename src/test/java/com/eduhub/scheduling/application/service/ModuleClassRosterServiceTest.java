@@ -15,6 +15,7 @@ import com.eduhub.people.domain.model.Lecturer;
 import com.eduhub.scheduling.api.dto.request.ModuleClassRosterSearchRequest;
 import com.eduhub.scheduling.api.dto.response.ModuleClassResponse;
 import com.eduhub.scheduling.application.exception.ModuleClassRosterException;
+import com.eduhub.scheduling.application.validation.SchedulingRequestValidator;
 import com.eduhub.scheduling.domain.enums.ModuleClassStatus;
 import com.eduhub.scheduling.domain.model.ModuleClass;
 import com.eduhub.scheduling.domain.model.Semester;
@@ -22,6 +23,7 @@ import com.eduhub.scheduling.domain.repository.ModuleClassRepository;
 import com.eduhub.scheduling.domain.repository.SemesterRepository;
 import com.eduhub.shared.exception.ErrorCode;
 import jakarta.persistence.criteria.*;
+import jakarta.validation.Validation;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
@@ -36,6 +38,9 @@ import org.springframework.data.jpa.domain.Specification;
 import org.springframework.security.oauth2.jwt.Jwt;
 
 class ModuleClassRosterServiceTest {
+    private static final SchedulingRequestValidator REQUEST_VALIDATOR = new SchedulingRequestValidator(
+            Validation.buildDefaultValidatorFactory().getValidator());
+
     private final IdentityFacade identity = mock(IdentityFacade.class);
     private final PeopleFacade.Scheduling people = mock(PeopleFacade.Scheduling.class);
     private final CurriculumFacade.ClassOpening curriculum = mock(CurriculumFacade.ClassOpening.class);
@@ -43,8 +48,8 @@ class ModuleClassRosterServiceTest {
     private final SemesterRepository semesters = mock(SemesterRepository.class);
     private final ModuleClassRepository classes = mock(ModuleClassRepository.class);
     private final ModuleClassApplicationService classService = mock(ModuleClassApplicationService.class);
-    private final ModuleClassRosterService service =
-            new ModuleClassRosterService(identity, people, curriculum, enrollment, semesters, classes, classService);
+    private final ModuleClassRosterService service = new ModuleClassRosterService(
+            identity, people, curriculum, enrollment, semesters, classes, classService, REQUEST_VALIDATOR);
     private final Jwt principal = Jwt.withTokenValue("token")
             .header("alg", "HS256")
             .subject("giang-vien")

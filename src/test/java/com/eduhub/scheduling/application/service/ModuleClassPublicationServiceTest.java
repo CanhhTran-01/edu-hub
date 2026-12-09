@@ -14,6 +14,7 @@ import com.eduhub.people.domain.model.Lecturer;
 import com.eduhub.scheduling.api.dto.request.ModuleClassPublicationRequest;
 import com.eduhub.scheduling.api.dto.response.ModuleClassResponse;
 import com.eduhub.scheduling.application.exception.ModuleClassConflictException;
+import com.eduhub.scheduling.application.validation.SchedulingRequestValidator;
 import com.eduhub.scheduling.domain.enums.ModuleClassStatus;
 import com.eduhub.scheduling.domain.model.*;
 import com.eduhub.scheduling.domain.model.ModuleClass;
@@ -27,6 +28,7 @@ import com.eduhub.scheduling.domain.repository.SemesterRepository;
 import com.eduhub.shared.exception.BaseException;
 import com.eduhub.shared.exception.ErrorCode;
 import jakarta.persistence.EntityManager;
+import jakarta.validation.Validation;
 import java.time.*;
 import java.util.*;
 import org.junit.jupiter.api.*;
@@ -37,6 +39,9 @@ import org.springframework.security.oauth2.jwt.Jwt;
 
 @ExtendWith(MockitoExtension.class)
 class ModuleClassPublicationServiceTest {
+    private static final SchedulingRequestValidator REQUEST_VALIDATOR = new SchedulingRequestValidator(
+            Validation.buildDefaultValidatorFactory().getValidator());
+
     @Mock
     SemesterRepository semesterRepository;
 
@@ -90,7 +95,8 @@ class ModuleClassPublicationServiceTest {
                 curriculumFacade,
                 enrollmentUsage,
                 entityManager,
-                clock);
+                clock,
+                REQUEST_VALIDATOR);
         semester = Semester.builder()
                 .registrationStart(LocalDate.of(2026, 11, 20))
                 .registrationEnd(LocalDate.of(2026, 11, 30))

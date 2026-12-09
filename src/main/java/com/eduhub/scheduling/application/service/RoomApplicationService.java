@@ -10,6 +10,7 @@ import com.eduhub.scheduling.application.exception.RoomConflictException;
 import com.eduhub.scheduling.application.exception.RoomException;
 import com.eduhub.scheduling.application.specification.RoomScheduleSpecification;
 import com.eduhub.scheduling.application.specification.RoomSpecification;
+import com.eduhub.scheduling.application.validation.SchedulingRequestValidator;
 import com.eduhub.scheduling.domain.enums.RoomStatus;
 import com.eduhub.scheduling.domain.model.ModuleClass;
 import com.eduhub.scheduling.domain.model.Room;
@@ -21,29 +22,26 @@ import com.eduhub.shared.common.FieldErrorDetail;
 import com.eduhub.shared.common.PageResponse;
 import com.eduhub.shared.exception.ErrorCode;
 import com.eduhub.shared.mapper.PageMapper;
+import jakarta.validation.constraints.Pattern;
 import java.time.*;
 import java.util.*;
+import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 @Service
+@RequiredArgsConstructor
 public class RoomApplicationService {
     private final RoomRepository roomRepository;
     private final ClassScheduleRepository classScheduleRepository;
     private final Clock clock;
-
-    public RoomApplicationService(
-            RoomRepository roomRepository, ClassScheduleRepository classScheduleRepository, Clock clock) {
-        this.roomRepository = roomRepository;
-        this.classScheduleRepository = classScheduleRepository;
-        this.clock = clock;
-    }
+    private final SchedulingRequestValidator requestValidator;
 
     @Transactional(readOnly = true)
     public PageResponse<RoomResponse> searchRooms(RoomSearchRequest request) {
-
+        requestValidator.requireValidRequest(request, () -> new RoomException(ErrorCode.VALIDATION_ERROR));
         var pageable = PageRequest.of(
                 request.getPage(), request.getSize(), Sort.by("campus", "buildingCode", "roomNumber", "id"));
 
@@ -63,7 +61,7 @@ public class RoomApplicationService {
 
     @Transactional
     public RoomResponse createRoom(CreateRoomRequest request) {
-
+        requireValidRoomDetails(request);
         // chuẩn hóa dữ liệu request
         var roomDetails = RoomPolicy.normalizeRoomDetails(
                 request.getRoomName(),
@@ -73,11 +71,11 @@ public class RoomApplicationService {
                 request.getCapacity());
 
         // validate input vừa chuẩn hóa
-        requireUnique(roomDetails, null);
+        requireUniqueRoomIdentity(roomDetails, null);
 
         // tạo entity dữ liệu và cập nhật dữ liệu
         var room = Room.builder().status(RoomStatus.ACTIVE).build();
-        applyInput(room, roomDetails);
+        applyRoomDetails(room, roomDetails);
         room.setCreatedAt(now());
         room.setUpdatedAt(room.getCreatedAt());
         var saved = roomRepository.saveAndFlush(room);
@@ -88,7 +86,7 @@ public class RoomApplicationService {
 
     @Transactional
     public RoomResponse updateRoom(Long id, UpdateRoomRequest request) {
-
+        requireValidRoomDetails(request);
         // chuẩn hóa dữ liệu request
         var roomDetails = RoomPolicy.normalizeRoomDetails(
                 request.getRoomName(),
@@ -98,12 +96,10 @@ public class RoomApplicationService {
                 request.getCapacity());
 
         // lôi room cần cập nhật lên
-        var room = roomRepository
-                .findForUpdateByIdAndDeletedFalse(id)
-                .orElseThrow(() -> new RoomException(ErrorCode.ROOM_NOT_FOUND));
+        var room = lockRoom(id);
 
         // validate input vừa chuẩn hóa
-        requireUnique(roomDetails, id);
+        requireUniqueRoomIdentity(roomDetails, id);
 
         // Giảm sức chứa: không được thấp hơn sĩ số tối đa của bất kỳ lớp nào
         if (roomDetails.capacity() < room.getCapacity()) {
@@ -115,7 +111,7 @@ public class RoomApplicationService {
         }
 
         // cập nhật dữ liệu
-        applyInput(room, roomDetails);
+        applyRoomDetails(room, roomDetails);
         room.setUpdatedAt(now());
         var saved = roomRepository.saveAndFlush(room);
 
@@ -126,12 +122,10 @@ public class RoomApplicationService {
     @Transactional
     public RoomResponse changeRoomStatus(Long id, ChangeRoomStatusRequest request) {
 
-        if (request.getStatus() == null) throw new RoomException(ErrorCode.VALIDATION_ERROR);
+        requestValidator.requireValidRequest(request, () -> new RoomException(ErrorCode.VALIDATION_ERROR));
 
         // lôi room cần cập nhật lên
-        var room = roomRepository
-                .findForUpdateByIdAndDeletedFalse(id)
-                .orElseThrow(() -> new RoomException(ErrorCode.ROOM_NOT_FOUND));
+        var room = lockRoom(id);
 
         if (room.getStatus() == request.getStatus()) return RoomResponseMapper.toResponse(room);
 
@@ -151,10 +145,7 @@ public class RoomApplicationService {
 
     @Transactional
     public void deleteRoom(Long id) {
-
-        var room = roomRepository
-                .findForUpdateByIdAndDeletedFalse(id)
-                .orElseThrow(() -> new RoomException(ErrorCode.ROOM_NOT_FOUND));
+        var room = lockRoom(id);
 
         // Kiểm tra xem phòng có đang được sử dụng không, nếu có thì nhả exception
         rejectAffectedClasses(classesUsingRoom(id), ErrorCode.ROOM_IN_USE);
@@ -164,6 +155,23 @@ public class RoomApplicationService {
         roomRepository.saveAndFlush(room);
 
         // TODO: có cần ghi log không ?
+    }
+
+    private Room lockRoom(Long roomId) {
+        return roomRepository
+                .findForUpdateByIdAndDeletedFalse(roomId)
+                .orElseThrow(() -> new RoomException(ErrorCode.ROOM_NOT_FOUND));
+    }
+
+    private void requireValidRoomDetails(Object request) {
+        if (request == null) throw new RoomException(ErrorCode.VALIDATION_ERROR);
+        var violations = requestValidator.findViolations(request);
+        if (violations.isEmpty()) return;
+        // Lời gọi Java vẫn dùng mã lỗi riêng khi chỉ sai định dạng thành phần của mã phòng.
+        boolean hasOnlyInvalidIdentifiers = violations.stream()
+                .allMatch(violation ->
+                        violation.getConstraintDescriptor().getAnnotation().annotationType() == Pattern.class);
+        throw new RoomException(hasOnlyInvalidIdentifiers ? ErrorCode.INVALID_ROOM_CODE : ErrorCode.VALIDATION_ERROR);
     }
 
     private List<ModuleClass> classesUsingRoom(Long roomId) {
@@ -191,7 +199,7 @@ public class RoomApplicationService {
         }
     }
 
-    private void requireUnique(NormalizedRoomDetails roomDetails, Long excludedId) {
+    private void requireUniqueRoomIdentity(NormalizedRoomDetails roomDetails, Long excludedId) {
 
         boolean duplicateCode = (excludedId == null)
                 ? roomRepository.existsByRoomCode(roomDetails.roomCode())
@@ -212,7 +220,7 @@ public class RoomApplicationService {
         }
     }
 
-    private void applyInput(Room room, NormalizedRoomDetails roomDetails) {
+    private void applyRoomDetails(Room room, NormalizedRoomDetails roomDetails) {
         room.setRoomCode(roomDetails.roomCode());
         room.setRoomName(roomDetails.roomName());
         room.setCampus(roomDetails.campus());

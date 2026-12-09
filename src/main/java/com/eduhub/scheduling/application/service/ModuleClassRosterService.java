@@ -13,7 +13,9 @@ import com.eduhub.scheduling.api.dto.response.ModuleClassSimpleResponse;
 import com.eduhub.scheduling.api.mapper.ModuleClassResponseMapper;
 import com.eduhub.scheduling.application.exception.ModuleClassRosterException;
 import com.eduhub.scheduling.application.specification.ModuleClassSpecification;
+import com.eduhub.scheduling.application.validation.SchedulingRequestValidator;
 import com.eduhub.scheduling.domain.enums.ModuleClassStatus;
+import com.eduhub.scheduling.domain.model.ModuleClass;
 import com.eduhub.scheduling.domain.policy.ModuleClassRosterAccessPolicy;
 import com.eduhub.scheduling.domain.repository.ModuleClassRepository;
 import com.eduhub.scheduling.domain.repository.SemesterRepository;
@@ -26,6 +28,7 @@ import java.util.Set;
 import java.util.stream.Collectors;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
@@ -47,6 +50,7 @@ public class ModuleClassRosterService {
     private final SemesterRepository semesterRepository;
     private final ModuleClassRepository moduleClassRepository;
     private final ModuleClassApplicationService moduleClassApplicationService;
+    private final SchedulingRequestValidator requestValidator;
 
     private record RosterActor(Long userId, String role, Long lecturerId) {}
 
@@ -54,8 +58,7 @@ public class ModuleClassRosterService {
             Jwt principal, Long semesterId, ModuleClassRosterSearchRequest request) {
         var actor = requireRosterActor(principal);
         requirePositiveId(semesterId);
-        if (request == null || request.getPage() < 0 || request.getSize() < 1)
-            throw new ModuleClassRosterException(ErrorCode.VALIDATION_ERROR);
+        requestValidator.requireValidRequest(request, () -> new ModuleClassRosterException(ErrorCode.VALIDATION_ERROR));
         semesterRepository
                 .findByIdAndDeletedFalse(semesterId)
                 .orElseThrow(() -> new ModuleClassRosterException(ErrorCode.SEMESTER_NOT_FOUND));
@@ -68,6 +71,10 @@ public class ModuleClassRosterService {
                 ModuleClassSpecification.matchesRosterCriteria(
                         semesterId, actor.lecturerId(), keyword, matchingSubjectIds),
                 PageRequest.of(request.getPage(), request.getSize(), Sort.by(Sort.Direction.DESC, "id")));
+        return mapRosterClassPage(moduleClassPage);
+    }
+
+    private PageResponse<ModuleClassSimpleResponse> mapRosterClassPage(Page<ModuleClass> moduleClassPage) {
         if (moduleClassPage.isEmpty())
             return PageMapper.toPageResponse(
                     new PageImpl<>(List.of(), moduleClassPage.getPageable(), moduleClassPage.getTotalElements()));

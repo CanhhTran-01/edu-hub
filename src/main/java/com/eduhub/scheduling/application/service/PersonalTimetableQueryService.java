@@ -19,6 +19,7 @@ import com.eduhub.scheduling.api.mapper.ModuleClassResponseMapper;
 import com.eduhub.scheduling.api.mapper.SemesterResponseMapper;
 import com.eduhub.scheduling.application.exception.TimetableException;
 import com.eduhub.scheduling.application.specification.ModuleClassSpecification;
+import com.eduhub.scheduling.application.validation.SchedulingRequestValidator;
 import com.eduhub.scheduling.domain.model.*;
 import com.eduhub.scheduling.domain.model.ModuleClass;
 import com.eduhub.scheduling.domain.model.Semester;
@@ -52,6 +53,7 @@ public class PersonalTimetableQueryService {
     private final ModuleClassRepository moduleClassRepository;
     private final ClassScheduleQueryService classScheduleQueryService;
     private final Clock clock;
+    private final SchedulingRequestValidator requestValidator;
 
     public WeeklyTimetableResponse findPersonalTimetableForStudent(
             Jwt principal, Long semesterId, WeeklyTimetableRequest request) {
@@ -85,7 +87,7 @@ public class PersonalTimetableQueryService {
             Jwt principal, Long semesterId, ModuleClassWeeklyTimetableRequest request) {
         requireCurrentUser(principal);
         var semester = requireSemesterAndWeek(semesterId, request);
-        if (request.getModuleClassCode() == null || request.getModuleClassCode().isBlank())
+        if (!requestValidator.isValidField(request, "moduleClassCode"))
             throw new TimetableException(
                     ErrorCode.VALIDATION_ERROR,
                     List.of(new FieldErrorDetail("moduleClassCode", "Cần nhập mã lớp học phần")));
@@ -155,13 +157,7 @@ public class PersonalTimetableQueryService {
     }
 
     private Semester requireSemesterAndWeek(Long semesterId, WeeklyTimetableRequest request) {
-        if (semesterId == null
-                || semesterId <= 0
-                || request == null
-                || request.getWeekStartDate() == null
-                || request.getWeekStartDate().getDayOfWeek() != DayOfWeek.MONDAY
-                || request.getWeekStartDate().getYear() < 1
-                || request.getWeekStartDate().getYear() > 9999)
+        if (semesterId == null || semesterId <= 0 || request == null || !request.hasSupportedWeekStartDate())
             throw new TimetableException(ErrorCode.VALIDATION_ERROR);
         var semester = semesterRepository
                 .findByIdAndDeletedFalse(semesterId)

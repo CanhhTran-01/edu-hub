@@ -13,6 +13,7 @@ import com.eduhub.scheduling.api.dto.request.CreateSemesterRequest;
 import com.eduhub.scheduling.api.dto.request.SemesterSearchRequest;
 import com.eduhub.scheduling.api.dto.request.UpdateSemesterRequest;
 import com.eduhub.scheduling.application.exception.SemesterConflictException;
+import com.eduhub.scheduling.application.validation.SchedulingRequestValidator;
 import com.eduhub.scheduling.domain.enums.ModuleClassStatus;
 import com.eduhub.scheduling.domain.enums.SemesterStatus;
 import com.eduhub.scheduling.domain.model.ClassSchedule;
@@ -27,6 +28,7 @@ import com.eduhub.scheduling.infrastructure.persistence.TimetablePlanCodec;
 import com.eduhub.shared.config.TimeConfig;
 import com.eduhub.shared.exception.BaseException;
 import com.eduhub.shared.exception.ErrorCode;
+import jakarta.validation.Validation;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -50,6 +52,9 @@ import org.springframework.data.jpa.domain.Specification;
 
 @ExtendWith(MockitoExtension.class)
 class SemesterApplicationServiceTest {
+    private static final SchedulingRequestValidator REQUEST_VALIDATOR = new SchedulingRequestValidator(
+            Validation.buildDefaultValidatorFactory().getValidator());
+
     // UTC vẫn là 31/08, nhưng ngày nghiệp vụ ở Việt Nam đã là 01/09.
     private static final Clock CLOCK = Clock.fixed(
             Instant.parse("2026-08-31T17:30:00Z"),
@@ -80,7 +85,8 @@ class SemesterApplicationServiceTest {
                 CLOCK,
                 classScheduleRepository,
                 timetablePlanRepository,
-                timetablePlanCodec);
+                timetablePlanCodec,
+                REQUEST_VALIDATOR);
     }
 
     @Test
@@ -97,7 +103,7 @@ class SemesterApplicationServiceTest {
 
         assertThat(result.getId()).isEqualTo(1L);
         assertThat(result.getSemesterName()).isEqualTo("Học kì 1 năm học 2026-2027");
-        assertThat(result.getSemesterCode()).isEqualTo("HK_1_2026_2027");
+        assertThat(result.getSemesterCode()).isEqualTo("HK1_2026_2027");
         assertThat(result.getStatus()).isEqualTo(SemesterStatus.ONGOING);
         assertThat(result.getIsLocked()).isFalse();
         var captor = ArgumentCaptor.forClass(Semester.class);
@@ -160,6 +166,15 @@ class SemesterApplicationServiceTest {
         request.setEndDate(end);
 
         assertBusinessError(() -> service.createSemester(request), ErrorCode.INVALID_SEMESTER_DATES);
+        verifyNoInteractions(repository);
+    }
+
+    @Test
+    void rejectsMissingRegistrationDateFromDirectCallBeforeLockingCalendar() {
+        var request = validRequest();
+        request.setRegistrationEnd(null);
+
+        assertBusinessError(() -> service.createSemester(request), ErrorCode.VALIDATION_ERROR);
         verifyNoInteractions(repository);
     }
 
@@ -248,10 +263,24 @@ class SemesterApplicationServiceTest {
         var result = service.updateSemester(1L, request);
 
         assertThat(result.getId()).isEqualTo(1L);
-        assertThat(result.getSemesterCode()).isEqualTo("HK_2_2026_2027");
+        assertThat(result.getSemesterCode()).isEqualTo("HK2_2026_2027");
         assertThat(result.getIsLocked()).isTrue();
         assertThat(semester.getCreatedAt()).isEqualTo(LocalDateTime.parse("2026-07-01T00:00:00"));
         verify(repository).existsBySemesterNameAndIdNot("Học kì 2 năm học 2026-2027", 1L);
+    }
+
+    @Test
+    void preservesLegacyCodeWhenChangingDatesWithoutRenamingTheSemester() {
+        var semester = semester(LocalDate.parse("2026-09-01"), LocalDate.parse("2026-12-31"));
+        when(repository.findForUpdateByIdAndDeletedFalse(1L)).thenReturn(Optional.of(semester));
+        when(repository.saveAndFlush(semester)).thenReturn(semester);
+        var request = validUpdate();
+        request.setStartDate(LocalDate.parse("2026-09-02"));
+
+        var result = service.updateSemester(1L, request);
+
+        assertThat(result.getStartDate()).isEqualTo(request.getStartDate());
+        assertThat(result.getSemesterCode()).isEqualTo("HK_1_2026_2027");
     }
 
     @Test

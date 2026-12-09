@@ -18,6 +18,7 @@ import com.eduhub.scheduling.api.dto.request.ModuleClassSearchRequest;
 import com.eduhub.scheduling.api.dto.request.SubjectClassesRequest;
 import com.eduhub.scheduling.api.dto.response.ModuleClassResponse;
 import com.eduhub.scheduling.application.exception.ModuleClassOpeningException;
+import com.eduhub.scheduling.application.validation.SchedulingRequestValidator;
 import com.eduhub.scheduling.domain.enums.ModuleClassStatus;
 import com.eduhub.scheduling.domain.model.AcademicPlanningSnapshot;
 import com.eduhub.scheduling.domain.model.ModuleClass;
@@ -34,12 +35,14 @@ import com.eduhub.shared.systemconfig.SystemConfigTestData;
 import com.eduhub.shared.systemconfig.application.service.SystemConfigService;
 import com.eduhub.shared.systemconfig.domain.enums.SystemConfigKey;
 import jakarta.persistence.EntityManager;
+import jakarta.validation.Validation;
 import java.time.*;
 import java.util.*;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.ArgumentMatchers;
@@ -53,6 +56,9 @@ import org.springframework.data.jpa.domain.Specification;
 
 @ExtendWith(MockitoExtension.class)
 class ModuleClassApplicationServiceTest {
+    private static final SchedulingRequestValidator REQUEST_VALIDATOR = new SchedulingRequestValidator(
+            Validation.buildDefaultValidatorFactory().getValidator());
+
     private static final Clock CLOCK = Clock.fixed(
             Instant.parse("2026-11-02T10:00:00Z"),
             new TimeConfig().applicationClock().getZone());
@@ -105,7 +111,8 @@ class ModuleClassApplicationServiceTest {
                 classScheduleQueryService,
                 classScheduleRepository,
                 roomRepository,
-                systemConfigService);
+                systemConfigService,
+                REQUEST_VALIDATOR);
     }
 
     @Test
@@ -122,7 +129,7 @@ class ModuleClassApplicationServiceTest {
 
         assertThat(result)
                 .extracting(ModuleClassResponse::getModuleClassCode)
-                .containsExactly("MC_7_CS101_001", "MC_7_CS101_002", "MC_7_CS102_001");
+                .containsExactly("MC7CS101001", "MC7CS101002", "MC7CS102001");
         assertThat(result).allSatisfy(item -> {
             assertThat(item.getStatus()).isEqualTo(ModuleClassStatus.UNSCHEDULED);
             assertThat(item.getCurrentSize()).isZero();
@@ -161,14 +168,16 @@ class ModuleClassApplicationServiceTest {
         verify(classes, never()).saveAllAndFlush(anyList());
     }
 
-    @Test
-    void confirmationContinuesSequenceAcrossCancelledAndSoftDeletedHistory() {
+    @ParameterizedTest
+    @CsvSource({"9,10,MC7CS101010", "999,1000,MC7CS101-1000"})
+    void confirmationContinuesSequenceAcrossCancelledAndSoftDeletedHistory(
+            int lastSequence, int expectedSequence, String expectedCode) {
         var semester = semester();
         prepare(semester);
         when(classes.findAllBySemester_IdOrderByIdAsc(7L))
                 .thenReturn(List.of(
                         historical(semester, 2, ModuleClassStatus.OPEN, false),
-                        historical(semester, 9, ModuleClassStatus.CANCELLED, true)));
+                        historical(semester, lastSequence, ModuleClassStatus.CANCELLED, true)));
         when(classes.saveAllAndFlush(anyList())).thenAnswer(invocation -> invocation.getArgument(0));
         var request = subjectRequest(1, 80);
         request.setConfirmAdditionalClasses(true);
@@ -176,9 +185,29 @@ class ModuleClassApplicationServiceTest {
         assertThat(service.createModuleClasses(7L, batch(request)))
                 .singleElement()
                 .satisfies(item -> {
-                    assertThat(item.getClassSequence()).isEqualTo(10);
-                    assertThat(item.getModuleClassCode()).isEqualTo("MC_7_CS101_010");
+                    assertThat(item.getClassSequence()).isEqualTo(expectedSequence);
+                    assertThat(item.getModuleClassCode()).isEqualTo(expectedCode);
                 });
+    }
+
+    @Test
+    void preservesPreviewedLegacyCodeOnlyWhileTheClassSequenceMatches() {
+        var semester = semester();
+        when(curriculum.requireOpenableSubjects(Set.of(1L)))
+                .thenReturn(List.of(SubjectSimpleResponse.builder()
+                        .id(1L)
+                        .subjectCode("CS101")
+                        .build()));
+        var request = batch(subjectRequest(1, 80));
+        var previewedCodes = Set.of("MC_7_CS101_001");
+        var existingClass = historical(semester, 1, ModuleClassStatus.CANCELLED, true);
+
+        assertThat(service.prepareTimetableClasses(semester, request, List.of(), previewedCodes))
+                .extracting(ModuleClass::getModuleClassCode)
+                .containsExactly("MC_7_CS101_001");
+        assertThat(service.prepareTimetableClasses(semester, request, List.of(existingClass), previewedCodes))
+                .extracting(ModuleClass::getModuleClassCode)
+                .containsExactly("MC7CS101002");
     }
 
     @Test
@@ -211,6 +240,18 @@ class ModuleClassApplicationServiceTest {
     }
 
     @Test
+    void validatesDraftClassesWithExplicitNullCapacityBeforeLoadingSubjects() {
+        var semester = semester();
+        var subject = subjectRequest(1, 80);
+        subject.getClasses().getFirst().setMaxCapacity(null);
+
+        assertError(
+                () -> service.prepareTimetableClasses(semester, batch(subject), List.of(), Set.of()),
+                ErrorCode.VALIDATION_ERROR);
+        verifyNoInteractions(semesters, classes, curriculum);
+    }
+
+    @Test
     void lockedSemesterRejectsClassOpeningBeforeCallingOtherModules() {
         var semester = semester();
         semester.setLocked(true);
@@ -236,19 +277,32 @@ class ModuleClassApplicationServiceTest {
 
     @Test
     void findsLecturerNamesByClassIdForRegisteredClassesRegardlessOfClassStatus() {
-        var openClass = ModuleClass.builder().status(ModuleClassStatus.OPEN).lecturerId(11L).build();
+        var openClass = ModuleClass.builder()
+                .status(ModuleClassStatus.OPEN)
+                .lecturerId(11L)
+                .build();
         openClass.setId(101L);
-        var closedClass = ModuleClass.builder().status(ModuleClassStatus.CLOSED).lecturerId(12L).build();
+        var closedClass = ModuleClass.builder()
+                .status(ModuleClassStatus.CLOSED)
+                .lecturerId(12L)
+                .build();
         closedClass.setId(102L);
-        var classWithoutLecturer = ModuleClass.builder().status(ModuleClassStatus.UNSCHEDULED).build();
+        var classWithoutLecturer =
+                ModuleClass.builder().status(ModuleClassStatus.UNSCHEDULED).build();
         classWithoutLecturer.setId(103L);
         var classIds = Set.of(101L, 102L, 103L);
         when(classes.findAllByIdInAndDeletedFalse(classIds))
                 .thenReturn(List.of(openClass, closedClass, classWithoutLecturer));
         when(people.findLecturersByIds(Set.of(11L, 12L)))
                 .thenReturn(List.of(
-                        LecturerDetailResponse.builder().id(12L).fullName("Trần Thị Bình").build(),
-                        LecturerDetailResponse.builder().id(11L).fullName("Nguyễn Văn An").build()));
+                        LecturerDetailResponse.builder()
+                                .id(12L)
+                                .fullName("Trần Thị Bình")
+                                .build(),
+                        LecturerDetailResponse.builder()
+                                .id(11L)
+                                .fullName("Nguyễn Văn An")
+                                .build()));
 
         assertThat(service.findLecturerNamesByModuleClassIds(classIds))
                 .containsExactlyInAnyOrderEntriesOf(Map.of(101L, "Nguyễn Văn An", 102L, "Trần Thị Bình"));

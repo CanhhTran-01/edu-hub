@@ -14,7 +14,7 @@ import org.springframework.stereotype.Component;
 
 @Component
 public class OpeningDemandPolicy {
-    private static final Pattern SEMESTER_CODE = Pattern.compile("^HK_([12])_([0-9]{4})_([0-9]{4})$");
+    private static final Pattern SEMESTER_CODE = Pattern.compile("^HK_?([12])_([0-9]{4})_([0-9]{4})$");
 
     public List<SubjectDemand> calculate(
             String semesterCode,

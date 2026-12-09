@@ -2,6 +2,7 @@ package com.eduhub.scheduling.application.service;
 
 import com.eduhub.scheduling.api.dto.request.ExportModuleClassStudentsRequest;
 import com.eduhub.scheduling.application.exception.ModuleClassRosterException;
+import com.eduhub.scheduling.application.validation.SchedulingRequestValidator;
 import com.eduhub.scheduling.domain.enums.ModuleClassExportColumn;
 import com.eduhub.scheduling.infrastructure.spreadsheet.ModuleClassSpreadsheetWriter;
 import com.eduhub.shared.common.FieldErrorDetail;
@@ -9,7 +10,6 @@ import com.eduhub.shared.exception.BaseException;
 import com.eduhub.shared.exception.ErrorCode;
 import java.time.Clock;
 import java.time.ZonedDateTime;
-import java.util.HashSet;
 import java.util.List;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -26,6 +26,7 @@ public class ModuleClassExportService {
     private final ModuleClassRosterService rosterService;
     private final ModuleClassSpreadsheetWriter spreadsheetWriter;
     private final Clock clock;
+    private final SchedulingRequestValidator requestValidator;
 
     @Transactional(propagation = Propagation.NOT_SUPPORTED)
     public byte[] exportStudents(Jwt principal, Long moduleClassId, ExportModuleClassStudentsRequest request) {
@@ -70,18 +71,12 @@ public class ModuleClassExportService {
     }
 
     private List<ModuleClassExportColumn> requireExportColumns(ExportModuleClassStudentsRequest request) {
-        var columns = request == null ? null : request.getColumns();
-        if (columns == null
-                || columns.isEmpty()
-                || columns.stream().anyMatch(java.util.Objects::isNull)
-                || new HashSet<>(columns).size() != columns.size()
-                || !columns.contains(ModuleClassExportColumn.STUDENT_CODE)
-                || !columns.contains(ModuleClassExportColumn.FULL_NAME)) {
+        if (!requestValidator.isValidRequest(request) || !request.hasRequiredUniqueColumns()) {
             throw new ModuleClassRosterException(
                     ErrorCode.VALIDATION_ERROR,
                     List.of(new FieldErrorDetail(
                             "columns", "Chọn các cột không trùng, bắt buộc có STUDENT_CODE và FULL_NAME")));
         }
-        return List.copyOf(columns);
+        return List.copyOf(request.getColumns());
     }
 }

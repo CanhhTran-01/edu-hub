@@ -36,15 +36,11 @@ public final class SemesterPolicy {
     }
 
     public static String generateSemesterCode(String semesterName) {
-        return SEMESTER_NAME.matcher(semesterName).replaceFirst("HK_$1_$2_$3");
+        return SEMESTER_NAME.matcher(semesterName).replaceFirst("HK$1_$2_$3");
     }
 
-    public static void validateDates(
+    public static void requireValidDateOrder(
             LocalDate semesterStart, LocalDate semesterEnd, LocalDate registrationStart, LocalDate registrationEnd) {
-        if (semesterStart == null || semesterEnd == null || registrationStart == null || registrationEnd == null) {
-            throw new SemesterException(ErrorCode.VALIDATION_ERROR);
-        }
-
         // kiểm tra khoảng thời gian hợp lệ
         // registrationStart < registrationEnd < semesterStart < semesterEnd
         if (!semesterStart.isBefore(semesterEnd)) {

@@ -20,13 +20,14 @@ import org.junit.jupiter.params.provider.ValueSource;
 class OpeningDemandPolicyTest {
     private final OpeningDemandPolicy openingDemandPolicy = new OpeningDemandPolicy();
 
-    @Test
-    void fixtureCountsSharedSubjectOncePerStudentAndSeparatesDebtFromRecommendedStudy() {
+    @ParameterizedTest
+    @ValueSource(strings = {"HK1_2026_2027", "HK_1_2026_2027"})
+    void fixtureCountsSharedSubjectOncePerStudentAndSeparatesDebtFromRecommendedStudy(String semesterCode) {
         var data = PlanningTestData.load();
         var plan = List.of(
                 subject("CNTT_4Y_V1", 1), subject("ATTT_4Y_V1", 1), subject("DTVT_4Y_V1", 1), subject("TTNT_4Y_V1", 1));
 
-        var result = calculateOpeningSubjects("HK_1_2026_2027", plan, data);
+        var result = calculateOpeningSubjects(semesterCode, plan, data);
 
         assertThat(result).singleElement().satisfies(demand -> {
             assertThat(demand.getOnTimeStudentCount()).isEqualTo(97);

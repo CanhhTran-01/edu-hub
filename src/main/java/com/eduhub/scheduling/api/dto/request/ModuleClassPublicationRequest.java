@@ -10,4 +10,8 @@ public class ModuleClassPublicationRequest {
 
     @NotNull
     private List<@NotNull @Positive Long> moduleClassIds = List.of();
+
+    public boolean hasValidClassSelection() {
+        return moduleClassIds != null && selectAll == moduleClassIds.isEmpty();
+    }
 }

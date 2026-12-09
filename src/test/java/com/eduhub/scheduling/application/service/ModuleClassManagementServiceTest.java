@@ -15,6 +15,7 @@ import com.eduhub.people.domain.model.Lecturer;
 import com.eduhub.scheduling.api.dto.request.CancelModuleClassRequest;
 import com.eduhub.scheduling.api.dto.request.UpdateModuleClassRequest;
 import com.eduhub.scheduling.application.exception.ModuleClassConflictException;
+import com.eduhub.scheduling.application.validation.SchedulingRequestValidator;
 import com.eduhub.scheduling.domain.enums.ModuleClassStatus;
 import com.eduhub.scheduling.domain.model.ClassSchedule;
 import com.eduhub.scheduling.domain.model.ModuleClass;
@@ -30,6 +31,7 @@ import com.eduhub.shared.exception.BaseException;
 import com.eduhub.shared.exception.ErrorCode;
 import com.eduhub.shared.systemconfig.SystemConfigTestData;
 import jakarta.persistence.EntityManager;
+import jakarta.validation.Validation;
 import java.time.*;
 import java.util.*;
 import org.junit.jupiter.api.BeforeEach;
@@ -42,6 +44,9 @@ import org.mockito.junit.jupiter.MockitoExtension;
 
 @ExtendWith(MockitoExtension.class)
 class ModuleClassManagementServiceTest {
+    private static final SchedulingRequestValidator REQUEST_VALIDATOR = new SchedulingRequestValidator(
+            Validation.buildDefaultValidatorFactory().getValidator());
+
     private static final Clock CLOCK = Clock.fixed(
             Instant.parse("2026-11-02T18:00:00Z"),
             new TimeConfig().applicationClock().getZone());
@@ -94,7 +99,8 @@ class ModuleClassManagementServiceTest {
                 classScheduleQueryService,
                 classScheduleRepository,
                 roomRepository,
-                SystemConfigTestData.configuredService());
+                SystemConfigTestData.configuredService(),
+                REQUEST_VALIDATOR);
         semester = Semester.builder()
                 .semesterCode("HK_1_2026_2027")
                 .startDate(LocalDate.parse("2026-08-11"))

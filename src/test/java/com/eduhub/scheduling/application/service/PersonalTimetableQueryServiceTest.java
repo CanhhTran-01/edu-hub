@@ -19,6 +19,7 @@ import com.eduhub.scheduling.api.dto.request.ModuleClassWeeklyTimetableRequest;
 import com.eduhub.scheduling.api.dto.request.WeeklyTimetableRequest;
 import com.eduhub.scheduling.api.dto.response.ClassScheduleResponse;
 import com.eduhub.scheduling.application.exception.TimetableException;
+import com.eduhub.scheduling.application.validation.SchedulingRequestValidator;
 import com.eduhub.scheduling.domain.enums.ModuleClassStatus;
 import com.eduhub.scheduling.domain.model.*;
 import com.eduhub.scheduling.domain.model.ModuleClass;
@@ -28,6 +29,7 @@ import com.eduhub.scheduling.domain.repository.ModuleClassRepository;
 import com.eduhub.scheduling.domain.repository.SemesterRepository;
 import com.eduhub.shared.exception.ErrorCode;
 import jakarta.persistence.criteria.*;
+import jakarta.validation.Validation;
 import java.time.*;
 import java.util.*;
 import org.junit.jupiter.api.BeforeEach;
@@ -41,6 +43,9 @@ import org.springframework.data.jpa.domain.Specification;
 import org.springframework.security.oauth2.jwt.Jwt;
 
 class PersonalTimetableQueryServiceTest {
+    private static final SchedulingRequestValidator REQUEST_VALIDATOR = new SchedulingRequestValidator(
+            Validation.buildDefaultValidatorFactory().getValidator());
+
     IdentityFacade identityFacade = mock(IdentityFacade.class);
     PeopleFacade.Enrollment studentFacade = mock(PeopleFacade.Enrollment.class);
     PeopleFacade.Scheduling lecturerFacade = mock(PeopleFacade.Scheduling.class);
@@ -59,7 +64,8 @@ class PersonalTimetableQueryServiceTest {
             semesterRepository,
             moduleClassRepository,
             scheduleQuery,
-            clock);
+            clock,
+            REQUEST_VALIDATOR);
     Jwt principal = Jwt.withTokenValue("token")
             .header("alg", "HS256")
             .subject("student")

@@ -16,48 +16,24 @@ public final class RoomPolicy {
     private static final Pattern ROOM_CODE = Pattern.compile(CODE_PATTERN);
 
     public static NormalizedRoomDetails normalizeRoomDetails(
-            String roomName,
-            String campusCodeInput,
-            String buildingCodeInput,
-            String roomNumberInput,
-            Integer capacity) {
-
-        // check sức chứa
-        if (capacity == null || capacity < 1) {
-            throw new RoomException(ErrorCode.VALIDATION_ERROR);
-        }
-
-        String roomNumber = normalizeIdentifier(roomNumberInput, 50);
-        String buildingCode = normalizeIdentifier(buildingCodeInput, 50);
+            String roomName, String campusCodeInput, String buildingCodeInput, String roomNumberInput, int capacity) {
+        String roomNumber = roomNumberInput.trim();
+        String buildingCode = buildingCodeInput.trim().toUpperCase(Locale.ROOT);
         // lấy mã tòa nhà
-        String campusCode = normalizeIdentifier(campusCodeInput, 100);
+        String campusCode = campusCodeInput.trim().toUpperCase(Locale.ROOT);
         // BE ghép mã từ vị trí đã chuẩn hóa để cùng số phòng ở các cơ sở khác nhau có mã riêng.
-        String roomCode = generateRoomCode(campusCode, buildingCode, roomNumber);
+        String roomCode = buildRoomCode(campusCode, buildingCode, roomNumber);
+        String normalizedRoomName = roomName.trim();
+        if (normalizedRoomName.isBlank()) throw new RoomException(ErrorCode.VALIDATION_ERROR);
 
-        return new NormalizedRoomDetails(
-                roomCode, requireText(roomName, 255), campusCode, buildingCode, roomNumber, capacity);
+        return new NormalizedRoomDetails(roomCode, normalizedRoomName, campusCode, buildingCode, roomNumber, capacity);
     }
 
-    public static String generateRoomCode(String campus, String buildingCode, String roomNumber) {
-        String code = normalizeIdentifier(campus, 100) + "-" + normalizeIdentifier(buildingCode, 50) + "-"
-                + normalizeIdentifier(roomNumber, 50);
+    private static String buildRoomCode(String campus, String buildingCode, String roomNumber) {
+        String code = campus + "-" + buildingCode + "-" + roomNumber;
         if (code.length() > 50 || !ROOM_CODE.matcher(code).matches())
             throw new RoomException(ErrorCode.INVALID_ROOM_CODE);
         return code;
-    }
-
-    private static String normalizeIdentifier(String rawText, int maxLength) {
-        String normalized = requireText(rawText, maxLength).toUpperCase(Locale.ROOT);
-        if (normalized.length() > maxLength) throw new RoomException(ErrorCode.VALIDATION_ERROR);
-        return normalized;
-    }
-
-    private static String requireText(String rawText, int maxLength) {
-        if (rawText == null || rawText.isBlank() || rawText.length() > maxLength)
-            throw new RoomException(ErrorCode.VALIDATION_ERROR);
-        String normalized = rawText.trim();
-        if (normalized.isBlank()) throw new RoomException(ErrorCode.VALIDATION_ERROR);
-        return normalized;
     }
 
     public record NormalizedRoomDetails(

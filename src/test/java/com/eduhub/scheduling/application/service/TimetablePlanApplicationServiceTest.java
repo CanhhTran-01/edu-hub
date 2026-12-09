@@ -14,6 +14,7 @@ import com.eduhub.scheduling.api.dto.request.ApplyTimetablePlanRequest;
 import com.eduhub.scheduling.api.dto.request.CreateTimetablePlanRequest;
 import com.eduhub.scheduling.api.dto.response.OpeningSubjectResponse;
 import com.eduhub.scheduling.application.exception.TimetableException;
+import com.eduhub.scheduling.application.validation.SchedulingRequestValidator;
 import com.eduhub.scheduling.domain.enums.*;
 import com.eduhub.scheduling.domain.enums.ModuleClassStatus;
 import com.eduhub.scheduling.domain.enums.RoomStatus;
@@ -24,6 +25,7 @@ import com.eduhub.scheduling.infrastructure.config.TimetablingSettings;
 import com.eduhub.scheduling.infrastructure.persistence.TimetablePlanCodec;
 import com.eduhub.shared.exception.ErrorCode;
 import jakarta.persistence.EntityManager;
+import jakarta.validation.Validation;
 import java.time.*;
 import java.util.*;
 import org.junit.jupiter.api.Test;
@@ -85,6 +87,10 @@ class TimetablePlanApplicationServiceTest {
     @Spy
     private Clock clock = Clock.fixed(Instant.parse("2026-11-12T00:00:00Z"), ZoneId.of("Asia/Ho_Chi_Minh"));
 
+    @Spy
+    private SchedulingRequestValidator requestValidator = new SchedulingRequestValidator(
+            Validation.buildDefaultValidatorFactory().getValidator());
+
     @InjectMocks
     private TimetablePlanApplicationService service;
 
@@ -98,6 +104,18 @@ class TimetablePlanApplicationServiceTest {
         assertError(() -> service.findPlan(null, 9L), ErrorCode.UNAUTHENTICATED);
         assertError(() -> service.applyPlan(null, 9L, new ApplyTimetablePlanRequest(0L)), ErrorCode.UNAUTHENTICATED);
         verifyNoInteractions(semesterRepository, planRepository, snapshotService);
+    }
+
+    @Test
+    void rejectsMalformedAdditionalSubjectsFromDirectCallBeforePreparingClassesOrQueuingSolver() {
+        var semester = semester();
+        when(semesterRepository.findForUpdateByIdAndDeletedFalse(7L)).thenReturn(Optional.of(semester));
+        var request = new CreateTimetablePlanRequest();
+        request.setAdditionalSubjects(List.of(new CreateTimetablePlanRequest.AdditionalSubject(1L, 0)));
+
+        assertError(() -> service.createPlan(principal, 7L, request), ErrorCode.VALIDATION_ERROR);
+        verify(planRepository, never()).saveAndFlush(any());
+        verifyNoInteractions(moduleClassService, snapshotService, eventPublisher);
     }
 
     @Test
@@ -153,8 +171,11 @@ class TimetablePlanApplicationServiceTest {
                         .recommendedClassCount(2)
                         .existingClassCount(1)
                         .build()));
-        when(moduleClassService.prepareTimetableClasses(eq(semester), any(), eq(List.of())))
-                .thenReturn(List.of(planningClass), List.of(applyingClass));
+        when(moduleClassService.prepareTimetableClasses(eq(semester), any(), eq(List.of()), eq(Set.of())))
+                .thenReturn(List.of(planningClass));
+        when(moduleClassService.prepareTimetableClasses(
+                        eq(semester), any(), eq(List.of()), eq(Set.of(requirement.moduleClassCode()))))
+                .thenReturn(List.of(applyingClass));
         when(snapshotService.loadSchedulingProblem(eq(semester), anyList())).thenReturn(draftProblem);
         when(planRepository.saveAndFlush(any(TimetablePlan.class))).thenAnswer(invocation -> {
             TimetablePlan plan = invocation.getArgument(0);
@@ -168,7 +189,8 @@ class TimetablePlanApplicationServiceTest {
             assertThat(draft.subjectId()).isEqualTo(1L);
         });
         var createBatch = ArgumentCaptor.forClass(CreateModuleClassesRequest.class);
-        verify(moduleClassService).prepareTimetableClasses(eq(semester), createBatch.capture(), eq(List.of()));
+        verify(moduleClassService)
+                .prepareTimetableClasses(eq(semester), createBatch.capture(), eq(List.of()), eq(Set.of()));
         assertThat(createBatch.getValue().getSubjects())
                 .singleElement()
                 .satisfies(subject -> assertThat(subject.getClasses()).hasSize(1));

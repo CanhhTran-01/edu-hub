@@ -14,6 +14,7 @@ import com.eduhub.scheduling.api.dto.request.RoomSearchRequest;
 import com.eduhub.scheduling.api.dto.request.UpdateRoomRequest;
 import com.eduhub.scheduling.api.dto.response.RoomResponse;
 import com.eduhub.scheduling.application.exception.RoomConflictException;
+import com.eduhub.scheduling.application.validation.SchedulingRequestValidator;
 import com.eduhub.scheduling.domain.enums.RoomStatus;
 import com.eduhub.scheduling.domain.model.ClassSchedule;
 import com.eduhub.scheduling.domain.model.ModuleClass;
@@ -24,6 +25,7 @@ import com.eduhub.scheduling.domain.repository.RoomRepository;
 import com.eduhub.shared.config.TimeConfig;
 import com.eduhub.shared.exception.BaseException;
 import com.eduhub.shared.exception.ErrorCode;
+import jakarta.validation.Validation;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDateTime;
@@ -43,6 +45,9 @@ import org.springframework.data.jpa.domain.Specification;
 
 @ExtendWith(MockitoExtension.class)
 class RoomApplicationServiceTest {
+    private static final SchedulingRequestValidator REQUEST_VALIDATOR = new SchedulingRequestValidator(
+            Validation.buildDefaultValidatorFactory().getValidator());
+
     private static final Clock CLOCK = Clock.fixed(
             Instant.parse("2026-08-31T17:30:00Z"),
             new TimeConfig().applicationClock().getZone());
@@ -57,7 +62,7 @@ class RoomApplicationServiceTest {
 
     @BeforeEach
     void setUp() {
-        service = new RoomApplicationService(repository, schedules, CLOCK);
+        service = new RoomApplicationService(repository, schedules, CLOCK, REQUEST_VALIDATOR);
     }
 
     @Test
