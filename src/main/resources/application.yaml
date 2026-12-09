@@ -28,7 +28,7 @@ logging:
 
 spring:
   application:
-    name: edu-hub-system
+    name: eduhub-system
   config:
     import: "optional:file:.env[.properties]"
 
