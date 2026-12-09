@@ -5,6 +5,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
@@ -29,6 +30,8 @@ import java.time.Clock;
 import java.time.Instant;
 import java.util.List;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
@@ -78,7 +81,7 @@ class CurriculumExceptionHandlerTest {
         var b = SubjectSimpleResponse.builder().id(2L).subjectCode("B").build();
         var c = SubjectSimpleResponse.builder().id(3L).subjectCode("C").build();
         var exception = new PrerequisiteCycleException(List.of(a, b, c, a));
-        when(service.setPrerequisites(eq(1L), any(SetPrerequisiteRequest.class)))
+        when(service.replaceSubjectPrerequisites(eq(1L), any(SetPrerequisiteRequest.class)))
                 .thenThrow(exception);
 
         mvc.perform(
@@ -97,7 +100,7 @@ class CurriculumExceptionHandlerTest {
 
     @Test
     void ordinaryBusinessExceptionFallsThroughToGlobalHandler() throws Exception {
-        when(service.getSubjectById(99L)).thenThrow(new BaseException(ErrorCode.SUBJECT_NOT_FOUND));
+        when(service.requireSubjectById(99L)).thenThrow(new BaseException(ErrorCode.SUBJECT_NOT_FOUND));
 
         mvc.perform(get("/api/v1/subjects/99"))
                 .andExpect(status().isNotFound())
@@ -112,5 +115,50 @@ class CurriculumExceptionHandlerTest {
                 .andExpect(jsonPath("$.code").value(ErrorCode.VALIDATION_ERROR.getCode()))
                 .andExpect(jsonPath("$.errors[0].field").value("id"))
                 .andExpect(jsonPath("$.errors[0].message").value("Giá trị tham số không hợp lệ"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"{\"reason\":\"Ngừng sử dụng\"}", "{\"reason\":\"Ngừng sử dụng\",\"confirmed\":false}"})
+    void rejectsUnconfirmedActionsBeforeCallingTheService(String requestJson) throws Exception {
+        mvc.perform(post("/api/v1/subjects/14/deactivate")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(requestJson))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value(ErrorCode.SUBJECT_ACTION_NOT_CONFIRMED.getCode()))
+                .andExpect(jsonPath("$.errors").doesNotExist());
+        mvc.perform(delete("/api/v1/subjects/14")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(requestJson))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value(ErrorCode.SUBJECT_ACTION_NOT_CONFIRMED.getCode()))
+                .andExpect(jsonPath("$.errors").doesNotExist());
+        verifyNoInteractions(service);
+    }
+
+    @Test
+    void preservesReasonFieldErrorWhenConfirmationIsAlsoMissing() throws Exception {
+        mvc.perform(delete("/api/v1/subjects/14")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value(ErrorCode.VALIDATION_ERROR.getCode()))
+                .andExpect(jsonPath("$.errors.length()").value(1))
+                .andExpect(jsonPath("$.errors[0].field").value("reason"));
+        verifyNoInteractions(service);
+    }
+
+    @Test
+    void reportsInvalidPrerequisiteElementAndQueryPageAsFieldErrors() throws Exception {
+        mvc.perform(post("/api/v1/subjects/14/prerequisites")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"prerequisiteSubjectIds\":[0]}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value(ErrorCode.VALIDATION_ERROR.getCode()))
+                .andExpect(jsonPath("$.errors[0].field").value("prerequisiteSubjectIds[0]"));
+        mvc.perform(get("/api/v1/subjects").param("page", "-1"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value(ErrorCode.VALIDATION_ERROR.getCode()))
+                .andExpect(jsonPath("$.errors[0].field").value("page"));
+        verifyNoInteractions(service);
     }
 }

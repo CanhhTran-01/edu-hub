@@ -13,24 +13,24 @@ import org.springframework.util.StringUtils;
 public final class SubjectSpecification {
     private SubjectSpecification() {}
 
-    public static Specification<Subject> search(SubjectSearchRequest request) {
+    public static Specification<Subject> matchesSubjectSearch(SubjectSearchRequest request) {
         return (root, query, builder) -> {
             List<Predicate> predicates = new ArrayList<>();
             predicates.add(builder.isFalse(root.get("deleted")));
 
             if (StringUtils.hasText(request.getKeyword())) {
-                String keyword = contains(request.getKeyword());
+                String keywordPattern = toContainsPattern(request.getKeyword());
                 predicates.add(builder.or(
-                        builder.like(builder.lower(root.get("subjectCode")), keyword),
-                        builder.like(builder.lower(root.get("subjectName")), keyword)));
+                        builder.like(builder.lower(root.get("subjectCode")), keywordPattern),
+                        builder.like(builder.lower(root.get("subjectName")), keywordPattern)));
             }
             if (StringUtils.hasText(request.getSubjectCode())) {
-                predicates.add(
-                        builder.like(builder.lower(root.get("subjectCode")), contains(request.getSubjectCode())));
+                predicates.add(builder.like(
+                        builder.lower(root.get("subjectCode")), toContainsPattern(request.getSubjectCode())));
             }
             if (StringUtils.hasText(request.getSubjectName())) {
-                predicates.add(
-                        builder.like(builder.lower(root.get("subjectName")), contains(request.getSubjectName())));
+                predicates.add(builder.like(
+                        builder.lower(root.get("subjectName")), toContainsPattern(request.getSubjectName())));
             }
             if (request.getCredits() != null) {
                 predicates.add(builder.equal(root.get("credits"), request.getCredits()));
@@ -54,7 +54,7 @@ public final class SubjectSpecification {
         };
     }
 
-    private static String contains(String value) {
-        return "%" + value.trim().toLowerCase(Locale.ROOT) + "%";
+    private static String toContainsPattern(String searchText) {
+        return "%" + searchText.trim().toLowerCase(Locale.ROOT) + "%";
     }
 }

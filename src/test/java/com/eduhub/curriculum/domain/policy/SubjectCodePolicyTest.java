@@ -9,14 +9,23 @@ import org.junit.jupiter.params.provider.CsvSource;
 
 class SubjectCodePolicyTest {
     @ParameterizedTest
-    @CsvSource({"1,HP000001", "999999,HP999999", "1000000,HP1000000"})
-    void padsToAtLeastSixDigitsWithoutTruncatingTheSequence(long sequence, String expectedCode) {
-        assertThat(SubjectCodePolicy.generateCode(sequence)).isEqualTo(expectedCode);
+    @CsvSource({
+        "Cơ sở dữ liệu,237,CSDL0237",
+        "Điện tử – Viễn thông 2,1,DTVT0001",
+        "Phân tích dữ liệu,238,PTDL0238",
+        "Phát triển dữ liệu,239,PTDL0239",
+        "Cơ sở dữ liệu,9999,CSDL9999",
+        "Cơ sở dữ liệu,10000,CSDL10000",
+        "123,237,HP0237"
+    })
+    void combinesNameInitialsWithTheFullAllocatedSequence(String subjectName, long sequence, String expectedCode) {
+        assertThat(SubjectCodePolicy.generateCode(subjectName, sequence)).isEqualTo(expectedCode);
     }
 
     @Test
     void rejectsMissingOrInvalidAllocatedSequences() {
         for (Long sequence : new Long[] {null, 0L, -1L})
-            assertThatThrownBy(() -> SubjectCodePolicy.generateCode(sequence)).isInstanceOf(SubjectException.class);
+            assertThatThrownBy(() -> SubjectCodePolicy.generateCode("Cơ sở dữ liệu", sequence))
+                    .isInstanceOf(SubjectException.class);
     }
 }

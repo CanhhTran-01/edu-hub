@@ -8,6 +8,7 @@ import com.eduhub.curriculum.domain.model.Curriculum;
 import com.eduhub.curriculum.domain.repository.CurriculumRepository;
 import com.eduhub.curriculum.domain.repository.CurriculumSubjectRepository;
 import com.eduhub.people.application.facade.PeopleFacade;
+import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 import lombok.RequiredArgsConstructor;
@@ -18,45 +19,26 @@ import org.springframework.transaction.annotation.Transactional;
 @RequiredArgsConstructor
 @Transactional(readOnly = true)
 public class CurriculumCatalogFacadeImpl implements CurriculumFacade.Catalog {
-    private final CurriculumRepository curriculums;
-    private final CurriculumSubjectRepository curriculumSubjects;
+    private final CurriculumRepository curriculumRepository;
+    private final CurriculumSubjectRepository curriculumSubjectRepository;
     private final PeopleFacade.Cohorts peopleCohorts;
 
     @Override
     public Optional<CurriculumResponse> findById(Long curriculumId) {
-        return curriculums.findByIdAndDeletedFalse(curriculumId).map(this::toResponse);
+        return curriculumRepository.findByIdAndDeletedFalse(curriculumId).map(this::loadCurriculumResponse);
     }
 
     @Override
     public Optional<CurriculumResponse> findCurriculum(Long majorId, Long cohortId, TrainingType trainingType) {
-        return curriculums
+        return curriculumRepository
                 .findByMajor_IdAndCohortIdAndTrainingTypeAndDeletedFalse(majorId, cohortId, trainingType)
-                .map(this::toResponse);
+                .map(this::loadCurriculumResponse);
     }
 
-    private CurriculumResponse toResponse(Curriculum curriculum) {
-        var subjects =
-                curriculumSubjects
-                        .findAllByCurriculum_IdAndDeletedFalseOrderByRecommendSemesterAscIdAsc(curriculum.getId())
-                        .stream()
-                        .filter(link -> !link.getSubject().isDeleted())
-                        .map(link -> CurriculumSubjectResponse.builder()
-                                .subjectId(link.getSubject().getId())
-                                .subjectCode(link.getSubject().getSubjectCode())
-                                .subjectName(link.getSubject().getSubjectName())
-                                .credits(link.getSubject().getCredits())
-                                .recommendSemester(link.getRecommendSemester())
-                                .subjectType(link.getSubjectType())
-                                .build())
-                        .toList();
+    private CurriculumResponse loadCurriculumResponse(Curriculum curriculum) {
+        List<CurriculumSubjectResponse> subjects = findCurriculumSubjects(curriculum.getId());
         Long cohortId = curriculum.getCohortId();
-        // ID lịch sử được giữ kể cả khóa đã xóa; mã hiển thị chỉ lấy từ khóa chưa xóa qua People.
-        String cohortCode = cohortId == null
-                ? null
-                : peopleCohorts.findCohortsByIds(Set.of(cohortId)).stream()
-                        .findFirst()
-                        .map(cohort -> cohort.cohortCode())
-                        .orElse(null);
+        String cohortCode = findCohortCode(cohortId);
         return CurriculumResponse.builder()
                 .id(curriculum.getId())
                 .curriculumCode(curriculum.getCurriculumCode())
@@ -73,5 +55,32 @@ public class CurriculumCatalogFacadeImpl implements CurriculumFacade.Catalog {
                 .requiredGraduationCredits(curriculum.getRequiredGraduationCredits())
                 .subjects(subjects)
                 .build();
+    }
+
+    private List<CurriculumSubjectResponse> findCurriculumSubjects(Long curriculumId) {
+        return curriculumSubjectRepository
+                .findAllByCurriculum_IdAndDeletedFalseOrderByRecommendSemesterAscIdAsc(curriculumId)
+                .stream()
+                .filter(link -> !link.getSubject().isDeleted())
+                .map(link -> CurriculumSubjectResponse.builder()
+                        .subjectId(link.getSubject().getId())
+                        .subjectCode(link.getSubject().getSubjectCode())
+                        .subjectName(link.getSubject().getSubjectName())
+                        .credits(link.getSubject().getCredits())
+                        .recommendSemester(link.getRecommendSemester())
+                        .subjectType(link.getSubjectType())
+                        .build())
+                .toList();
+    }
+
+    private String findCohortCode(Long cohortId) {
+        // ID lịch sử được giữ kể cả khóa đã xóa; mã hiển thị chỉ lấy từ khóa chưa xóa qua People.
+        if (cohortId == null) {
+            return null;
+        }
+        return peopleCohorts.findCohortsByIds(Set.of(cohortId)).stream()
+                .findFirst()
+                .map(cohort -> cohort.cohortCode())
+                .orElse(null);
     }
 }

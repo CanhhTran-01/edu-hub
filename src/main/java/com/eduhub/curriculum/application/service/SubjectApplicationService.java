@@ -15,12 +15,14 @@ import com.eduhub.curriculum.domain.enums.SubjectStatus;
 import com.eduhub.curriculum.domain.model.Subject;
 import com.eduhub.curriculum.domain.model.SubjectPrerequisite;
 import com.eduhub.curriculum.domain.policy.SubjectCodePolicy;
+import com.eduhub.curriculum.domain.policy.SubjectPrerequisiteCyclePolicy;
 import com.eduhub.curriculum.domain.repository.SubjectPrerequisiteRepository;
 import com.eduhub.curriculum.domain.repository.SubjectRepository;
 import com.eduhub.scheduling.application.facade.SchedulingFacade;
 import com.eduhub.shared.common.PageResponse;
 import com.eduhub.shared.exception.ErrorCode;
 import com.eduhub.shared.mapper.PageMapper;
+import jakarta.validation.Validator;
 import java.time.Clock;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
@@ -50,15 +52,15 @@ public class SubjectApplicationService {
     private final SubjectPrerequisiteRepository subjectPrerequisiteRepository;
     private final SchedulingFacade.TeachingAssignments teachingAssignments;
     private final Clock clock;
+    private final Validator requestValidator;
 
     @Transactional
     public SubjectResponse createSubject(CreateSubjectRequest request) {
-
-        if (request.getTotalTeachingPeriods() == null || request.getTotalTeachingPeriods() <= 0)
-            throw new SubjectException(ErrorCode.VALIDATION_ERROR);
+        requireValidSubjectRequest(request);
 
         // checking
-        String subjectCode = SubjectCodePolicy.generateCode(subjectRepository.allocateNextSubjectSequence());
+        String subjectCode = SubjectCodePolicy.generateCode(
+                request.getSubjectName(), subjectRepository.allocateNextSubjectSequence());
         if (subjectRepository.existsBySubjectCode(subjectCode)) {
             throw new SubjectException(ErrorCode.DUPLICATE_SUBJECT_CODE);
         }
@@ -82,50 +84,18 @@ public class SubjectApplicationService {
         subject.setUpdatedAt(now);
 
         // lưu lại entity
-        Subject saved = subjectRepository.save(subject);
-        log.info("Lưu học phần: id={}, code={}", saved.getId(), saved.getSubjectCode());
+        Subject savedSubject = subjectRepository.save(subject);
+        log.info("Lưu học phần: id={}, code={}", savedSubject.getId(), savedSubject.getSubjectCode());
 
-        return SubjectResponse.builder()
-                .id(saved.getId())
-                .subjectCode(saved.getSubjectCode())
-                .subjectName(saved.getSubjectName())
-                .credits(saved.getCredits())
-                .totalTeachingPeriods(saved.getTotalTeachingPeriods())
-                .description(saved.getDescription())
-                .status(saved.getStatus())
-                .prerequisites(List.of())
-                .requiredBy(List.of())
-                .build();
+        return buildSubjectResponse(savedSubject, List.of(), List.of());
     }
 
     @Transactional
-    public SubjectResponse updateSubject(Long id, UpdateSubjectRequest request) {
+    public SubjectResponse updateSubject(Long subjectId, UpdateSubjectRequest request) {
+        requireValidSubjectRequest(request);
 
-        Subject subject = subjectRepository
-                .findForUpdateById(id)
-                .orElseThrow(() -> new SubjectException(ErrorCode.SUBJECT_NOT_FOUND));
-
-        // checking
-        if (subject.getStatus() != SubjectStatus.ACTIVE) {
-            throw new SubjectException(ErrorCode.SUBJECT_NOT_ACTIVE);
-        }
-        if (request.getSubjectCode() != null && !request.getSubjectCode().equals(subject.getSubjectCode())) {
-            throw new SubjectException(ErrorCode.SUBJECT_CODE_IMMUTABLE);
-        }
-        if (subjectRepository.existsBySubjectNameAndIdNot(request.getSubjectName(), id)) {
-            throw new SubjectException(ErrorCode.DUPLICATE_SUBJECT_NAME);
-        }
-        // TODO: Kiểm tra điểm và lớp đang mở qua Facade khi enrollment/scheduling sẵn sàng.
-
-        if (subject.getCredits() != request.getCredits() && teachingAssignments.hasPublishedClassesForSubject(id))
-            throw new SubjectException(ErrorCode.SUBJECT_SCHEDULE_IN_USE);
-
-        if (request.getTotalTeachingPeriods() != null) {
-            if (request.getTotalTeachingPeriods() <= 0) throw new SubjectException(ErrorCode.VALIDATION_ERROR);
-            if (!request.getTotalTeachingPeriods().equals(subject.getTotalTeachingPeriods())
-                    && teachingAssignments.hasUnfinishedScheduledClassesForSubject(id))
-                throw new SubjectException(ErrorCode.SUBJECT_SCHEDULE_IN_USE);
-        }
+        Subject subject = lockSubjectById(subjectId);
+        validateSubjectUpdate(subject, request);
 
         // update field
         subject.setSubjectName(request.getSubjectName());
@@ -136,33 +106,61 @@ public class SubjectApplicationService {
         subject.setUpdatedAt(LocalDateTime.ofInstant(clock.instant(), ZoneOffset.UTC));
 
         // lưu kết quả
-        Subject saved = subjectRepository.save(subject);
-        log.info("Cập nhật học phần: id={}, code={}", saved.getId(), saved.getSubjectCode());
+        Subject savedSubject = subjectRepository.save(subject);
+        log.info("Cập nhật học phần: id={}, code={}", savedSubject.getId(), savedSubject.getSubjectCode());
 
-        return toResponse(saved);
+        return loadSubjectResponse(savedSubject);
+    }
+
+    private void validateSubjectUpdate(Subject subject, UpdateSubjectRequest request) {
+        // checking
+        if (subject.getStatus() != SubjectStatus.ACTIVE) {
+            throw new SubjectException(ErrorCode.SUBJECT_NOT_ACTIVE);
+        }
+        if (request.getSubjectCode() != null && !request.getSubjectCode().equals(subject.getSubjectCode())) {
+            throw new SubjectException(ErrorCode.SUBJECT_CODE_IMMUTABLE);
+        }
+        if (subjectRepository.existsBySubjectNameAndIdNot(request.getSubjectName(), subject.getId())) {
+            throw new SubjectException(ErrorCode.DUPLICATE_SUBJECT_NAME);
+        }
+        // TODO: Kiểm tra điểm và lớp đang mở qua Facade khi enrollment/scheduling sẵn sàng.
+
+        if (subject.getCredits() != request.getCredits()
+                && teachingAssignments.hasPublishedClassesForSubject(subject.getId()))
+            throw new SubjectException(ErrorCode.SUBJECT_SCHEDULE_IN_USE);
+
+        Integer requestedTeachingPeriods = request.getTotalTeachingPeriods();
+        if (requestedTeachingPeriods != null
+                && !requestedTeachingPeriods.equals(subject.getTotalTeachingPeriods())
+                && teachingAssignments.hasUnfinishedScheduledClassesForSubject(subject.getId()))
+            throw new SubjectException(ErrorCode.SUBJECT_SCHEDULE_IN_USE);
     }
 
     @Transactional
-    public SubjectResponse deactivateSubject(Long id, SubjectActionRequest request) {
+    public SubjectResponse deactivateSubject(Long subjectId, SubjectActionRequest request) {
 
         // check xem môn này có môn nào cần nó làm tiên quyết không ?
-        Subject subject = getSubjectForAction(id, request);
+        Subject subject = lockSubjectForRemoval(subjectId, request);
 
         // deactivate
         subject.setStatus(SubjectStatus.INACTIVE);
         subject.setUpdatedAt(LocalDateTime.ofInstant(clock.instant(), ZoneOffset.UTC));
 
-        Subject saved = subjectRepository.save(subject);
-        log.info("Ngừng sử dụng học phần: id={}, code={}, reason={}", id, saved.getSubjectCode(), request.getReason());
+        Subject savedSubject = subjectRepository.save(subject);
+        log.info(
+                "Ngừng sử dụng học phần: id={}, code={}, reason={}",
+                subjectId,
+                savedSubject.getSubjectCode(),
+                request.getReason());
 
-        return toResponse(saved);
+        return loadSubjectResponse(savedSubject);
     }
 
     @Transactional
-    public void deleteSubject(Long id, SubjectActionRequest request) {
+    public void deleteSubject(Long subjectId, SubjectActionRequest request) {
 
         // check xem môn này có môn nào cần nó làm tiên quyết không ?
-        Subject subject = getSubjectForAction(id, request);
+        Subject subject = lockSubjectForRemoval(subjectId, request);
 
         // TODO: Kiểm tra lớp học phần/dữ liệu điểm qua Facade trước khi cho xóa.
 
@@ -171,12 +169,38 @@ public class SubjectApplicationService {
         subject.setUpdatedAt(LocalDateTime.ofInstant(clock.instant(), ZoneOffset.UTC));
 
         subjectRepository.save(subject);
-        log.info("Xóa mềm học phần: id={}, code={}, reason={}", id, subject.getSubjectCode(), request.getReason());
+        log.info(
+                "Xóa mềm học phần: id={}, code={}, reason={}",
+                subjectId,
+                subject.getSubjectCode(),
+                request.getReason());
     }
 
     @Transactional
-    public SubjectResponse setPrerequisites(Long id, SetPrerequisiteRequest request) {
+    public SubjectResponse replaceSubjectPrerequisites(Long subjectId, SetPrerequisiteRequest request) {
+        requireValidSubjectRequest(request);
+        Map<Long, Subject> subjectsById = lockPrerequisiteGraphSubjects();
 
+        // lôi subject mà client cần lập/gỡ môn tiên quyết cho nó ra
+        Subject subject = requireSubjectInGraph(subjectId, subjectsById);
+        if (subject.getStatus() != SubjectStatus.ACTIVE) {
+            throw new SubjectException(ErrorCode.SUBJECT_NOT_ACTIVE);
+        }
+        Set<Long> requestedPrerequisiteIds =
+                requirePrerequisiteSubjectIds(subjectId, request.getPrerequisiteSubjectIds(), subjectsById);
+
+        // lấy toàn bộ bản ghi tiên quyết check chu trình
+        List<SubjectPrerequisite> prerequisiteLinks = subjectPrerequisiteRepository.findAllByDeletedFalse();
+        // DFS check chu trình với 4 input:
+        // DS môn học, toàn bộ bản ghi tiên quyết trong database, môn cần lập tiên quyết, ds môn tiên quyết
+        Map<Long, List<Long>> proposedPrerequisitesBySubjectId = buildProposedPrerequisiteGraph(
+                subjectsById.keySet(), prerequisiteLinks, subjectId, requestedPrerequisiteIds);
+        requireAcyclicPrerequisiteGraph(proposedPrerequisitesBySubjectId, subjectsById);
+
+        return saveReplacementPrerequisiteLinks(subject, subjectsById, requestedPrerequisiteIds, prerequisiteLinks);
+    }
+
+    private Map<Long, Subject> lockPrerequisiteGraphSubjects() {
         // Lock lại đồ thị (lock toàn bộ rows) trước khi đọc - vấn đề đa luồng
         // ORDER BY id ASC để tránh deadlock khi nhiều transaction cùng khóa nhiều row theo thứ tự khác nhau
         List<Subject> subjects = subjectRepository.findAllByDeletedFalseOrderByIdAsc();
@@ -186,34 +210,26 @@ public class SubjectApplicationService {
         for (Subject subject : subjects) {
             subjectsById.put(subject.getId(), subject);
         }
-
-        // lôi subject mà client cần lập/gỡ môn tiên quyết cho nó ra
-        Subject subject = subjectsById.get(id);
-        if (subject == null) {
-            throw new SubjectException(ErrorCode.SUBJECT_NOT_FOUND);
-        }
-        if (subject.getStatus() != SubjectStatus.ACTIVE) {
-            throw new SubjectException(ErrorCode.SUBJECT_NOT_ACTIVE);
-        }
-
-        Set<Long> requestedIds = requirePrerequisiteSubjects(id, request, subjectsById);
-
-        // lấy toàn bộ bản ghi tiên quyết check chu trình
-        List<SubjectPrerequisite> links = subjectPrerequisiteRepository.findAllByDeletedFalse();
-
-        // DFS check chu trình với 4 input:
-        // DS môn học, toàn bộ bản ghi tiên quyết trong database, môn cần lập tiên quyết, ds môn tiên quyết
-        checkPrerequisiteCycle(subjectsById, links, id, requestedIds);
-
-        return replacePrerequisiteLinks(id, subject, subjectsById, requestedIds, links);
+        return subjectsById;
     }
 
-    private void checkPrerequisiteCycle(
-            Map<Long, Subject> subjectsById, List<SubjectPrerequisite> links, Long id, Set<Long> requestedIds) {
+    private void requireAcyclicPrerequisiteGraph(
+            Map<Long, List<Long>> prerequisitesBySubjectId, Map<Long, Subject> subjectsById) {
+        List<Long> cycleSubjectIds = SubjectPrerequisiteCyclePolicy.findFirstCycle(prerequisitesBySubjectId);
+        if (!cycleSubjectIds.isEmpty()) {
+            throw new PrerequisiteCycleException(cycleSubjectIds.stream()
+                    .map(subjectsById::get)
+                    .map(this::toSimpleResponse)
+                    .toList());
+        }
+    }
+
+    private Map<Long, List<Long>> buildProposedPrerequisiteGraph(
+            Set<Long> subjectIds, List<SubjectPrerequisite> links, Long updatedSubjectId, Set<Long> requestedIds) {
 
         // B1: tạo graph rỗng. Mỗi môn học là một đỉnh, danh sách kề ban đầu rỗng
         Map<Long, List<Long>> graph = new LinkedHashMap<>();
-        for (Long subjectId : subjectsById.keySet()) {
+        for (Long subjectId : subjectIds) {
             graph.put(subjectId, new ArrayList<>());
         }
 
@@ -221,106 +237,51 @@ public class SubjectApplicationService {
         for (SubjectPrerequisite link : links) {
             Long subjectId = link.getSubject().getId(); // lấy subject lên
             Long prerequisiteId = link.getPrerequisiteSubject().getId(); // lấy prerequisite của subject đó
-            if (!link.isDeleted() && subjectsById.containsKey(subjectId) && subjectsById.containsKey(prerequisiteId)) {
+            if (!link.isDeleted() && subjectIds.contains(subjectId) && subjectIds.contains(prerequisiteId)) {
                 // bản ghi tiên quyết, subject và prerequisiteSubject phải active
+                // NOTE: Điều kiện ở đây kiểm tra xóa mềm. Môn INACTIVE chưa xóa vẫn tham gia đồ thị.
                 graph.get(subjectId).add(prerequisiteId);
             }
         }
 
         // B3: ghi đè cạnh của môn cần lập tiên quyết bằng danh sách môn tiên quyết từ request
-        graph.put(id, new ArrayList<>(requestedIds));
-
-        // B4: chạy DFS từ mọi đỉnh
-        Set<Long> visited = new HashSet<>();
-        for (Long subjectId : graph.keySet()) {
-            List<Long> cycle = findCycle(subjectId, graph, visited, new LinkedHashSet<>());
-            if (!cycle.isEmpty()) {
-                throw new PrerequisiteCycleException(cycle.stream()
-                        .map(subjectsById::get)
-                        .map(this::toSimpleResponse)
-                        .toList());
-            }
-        }
-    }
-
-    private List<Long> findCycle(Long id, Map<Long, List<Long>> graph, Set<Long> visited, LinkedHashSet<Long> path) {
-
-        // Gặp lại một đỉnh đang nằm trên đường đi nghĩa là có chu trình
-        if (path.contains(id)) {
-            List<Long> cycle = new ArrayList<>(path);
-            cycle = new ArrayList<>(cycle.subList(cycle.indexOf(id), cycle.size()));
-            cycle.add(id); // thêm id vào cuối để khép vòng, ví dụ [A, B, C, A]
-            return cycle;
-        }
-
-        // Đỉnh đã thăm xong ở nhánh khác và không dẫn tới chu trình thì bỏ qua
-        if (!visited.add(id)) {
-            return List.of();
-        }
-
-        path.add(id);
-
-        // Thêm đỉnh vào đường đi, đệ quy vào từng môn tiên quyết
-        // nhánh nào trả về chu trình thì trả ngược lên
-        for (Long prerequisiteId : graph.getOrDefault(id, List.of())) {
-            List<Long> cycle = findCycle(prerequisiteId, graph, visited, path);
-            if (!cycle.isEmpty()) {
-                return cycle;
-            }
-        }
-
-        // duyệt xong mà không thấy thì gỡ đỉnh khỏi path (backtrack) và trả về rỗng
-        path.remove(id);
-        return List.of();
+        graph.put(updatedSubjectId, new ArrayList<>(requestedIds));
+        return graph;
     }
 
     @Transactional(readOnly = true)
     public PageResponse<SubjectResponse> searchSubjects(SubjectSearchRequest request) {
-
+        requireValidSubjectRequest(request);
         // query phân trang theo tiêu chí với specification
         PageRequest pageable = PageRequest.of(request.getPage(), request.getSize(), Sort.by("id"));
-        Page<Subject> subjects = subjectRepository.findAll(SubjectSpecification.search(request), pageable);
+        Page<Subject> subjects =
+                subjectRepository.findAll(SubjectSpecification.matchesSubjectSearch(request), pageable);
 
         // đổi sang response
-        List<SubjectResponse> responses = toResponseList(subjects.getContent());
+        List<SubjectResponse> responses = loadSubjectResponses(subjects.getContent());
         return PageMapper.toPageResponse(new PageImpl<>(responses, pageable, subjects.getTotalElements()));
     }
 
     @Transactional(readOnly = true)
-    public SubjectResponse getSubjectById(Long id) {
-
+    public SubjectResponse requireSubjectById(Long subjectId) {
         Subject subject = subjectRepository
-                .findByIdAndDeletedFalse(id)
+                .findByIdAndDeletedFalse(subjectId)
                 .orElseThrow(() -> new SubjectException(ErrorCode.SUBJECT_NOT_FOUND));
 
-        return toResponse(subject);
+        return loadSubjectResponse(subject);
     }
 
-    private Subject getSubjectForAction(Long id, SubjectActionRequest request) {
-
-        // cờ xác nhận thao tác từ client gửi về
-        if (!request.isConfirmed()) {
-            throw new SubjectException(ErrorCode.SUBJECT_ACTION_NOT_CONFIRMED);
-        }
+    private Subject lockSubjectForRemoval(Long subjectId, SubjectActionRequest request) {
+        requireValidSubjectRequest(request);
 
         // lôi subject lên
-        Subject subject = subjectRepository
-                .findForUpdateById(id)
-                .orElseThrow(() -> new SubjectException(ErrorCode.SUBJECT_NOT_FOUND));
+        Subject subject = lockSubjectById(subjectId);
 
-        if (teachingAssignments.hasUnfinishedScheduledClassesForSubject(id))
+        if (teachingAssignments.hasUnfinishedScheduledClassesForSubject(subjectId))
             throw new SubjectException(ErrorCode.SUBJECT_SCHEDULE_IN_USE);
 
         // lấy danh sách các môn các môn cần môn vừa lôi lên làm tiên quyết
-        List<SubjectSimpleResponse> dependents =
-                subjectPrerequisiteRepository.findAllByPrerequisiteSubject_IdInAndDeletedFalse(List.of(id)).stream()
-                        .filter(link -> !link.isDeleted())
-                        .map(SubjectPrerequisite::getSubject)
-                        .filter(dependent -> !dependent.isDeleted() && dependent.getStatus() == SubjectStatus.ACTIVE)
-                        .distinct()
-                        .sorted(Comparator.comparing(Subject::getId))
-                        .map(this::toSimpleResponse)
-                        .toList();
+        List<SubjectSimpleResponse> dependents = findActiveSubjectDependents(subjectId);
 
         // nhả lỗi nếu có môn phụ thuộc (không cho deactivate subject vừa lôi lên)
         if (!dependents.isEmpty()) {
@@ -330,11 +291,46 @@ public class SubjectApplicationService {
         return subject;
     }
 
-    private SubjectResponse toResponse(Subject subject) {
-        return toResponseList(List.of(subject)).getFirst();
+    private Subject lockSubjectById(Long subjectId) {
+        return subjectRepository
+                .findForUpdateById(subjectId)
+                .orElseThrow(() -> new SubjectException(ErrorCode.SUBJECT_NOT_FOUND));
     }
 
-    private List<SubjectResponse> toResponseList(List<Subject> subjects) {
+    private List<SubjectSimpleResponse> findActiveSubjectDependents(Long subjectId) {
+        return subjectPrerequisiteRepository
+                .findAllByPrerequisiteSubject_IdInAndDeletedFalse(List.of(subjectId))
+                .stream()
+                .filter(link -> !link.isDeleted())
+                .map(SubjectPrerequisite::getSubject)
+                .filter(dependent -> !dependent.isDeleted() && dependent.getStatus() == SubjectStatus.ACTIVE)
+                .distinct()
+                .sorted(Comparator.comparing(Subject::getId))
+                .map(this::toSimpleResponse)
+                .toList();
+    }
+
+    private void requireValidSubjectRequest(Object request) {
+        if (request == null) {
+            throw new SubjectException(ErrorCode.VALIDATION_ERROR);
+        }
+        var violations = requestValidator.validate(request);
+        if (request instanceof SubjectActionRequest
+                && violations.stream()
+                        .anyMatch(violation ->
+                                violation.getPropertyPath().toString().equals(SubjectActionRequest.CONFIRMED_FIELD))) {
+            throw new SubjectException(ErrorCode.SUBJECT_ACTION_NOT_CONFIRMED);
+        }
+        if (!violations.isEmpty()) {
+            throw new SubjectException(ErrorCode.VALIDATION_ERROR);
+        }
+    }
+
+    private SubjectResponse loadSubjectResponse(Subject subject) {
+        return loadSubjectResponses(List.of(subject)).getFirst();
+    }
+
+    private List<SubjectResponse> loadSubjectResponses(List<Subject> subjects) {
 
         if (subjects.isEmpty()) {
             return List.of();
@@ -359,14 +355,14 @@ public class SubjectApplicationService {
                                 link -> link.getPrerequisiteSubject().getId()));
 
         return subjects.stream()
-                .map(subject -> toResponse(
+                .map(subject -> buildSubjectResponseFromLinks(
                         subject,
                         prerequisitesBySubject.getOrDefault(subject.getId(), List.of()),
                         requiredBySubject.getOrDefault(subject.getId(), List.of())))
                 .toList();
     }
 
-    private SubjectResponse toResponse(
+    private SubjectResponse buildSubjectResponseFromLinks(
             Subject subject, List<SubjectPrerequisite> prerequisiteLinks, List<SubjectPrerequisite> dependentLinks) {
 
         // convert sang response cho danh sách môn tiên quyết của môn hiện tại
@@ -389,6 +385,11 @@ public class SubjectApplicationService {
                 .map(this::toSimpleResponse)
                 .toList();
 
+        return buildSubjectResponse(subject, prerequisites, requiredBy);
+    }
+
+    private SubjectResponse buildSubjectResponse(
+            Subject subject, List<SubjectSimpleResponse> prerequisites, List<SubjectSimpleResponse> requiredBy) {
         return SubjectResponse.builder()
                 .id(subject.getId())
                 .subjectCode(subject.getSubjectCode())
@@ -412,47 +413,79 @@ public class SubjectApplicationService {
                 .build();
     }
 
-    private Set<Long> requirePrerequisiteSubjects(
-            Long id, SetPrerequisiteRequest request, Map<Long, Subject> subjectsById) {
+    private Subject requireSubjectInGraph(Long subjectId, Map<Long, Subject> subjectsById) {
+        Subject subject = subjectsById.get(subjectId);
+        if (subject == null) {
+            throw new SubjectException(ErrorCode.SUBJECT_NOT_FOUND);
+        }
+        return subject;
+    }
+
+    private Set<Long> requirePrerequisiteSubjectIds(
+            Long subjectId, List<Long> prerequisiteSubjectIds, Map<Long, Subject> subjectsById) {
         // lôi các môn tiên quyết cần lập do request gửi về ra
-        Set<Long> requestedIds = new LinkedHashSet<>(request.getPrerequisiteSubjectIds());
+        Set<Long> requestedPrerequisiteIds = new LinkedHashSet<>(prerequisiteSubjectIds);
 
         // checking các môn tiên quyết cần lập
-        if (requestedIds.contains(id)) {
+        if (requestedPrerequisiteIds.contains(subjectId)) {
             // không cho phép 1 môn làm tiên quyết của chính mình
             throw new SubjectException(ErrorCode.PREREQUISITE_SELF_REFERENCE);
         }
-        for (Long prerequisiteId : requestedIds) {
-            Subject prerequisite = subjectsById.get(prerequisiteId);
-            if (prerequisite == null) {
-                throw new SubjectException(ErrorCode.SUBJECT_NOT_FOUND);
-            }
+        for (Long prerequisiteId : requestedPrerequisiteIds) {
+            Subject prerequisite = requireSubjectInGraph(prerequisiteId, subjectsById);
             if (prerequisite.getStatus() != SubjectStatus.ACTIVE) {
                 throw new SubjectException(ErrorCode.PREREQUISITE_NOT_ACTIVE);
             }
         }
 
-        return requestedIds;
+        return requestedPrerequisiteIds;
     }
 
-    private SubjectResponse replacePrerequisiteLinks(
-            Long id,
-            Subject subject,
-            Map<Long, Subject> subjectsById,
-            Set<Long> requestedIds,
-            List<SubjectPrerequisite> links) {
+    private SubjectResponse saveReplacementPrerequisiteLinks(
+            Subject subject, Map<Long, Subject> subjectsById, Set<Long> requestedIds, List<SubjectPrerequisite> links) {
         // Sửa Entity sau khi toàn bộ danh sách và đồ thị đã hợp lệ.
         LocalDateTime now = LocalDateTime.ofInstant(clock.instant(), ZoneOffset.UTC);
-
         Set<Long> keptIds = new HashSet<>(); // các môn tiên quyết đã có liên kết hợp lệ sau khi xử lý
-        List<String> added = new ArrayList<>(); // các môn các liên kết mới thêm, phục vụ log
-        List<String> removed = new ArrayList<>(); // các môn của các liên kết bị gỡ, phục vụ log
-        List<SubjectPrerequisite> changedLinks = new ArrayList<>(); // tất cả liên kết cần ghi xuống DB
+        List<SubjectPrerequisite> removedLinks =
+                markObsoletePrerequisiteLinks(subject.getId(), links, requestedIds, keptIds, now);
+        List<SubjectPrerequisite> addedLinks =
+                buildMissingPrerequisiteLinks(subject, subjectsById, requestedIds, keptIds, now);
+        List<SubjectPrerequisite> changedLinks = new ArrayList<>(removedLinks); // tất cả liên kết cần ghi xuống DB
+        changedLinks.addAll(addedLinks);
+        // các môn các liên kết mới thêm, phục vụ log
+        List<String> addedPrerequisiteCodes = addedLinks.stream()
+                .map(link -> link.getPrerequisiteSubject().getSubjectCode())
+                .toList();
+        // các môn của các liên kết bị gỡ, phục vụ log
+        List<String> removedPrerequisiteNames = removedLinks.stream()
+                .map(link -> link.getPrerequisiteSubject().getSubjectName())
+                .toList();
 
+        // ghi xuống DB
+        subject.setUpdatedAt(now);
+        subjectPrerequisiteRepository.saveAll(changedLinks);
+        Subject savedSubject = subjectRepository.save(subject);
+        log.info(
+                "Lưu tiên quyết: subjectId={}, added={}, removed={}, requested={}",
+                subject.getId(),
+                addedPrerequisiteCodes,
+                removedPrerequisiteNames,
+                requestedIds);
+
+        return loadSubjectResponse(savedSubject);
+    }
+
+    private List<SubjectPrerequisite> markObsoletePrerequisiteLinks(
+            Long subjectId,
+            List<SubjectPrerequisite> links,
+            Set<Long> requestedIds,
+            Set<Long> keptIds,
+            LocalDateTime now) {
+        List<SubjectPrerequisite> removedLinks = new ArrayList<>();
         // loop xử lý "liên kết cũ nào bị gỡ (xóa mềm) và liên kết nào được giữ"
         for (SubjectPrerequisite link : links) {
             // bỏ qua bản ghi bị xóa mềm và bản ghi không phải môn cần thiết lập tiên quyết
-            if (link.isDeleted() || !link.getSubject().getId().equals(id)) {
+            if (link.isDeleted() || !link.getSubject().getId().equals(subjectId)) {
                 continue;
             }
 
@@ -464,11 +497,19 @@ public class SubjectApplicationService {
             if (!requestedIds.contains(prerequisiteId) || !keptIds.add(prerequisiteId)) {
                 link.setDeleted(true);
                 link.setUpdatedAt(now);
-                changedLinks.add(link);
-                removed.add(link.getPrerequisiteSubject().getSubjectName());
+                removedLinks.add(link);
             }
         }
+        return removedLinks;
+    }
 
+    private List<SubjectPrerequisite> buildMissingPrerequisiteLinks(
+            Subject subject,
+            Map<Long, Subject> subjectsById,
+            Set<Long> requestedIds,
+            Set<Long> keptIds,
+            LocalDateTime now) {
+        List<SubjectPrerequisite> addedLinks = new ArrayList<>();
         // loop xử lý: "thêm liên kết mới, chưa có thì tạo mới, có rồi thì bỏ qua"
         for (Long prerequisiteId : requestedIds) {
 
@@ -487,16 +528,8 @@ public class SubjectApplicationService {
             link.setUpdatedAt(now);
 
             // lưu lại
-            changedLinks.add(link);
-            added.add(prerequisite.getSubjectCode());
+            addedLinks.add(link);
         }
-
-        // ghi xuống DB
-        subject.setUpdatedAt(now);
-        subjectPrerequisiteRepository.saveAll(changedLinks);
-        Subject saved = subjectRepository.save(subject);
-        log.info("Lưu tiên quyết: subjectId={}, added={}, removed={}, requested={}", id, added, removed, requestedIds);
-
-        return toResponse(saved);
+        return addedLinks;
     }
 }

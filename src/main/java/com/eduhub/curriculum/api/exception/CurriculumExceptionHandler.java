@@ -1,6 +1,7 @@
 package com.eduhub.curriculum.api.exception;
 
 import com.eduhub.curriculum.api.controller.SubjectController;
+import com.eduhub.curriculum.api.dto.request.SubjectActionRequest;
 import com.eduhub.curriculum.api.dto.response.SubjectSimpleResponse;
 import com.eduhub.curriculum.application.exception.PrerequisiteCycleException;
 import com.eduhub.curriculum.application.exception.StudentCurriculumException;
@@ -17,6 +18,7 @@ import org.springframework.core.Ordered;
 import org.springframework.core.annotation.Order;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 
@@ -39,6 +41,23 @@ public class CurriculumExceptionHandler {
         var error = exception.getErrorCode();
         return ResponseEntity.status(error.getHttpStatus())
                 .body(apiResponseFactory.error(error, request.getRequestURI()));
+    }
+
+    @ExceptionHandler(MethodArgumentNotValidException.class)
+    public ResponseEntity<ApiResponse<Void>> handleInvalidCurriculumRequest(
+            MethodArgumentNotValidException exception, HttpServletRequest request) {
+        var bindingResult = exception.getBindingResult();
+        if (bindingResult.getTarget() instanceof SubjectActionRequest
+                && bindingResult.hasFieldErrors(SubjectActionRequest.CONFIRMED_FIELD)) {
+            return ResponseEntity.badRequest()
+                    .body(apiResponseFactory.error(ErrorCode.SUBJECT_ACTION_NOT_CONFIRMED, request.getRequestURI()));
+        }
+
+        var fieldErrors = bindingResult.getFieldErrors().stream()
+                .map(error -> new FieldErrorDetail(error.getField(), error.getDefaultMessage()))
+                .toList();
+        return ResponseEntity.badRequest()
+                .body(apiResponseFactory.validationError(fieldErrors, request.getRequestURI()));
     }
 
     @ExceptionHandler(PrerequisiteCycleException.class)

@@ -44,8 +44,8 @@ public class SubjectController {
     }
 
     @GetMapping("/{id}")
-    public ApiResponse<SubjectResponse> getSubjectById(@PathVariable Long id) {
-        return apiResponseFactory.success(subjectApplicationService.getSubjectById(id));
+    public ApiResponse<SubjectResponse> requireSubjectById(@PathVariable("id") Long subjectId) {
+        return apiResponseFactory.success(subjectApplicationService.requireSubjectById(subjectId));
     }
 
     @PostMapping
@@ -63,8 +63,8 @@ public class SubjectController {
 
     @PutMapping("/{id}")
     public ApiResponse<SubjectResponse> updateSubject(
-            @PathVariable Long id, @Valid @RequestBody UpdateSubjectRequest request) {
-        SubjectResponse subject = subjectApplicationService.updateSubject(id, request);
+            @PathVariable("id") Long subjectId, @Valid @RequestBody UpdateSubjectRequest request) {
+        SubjectResponse subject = subjectApplicationService.updateSubject(subjectId, request);
         return apiResponseFactory
                 .<SubjectResponse>builder()
                 .success(true)
@@ -75,8 +75,8 @@ public class SubjectController {
 
     @PostMapping("/{id}/deactivate")
     public ApiResponse<SubjectResponse> deactivateSubject(
-            @PathVariable Long id, @Valid @RequestBody SubjectActionRequest request) {
-        SubjectResponse subject = subjectApplicationService.deactivateSubject(id, request);
+            @PathVariable("id") Long subjectId, @Valid @RequestBody SubjectActionRequest request) {
+        SubjectResponse subject = subjectApplicationService.deactivateSubject(subjectId, request);
         return apiResponseFactory
                 .<SubjectResponse>builder()
                 .success(true)
@@ -86,15 +86,16 @@ public class SubjectController {
     }
 
     @DeleteMapping("/{id}")
-    public ApiResponse<Void> deleteSubject(@PathVariable Long id, @Valid @RequestBody SubjectActionRequest request) {
-        subjectApplicationService.deleteSubject(id, request);
+    public ApiResponse<Void> deleteSubject(
+            @PathVariable("id") Long subjectId, @Valid @RequestBody SubjectActionRequest request) {
+        subjectApplicationService.deleteSubject(subjectId, request);
         return apiResponseFactory.successWithMessage("Xóa học phần thành công");
     }
 
     @PostMapping("/{id}/prerequisites")
-    public ApiResponse<SubjectResponse> setPrerequisites(
-            @PathVariable Long id, @Valid @RequestBody SetPrerequisiteRequest request) {
-        SubjectResponse subject = subjectApplicationService.setPrerequisites(id, request);
+    public ApiResponse<SubjectResponse> replaceSubjectPrerequisites(
+            @PathVariable("id") Long subjectId, @Valid @RequestBody SetPrerequisiteRequest request) {
+        SubjectResponse subject = subjectApplicationService.replaceSubjectPrerequisites(subjectId, request);
         return apiResponseFactory
                 .<SubjectResponse>builder()
                 .success(true)

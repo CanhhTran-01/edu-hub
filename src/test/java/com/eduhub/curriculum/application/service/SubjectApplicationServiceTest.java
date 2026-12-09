@@ -11,6 +11,7 @@ import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
 import com.eduhub.curriculum.api.dto.request.CreateSubjectRequest;
+import com.eduhub.curriculum.api.dto.request.SetPrerequisiteRequest;
 import com.eduhub.curriculum.api.dto.request.SubjectActionRequest;
 import com.eduhub.curriculum.api.dto.request.SubjectSearchRequest;
 import com.eduhub.curriculum.api.dto.request.UpdateSubjectRequest;
@@ -26,18 +27,21 @@ import com.eduhub.scheduling.application.facade.SchedulingFacade;
 import com.eduhub.shared.config.TimeConfig;
 import com.eduhub.shared.exception.BaseException;
 import com.eduhub.shared.exception.ErrorCode;
+import jakarta.validation.Validation;
+import jakarta.validation.ValidatorFactory;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDateTime;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
 import org.mockito.ArgumentMatchers;
-import org.mockito.InjectMocks;
 import org.mockito.Mock;
-import org.mockito.Spy;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageImpl;
@@ -47,8 +51,9 @@ import org.springframework.data.jpa.domain.Specification;
 
 @ExtendWith(MockitoExtension.class)
 class SubjectApplicationServiceTest {
-    @Spy
-    private Clock clock = Clock.fixed(
+    private static final ValidatorFactory VALIDATOR_FACTORY = Validation.buildDefaultValidatorFactory();
+
+    private final Clock clock = Clock.fixed(
             Instant.parse("2026-11-18T17:30:00Z"),
             new TimeConfig().applicationClock().getZone());
 
@@ -61,14 +66,57 @@ class SubjectApplicationServiceTest {
     @Mock
     private SchedulingFacade.TeachingAssignments teachingAssignments;
 
-    @InjectMocks
     private SubjectApplicationService service;
 
-    @org.junit.jupiter.api.BeforeEach
+    @BeforeEach
     void configureSubjectSequence() {
+        service = new SubjectApplicationService(
+                subjectRepository,
+                subjectPrerequisiteRepository,
+                teachingAssignments,
+                clock,
+                VALIDATOR_FACTORY.getValidator());
         org.mockito.Mockito.lenient()
                 .when(subjectRepository.allocateNextSubjectSequence())
                 .thenReturn(1L);
+    }
+
+    @AfterAll
+    static void closeValidatorFactory() {
+        VALIDATOR_FACTORY.close();
+    }
+
+    @Test
+    void rejectsInvalidTeachingPeriodsBeforeAllocatingOrLockingSubjects() {
+        var createRequest = validRequest();
+        createRequest.setTotalTeachingPeriods(null);
+        assertThatThrownBy(() -> service.createSubject(createRequest))
+                .isInstanceOfSatisfying(BaseException.class, exception -> assertThat(exception.getErrorCode())
+                        .isEqualTo(ErrorCode.VALIDATION_ERROR));
+
+        var updateRequest = updateRequest();
+        updateRequest.setTotalTeachingPeriods(0);
+        assertThatThrownBy(() -> service.updateSubject(14L, updateRequest))
+                .isInstanceOfSatisfying(BaseException.class, exception -> assertThat(exception.getErrorCode())
+                        .isEqualTo(ErrorCode.VALIDATION_ERROR));
+
+        verifyNoInteractions(subjectRepository, subjectPrerequisiteRepository, teachingAssignments);
+    }
+
+    @Test
+    void rejectsInvalidPrerequisiteListsBeforeLockingTheGraph() {
+        var missingList = new SetPrerequisiteRequest();
+        var invalidId = new SetPrerequisiteRequest();
+        invalidId.setPrerequisiteSubjectIds(List.of(0L));
+        var nullId = new SetPrerequisiteRequest();
+        nullId.setPrerequisiteSubjectIds(Arrays.asList(2L, null));
+
+        for (var request : List.of(missingList, invalidId, nullId)) {
+            assertThatThrownBy(() -> service.replaceSubjectPrerequisites(14L, request))
+                    .isInstanceOfSatisfying(BaseException.class, exception -> assertThat(exception.getErrorCode())
+                            .isEqualTo(ErrorCode.VALIDATION_ERROR));
+        }
+        verifyNoInteractions(subjectRepository, subjectPrerequisiteRepository);
     }
 
     @Test
@@ -83,7 +131,7 @@ class SubjectApplicationServiceTest {
         SubjectResponse response = service.createSubject(request);
 
         assertThat(response.getId()).isEqualTo(14L);
-        assertThat(response.getSubjectCode()).isEqualTo("HP000001");
+        assertThat(response.getSubjectCode()).isEqualTo("LTCB0001");
         assertThat(response.getSubjectName()).isEqualTo("Lập trình cơ bản");
         assertThat(response.getCredits()).isEqualTo(3);
         assertThat(response.getStatus()).isEqualTo(SubjectStatus.ACTIVE);
@@ -96,7 +144,7 @@ class SubjectApplicationServiceTest {
 
     @Test
     void rejectsDuplicateCode() {
-        when(subjectRepository.existsBySubjectCode("HP000001")).thenReturn(true);
+        when(subjectRepository.existsBySubjectCode("LTCB0001")).thenReturn(true);
 
         assertThatThrownBy(() -> service.createSubject(validRequest()))
                 .isInstanceOfSatisfying(BaseException.class, exception -> assertThat(exception.getErrorCode())
@@ -200,7 +248,7 @@ class SubjectApplicationServiceTest {
                 .thenReturn(List.of(link(subject(20L, "CS201", "Cấu trúc dữ liệu"), subject)));
         when(subjectRepository.findByIdAndDeletedFalse(14L)).thenReturn(Optional.of(subject));
 
-        SubjectResponse response = service.getSubjectById(14L);
+        SubjectResponse response = service.requireSubjectById(14L);
 
         assertThat(response.getId()).isEqualTo(14L);
         assertThat(response.getDescription()).isEqualTo("Mô tả học phần");
@@ -218,7 +266,7 @@ class SubjectApplicationServiceTest {
     void rejectsMissingOrDeletedSubject() {
         when(subjectRepository.findByIdAndDeletedFalse(99L)).thenReturn(Optional.empty());
 
-        assertThatThrownBy(() -> service.getSubjectById(99L))
+        assertThatThrownBy(() -> service.requireSubjectById(99L))
                 .isInstanceOfSatisfying(BaseException.class, exception -> assertThat(exception.getErrorCode())
                         .isEqualTo(ErrorCode.SUBJECT_NOT_FOUND));
     }
@@ -240,7 +288,7 @@ class SubjectApplicationServiceTest {
                 .thenReturn(List.of(link(deletedSubject, subject), deletedDependent));
         when(subjectRepository.findByIdAndDeletedFalse(14L)).thenReturn(Optional.of(subject));
 
-        SubjectResponse response = service.getSubjectById(14L);
+        SubjectResponse response = service.requireSubjectById(14L);
 
         assertThat(response.getPrerequisites()).isEmpty();
         assertThat(response.getRequiredBy()).isEmpty();
@@ -272,6 +320,7 @@ class SubjectApplicationServiceTest {
         assertThat(subject.getCreatedAt()).isEqualTo(createdAt);
         assertThat(subject.getUpdatedAt()).isNotNull();
         verify(subjectRepository).save(subject);
+        verify(subjectRepository, never()).allocateNextSubjectSequence();
         verify(subjectPrerequisiteRepository, never()).saveAll(any());
     }
 
@@ -434,6 +483,17 @@ class SubjectApplicationServiceTest {
                         .isEqualTo(ErrorCode.SUBJECT_ACTION_NOT_CONFIRMED));
 
         verifyNoInteractions(subjectRepository, subjectPrerequisiteRepository);
+    }
+
+    @Test
+    void requiresReasonBeforeConfirmationForDirectActionCalls() {
+        SubjectActionRequest request = new SubjectActionRequest();
+
+        assertThatThrownBy(() -> service.deleteSubject(14L, request))
+                .isInstanceOfSatisfying(BaseException.class, exception -> assertThat(exception.getErrorCode())
+                        .isEqualTo(ErrorCode.VALIDATION_ERROR));
+
+        verifyNoInteractions(subjectRepository, subjectPrerequisiteRepository, teachingAssignments);
     }
 
     @Test

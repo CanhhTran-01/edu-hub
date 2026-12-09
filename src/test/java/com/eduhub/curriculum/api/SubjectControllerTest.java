@@ -78,9 +78,9 @@ class SubjectControllerTest {
     void returnsSubjectDetail() {
         var controller = new SubjectController(apiResponseFactory, service);
         var subject = SubjectResponse.builder().id(14L).build();
-        when(service.getSubjectById(14L)).thenReturn(subject);
+        when(service.requireSubjectById(14L)).thenReturn(subject);
 
-        var response = controller.getSubjectById(14L);
+        var response = controller.requireSubjectById(14L);
 
         assertThat(response.isSuccess()).isTrue();
         assertThat(response.getData()).isSameAs(subject);
@@ -133,9 +133,9 @@ class SubjectControllerTest {
         var request = new SetPrerequisiteRequest();
         request.setPrerequisiteSubjectIds(List.of(2L, 2L));
         var subject = SubjectResponse.builder().id(1L).build();
-        when(service.setPrerequisites(1L, request)).thenReturn(subject);
+        when(service.replaceSubjectPrerequisites(1L, request)).thenReturn(subject);
 
-        var response = controller.setPrerequisites(1L, request);
+        var response = controller.replaceSubjectPrerequisites(1L, request);
 
         assertThat(response.isSuccess()).isTrue();
         assertThat(response.getData()).isSameAs(subject);

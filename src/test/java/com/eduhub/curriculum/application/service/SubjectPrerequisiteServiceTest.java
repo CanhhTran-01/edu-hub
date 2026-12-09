@@ -16,26 +16,28 @@ import com.eduhub.curriculum.domain.model.Subject;
 import com.eduhub.curriculum.domain.model.SubjectPrerequisite;
 import com.eduhub.curriculum.domain.repository.SubjectPrerequisiteRepository;
 import com.eduhub.curriculum.domain.repository.SubjectRepository;
+import com.eduhub.scheduling.application.facade.SchedulingFacade;
 import com.eduhub.shared.config.TimeConfig;
 import com.eduhub.shared.exception.BaseException;
 import com.eduhub.shared.exception.ErrorCode;
+import jakarta.validation.Validation;
+import jakarta.validation.ValidatorFactory;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
-import org.mockito.InjectMocks;
 import org.mockito.Mock;
-import org.mockito.Spy;
 import org.mockito.junit.jupiter.MockitoExtension;
 
 @ExtendWith(MockitoExtension.class)
 class SubjectPrerequisiteServiceTest {
+    private static final ValidatorFactory VALIDATOR_FACTORY = Validation.buildDefaultValidatorFactory();
 
-    @Spy
-    private Clock clock = Clock.fixed(
+    private final Clock clock = Clock.fixed(
             Instant.parse("2026-11-18T17:30:00Z"),
             new TimeConfig().applicationClock().getZone());
 
@@ -45,7 +47,9 @@ class SubjectPrerequisiteServiceTest {
     @Mock
     private SubjectPrerequisiteRepository subjectPrerequisiteRepository;
 
-    @InjectMocks
+    @Mock
+    private SchedulingFacade.TeachingAssignments teachingAssignments;
+
     private SubjectApplicationService service;
 
     private final List<Subject> subjects = new ArrayList<>();
@@ -53,11 +57,22 @@ class SubjectPrerequisiteServiceTest {
 
     @BeforeEach
     void setUp() {
+        service = new SubjectApplicationService(
+                subjectRepository,
+                subjectPrerequisiteRepository,
+                teachingAssignments,
+                clock,
+                VALIDATOR_FACTORY.getValidator());
         when(subjectRepository.findAllByDeletedFalseOrderByIdAsc()).thenReturn(subjects);
         // Các request sai ID/trạng thái bị từ chối trước khi đọc đồ thị.
         lenient().when(subjectPrerequisiteRepository.findAllByDeletedFalse()).thenAnswer(invocation -> links.stream()
                 .filter(link -> !link.isDeleted())
                 .toList());
+    }
+
+    @AfterAll
+    static void closeValidatorFactory() {
+        VALIDATOR_FACTORY.close();
     }
 
     @Test
@@ -70,7 +85,7 @@ class SubjectPrerequisiteServiceTest {
         SubjectPrerequisite kept = link(a, c);
         stubSaving(a);
 
-        var response = service.setPrerequisites(1L, request(3L, 4L));
+        var response = service.replaceSubjectPrerequisites(1L, request(3L, 4L));
 
         assertThat(response.getPrerequisites())
                 .extracting(SubjectSimpleResponse::getId)
@@ -97,7 +112,7 @@ class SubjectPrerequisiteServiceTest {
         SubjectPrerequisite old = link(a, b);
         stubSaving(a);
 
-        var response = service.setPrerequisites(1L, request());
+        var response = service.replaceSubjectPrerequisites(1L, request());
 
         assertThat(response.getPrerequisites()).isEmpty();
         assertThat(old.isDeleted()).isTrue();
@@ -113,7 +128,7 @@ class SubjectPrerequisiteServiceTest {
         SubjectPrerequisite existing = link(a, b);
         stubSaving(a);
 
-        var response = service.setPrerequisites(1L, request(2L, 2L, 2L));
+        var response = service.replaceSubjectPrerequisites(1L, request(2L, 2L, 2L));
 
         assertThat(response.getPrerequisites()).hasSize(1);
         assertThat(links).containsExactly(existing);
@@ -128,7 +143,7 @@ class SubjectPrerequisiteServiceTest {
         old.setDeleted(true);
         stubSaving(a);
 
-        var response = service.setPrerequisites(1L, request(2L));
+        var response = service.replaceSubjectPrerequisites(1L, request(2L));
 
         assertThat(old.isDeleted()).isTrue();
         assertThat(links).hasSize(2);
@@ -144,7 +159,7 @@ class SubjectPrerequisiteServiceTest {
         Subject a = subject(1L, "A");
         SubjectPrerequisite old = link(a, subject(2L, "B"));
 
-        assertThatThrownBy(() -> service.setPrerequisites(1L, request(1L)))
+        assertThatThrownBy(() -> service.replaceSubjectPrerequisites(1L, request(1L)))
                 .isInstanceOfSatisfying(BaseException.class, exception -> assertThat(exception.getErrorCode())
                         .isEqualTo(ErrorCode.PREREQUISITE_SELF_REFERENCE));
 
@@ -160,7 +175,7 @@ class SubjectPrerequisiteServiceTest {
         Subject b = subject(2L, "B");
         SubjectPrerequisite old = link(b, a);
 
-        assertThatThrownBy(() -> service.setPrerequisites(1L, request(2L)))
+        assertThatThrownBy(() -> service.replaceSubjectPrerequisites(1L, request(2L)))
                 .isInstanceOfSatisfying(PrerequisiteCycleException.class, exception -> assertThat(exception.getCycle())
                         .extracting(SubjectSimpleResponse::getSubjectCode)
                         .containsExactly("A", "B", "A"));
@@ -180,7 +195,7 @@ class SubjectPrerequisiteServiceTest {
         link(b, c);
         link(c, a);
 
-        assertThatThrownBy(() -> service.setPrerequisites(1L, request(2L)))
+        assertThatThrownBy(() -> service.replaceSubjectPrerequisites(1L, request(2L)))
                 .isInstanceOfSatisfying(PrerequisiteCycleException.class, exception -> assertThat(exception.getCycle())
                         .extracting(SubjectSimpleResponse::getSubjectCode)
                         .containsExactly("A", "B", "C", "A"));
@@ -201,7 +216,7 @@ class SubjectPrerequisiteServiceTest {
         link(c, d);
         stubSaving(a);
 
-        var response = service.setPrerequisites(1L, request(2L, 3L));
+        var response = service.replaceSubjectPrerequisites(1L, request(2L, 3L));
 
         assertThat(response.getPrerequisites())
                 .extracting(SubjectSimpleResponse::getId)
@@ -216,7 +231,7 @@ class SubjectPrerequisiteServiceTest {
         link(b, c);
         link(c, b);
 
-        assertThatThrownBy(() -> service.setPrerequisites(1L, request()))
+        assertThatThrownBy(() -> service.replaceSubjectPrerequisites(1L, request()))
                 .isInstanceOfSatisfying(PrerequisiteCycleException.class, exception -> assertThat(exception.getCycle())
                         .extracting(SubjectSimpleResponse::getSubjectCode)
                         .containsExactly("B", "C", "B"));
@@ -233,7 +248,7 @@ class SubjectPrerequisiteServiceTest {
         SubjectPrerequisite kept = link(b, a);
         stubSaving(a);
 
-        var response = service.setPrerequisites(1L, request());
+        var response = service.replaceSubjectPrerequisites(1L, request());
 
         assertThat(response.getPrerequisites()).isEmpty();
         assertThat(removed.isDeleted()).isTrue();
@@ -247,7 +262,7 @@ class SubjectPrerequisiteServiceTest {
         link(b, a).setDeleted(true);
         stubSaving(a);
 
-        var response = service.setPrerequisites(1L, request(2L));
+        var response = service.replaceSubjectPrerequisites(1L, request(2L));
 
         assertThat(response.getPrerequisites())
                 .extracting(SubjectSimpleResponse::getId)
@@ -263,7 +278,7 @@ class SubjectPrerequisiteServiceTest {
         SubjectPrerequisite duplicate = link(a, b);
         stubSaving(a);
 
-        var response = service.setPrerequisites(1L, request(2L));
+        var response = service.replaceSubjectPrerequisites(1L, request(2L));
 
         assertThat(response.getPrerequisites())
                 .extracting(SubjectSimpleResponse::getId)
@@ -285,7 +300,7 @@ class SubjectPrerequisiteServiceTest {
         link(deleted, a);
         stubSaving(a);
 
-        var response = service.setPrerequisites(1L, request(2L));
+        var response = service.replaceSubjectPrerequisites(1L, request(2L));
 
         assertThat(response.getPrerequisites())
                 .extracting(SubjectSimpleResponse::getId)
@@ -298,7 +313,7 @@ class SubjectPrerequisiteServiceTest {
         subject(1L, "A");
         subject(2L, "B").setStatus(SubjectStatus.INACTIVE);
 
-        assertThatThrownBy(() -> service.setPrerequisites(1L, request(2L)))
+        assertThatThrownBy(() -> service.replaceSubjectPrerequisites(1L, request(2L)))
                 .isInstanceOfSatisfying(BaseException.class, exception -> assertThat(exception.getErrorCode())
                         .isEqualTo(ErrorCode.PREREQUISITE_NOT_ACTIVE));
 
@@ -310,7 +325,7 @@ class SubjectPrerequisiteServiceTest {
     void rejectsInactiveTargetSubject() {
         subject(1L, "A").setStatus(SubjectStatus.INACTIVE);
 
-        assertThatThrownBy(() -> service.setPrerequisites(1L, request()))
+        assertThatThrownBy(() -> service.replaceSubjectPrerequisites(1L, request()))
                 .isInstanceOfSatisfying(BaseException.class, exception -> assertThat(exception.getErrorCode())
                         .isEqualTo(ErrorCode.SUBJECT_NOT_ACTIVE));
 
@@ -322,7 +337,7 @@ class SubjectPrerequisiteServiceTest {
     void rejectsMissingOrDeletedPrerequisite() {
         subject(1L, "A");
 
-        assertThatThrownBy(() -> service.setPrerequisites(1L, request(99L)))
+        assertThatThrownBy(() -> service.replaceSubjectPrerequisites(1L, request(99L)))
                 .isInstanceOfSatisfying(BaseException.class, exception -> assertThat(exception.getErrorCode())
                         .isEqualTo(ErrorCode.SUBJECT_NOT_FOUND));
 
@@ -332,7 +347,7 @@ class SubjectPrerequisiteServiceTest {
 
     @Test
     void rejectsMissingOrDeletedTargetSubject() {
-        assertThatThrownBy(() -> service.setPrerequisites(99L, request()))
+        assertThatThrownBy(() -> service.replaceSubjectPrerequisites(99L, request()))
                 .isInstanceOfSatisfying(BaseException.class, exception -> assertThat(exception.getErrorCode())
                         .isEqualTo(ErrorCode.SUBJECT_NOT_FOUND));
 
