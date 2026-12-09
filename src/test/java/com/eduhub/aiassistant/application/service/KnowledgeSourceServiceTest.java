@@ -5,10 +5,15 @@ import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 
 import com.eduhub.aiassistant.api.dto.request.UploadKnowledgeSourceRequest;
+import com.eduhub.aiassistant.api.dto.response.KnowledgeSourceResponse;
+import com.eduhub.aiassistant.api.dto.response.KnowledgeSourceUploadWarningResponse;
+import com.eduhub.aiassistant.api.dto.response.KnowledgeSourceUploadWarningResponse.SimilarSourceResponse;
 import com.eduhub.aiassistant.application.exception.AiAssistantException;
+import com.eduhub.aiassistant.application.exception.DuplicateKnowledgeSourceException;
 import com.eduhub.aiassistant.application.port.KnowledgeChunkPort;
 import com.eduhub.aiassistant.application.validation.AiAssistantRequestValidator;
 import com.eduhub.aiassistant.domain.enums.KnowledgeSourceStatus;
+import com.eduhub.aiassistant.domain.enums.KnowledgeSourceUploadWarningStatus;
 import com.eduhub.aiassistant.domain.model.KnowledgeSource;
 import com.eduhub.aiassistant.domain.repository.KnowledgeSourceRepository;
 import com.eduhub.aiassistant.infrastructure.config.AiRagProperties;
@@ -24,6 +29,7 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.security.oauth2.jwt.Jwt;
+import org.springframework.transaction.support.TransactionOperations;
 
 class KnowledgeSourceServiceTest {
     private static final ValidatorFactory VALIDATOR_FACTORY = Validation.buildDefaultValidatorFactory();
@@ -31,6 +37,7 @@ class KnowledgeSourceServiceTest {
     AiAccessService accessService = mock(AiAccessService.class);
     KnowledgeSourceRepository sources = mock(KnowledgeSourceRepository.class);
     KnowledgeChunkPort chunks = mock(KnowledgeChunkPort.class);
+    KnowledgeSourceSimilarityService similarityService = mock(KnowledgeSourceSimilarityService.class);
     AiRagProperties properties = new AiRagProperties();
     Clock clock = Clock.fixed(Instant.parse("2026-11-18T17:00:00Z"), ZoneId.of("Asia/Ho_Chi_Minh"));
     KnowledgeSourceService service = new KnowledgeSourceService(
@@ -39,7 +46,9 @@ class KnowledgeSourceServiceTest {
             chunks,
             properties,
             clock,
-            new AiAssistantRequestValidator(VALIDATOR_FACTORY.getValidator()));
+            new AiAssistantRequestValidator(VALIDATOR_FACTORY.getValidator()),
+            similarityService,
+            TransactionOperations.withoutTransaction());
     Jwt principal =
             Jwt.withTokenValue("token").header("alg", "HS256").subject("admin").build();
 
@@ -79,11 +88,49 @@ class KnowledgeSourceServiceTest {
         KnowledgeSource existing = KnowledgeSource.builder().title("Quy chế").build();
         existing.setId(8L);
         when(sources.findByFileHashAndDeletedFalse(anyString())).thenReturn(Optional.of(existing));
-        assertThatThrownBy(() -> service.upload(principal, uploadRequest()))
-                .isInstanceOfSatisfying(AiAssistantException.class, exception -> assertThat(exception.getErrorCode())
-                        .isEqualTo(ErrorCode.KNOWLEDGE_SOURCE_DUPLICATE));
+        var request = uploadRequest();
+        request.setConfirmSimilar(true);
+        assertThatThrownBy(() -> service.upload(principal, request))
+                .isInstanceOfSatisfying(DuplicateKnowledgeSourceException.class, exception -> {
+                    assertThat(exception.getErrorCode()).isEqualTo(ErrorCode.KNOWLEDGE_SOURCE_DUPLICATE);
+                    assertThat(exception.getDuplicateSource().id()).isEqualTo(8L);
+                });
         verify(sources, never()).saveAndFlush(any());
+        verifyNoInteractions(chunks, similarityService);
+    }
+
+    @Test
+    void similarUploadReturnsWarningBeforeWritingAndConfirmationCanReplaceSource() {
+        when(sources.findByFileHashAndDeletedFalse(anyString())).thenReturn(Optional.empty());
+        var effectiveDate = LocalDate.of(2026, 1, 1);
+        var matchingSource = new SimilarSourceResponse(8L, "Quy chế", "quy-che.txt", effectiveDate, 88, true);
+        when(similarityService.findSimilarSources(eq("quy-che.txt"), any(byte[].class)))
+                .thenReturn(List.of(matchingSource));
+        var request = uploadRequest();
+        assertThat(service.upload(principal, request))
+                .isInstanceOfSatisfying(KnowledgeSourceUploadWarningResponse.class, warning -> {
+                    assertThat(warning.status()).isEqualTo(KnowledgeSourceUploadWarningStatus.SIMILAR);
+                    assertThat(warning.similarSources()).containsExactly(matchingSource);
+                });
+        verify(sources, never()).saveAndFlush(any());
+        verify(sources, never()).storeOriginalFile(anyLong(), any());
         verifyNoInteractions(chunks);
+
+        request.setConfirmSimilar(true);
+        request.setPrevSourceId(8L);
+        var previous =
+                KnowledgeSource.builder().status(KnowledgeSourceStatus.ACTIVE).build();
+        previous.setId(8L);
+        when(sources.findForUpdate(8L)).thenReturn(Optional.of(previous));
+        when(sources.saveAndFlush(any())).thenAnswer(invocation -> {
+            KnowledgeSource source = invocation.getArgument(0);
+            source.setId(9L);
+            return source;
+        });
+        var uploaded = (KnowledgeSourceResponse) service.upload(principal, request);
+        assertThat(uploaded.prevSourceId()).isEqualTo(8L);
+        verify(sources).storeOriginalFile(eq(9L), any(byte[].class));
+        verify(similarityService).findSimilarSources(eq("quy-che.txt"), any(byte[].class));
     }
 
     @Test
@@ -94,7 +141,7 @@ class KnowledgeSourceServiceTest {
             source.setId(8L);
             return source;
         });
-        var response = service.upload(principal, uploadRequest());
+        var response = (KnowledgeSourceResponse) service.upload(principal, uploadRequest());
         assertThat(response.status()).isEqualTo(KnowledgeSourceStatus.PROCESSING);
         assertThat(response.uploadedBy()).isEqualTo(7L);
         assertThat(response.uploadedAt()).isEqualTo(LocalDateTime.of(2026, 11, 19, 0, 0));

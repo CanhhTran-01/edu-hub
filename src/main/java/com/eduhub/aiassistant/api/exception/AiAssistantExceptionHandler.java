@@ -5,17 +5,22 @@ import com.eduhub.aiassistant.api.controller.AiChatController;
 import com.eduhub.aiassistant.api.controller.AiChatSessionController;
 import com.eduhub.aiassistant.api.controller.AiGpaSimulationController;
 import com.eduhub.aiassistant.api.controller.KnowledgeSourceController;
+import com.eduhub.aiassistant.api.dto.response.KnowledgeSourceUploadWarningResponse;
 import com.eduhub.aiassistant.application.exception.AiAssistantException;
+import com.eduhub.aiassistant.application.exception.DuplicateKnowledgeSourceException;
+import com.eduhub.aiassistant.domain.enums.KnowledgeSourceUploadWarningStatus;
 import com.eduhub.shared.common.ApiResponse;
 import com.eduhub.shared.common.ApiResponseFactory;
 import com.eduhub.shared.common.FieldErrorDetail;
 import com.eduhub.shared.exception.ErrorCode;
 import jakarta.servlet.http.HttpServletRequest;
+import java.util.List;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.core.Ordered;
 import org.springframework.core.annotation.Order;
 import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.http.CacheControl;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
@@ -82,6 +87,26 @@ public class AiAssistantExceptionHandler {
                 .path(request.getRequestURI())
                 .errors(exception.getFieldErrors().isEmpty() ? null : exception.getFieldErrors())
                 .build());
+    }
+
+    @ExceptionHandler(DuplicateKnowledgeSourceException.class)
+    public ResponseEntity<ApiResponse<KnowledgeSourceUploadWarningResponse>> handleDuplicateKnowledgeSource(
+            DuplicateKnowledgeSourceException exception, HttpServletRequest request) {
+        var error = exception.getErrorCode();
+        return ResponseEntity.status(error.getHttpStatus())
+                .cacheControl(CacheControl.noStore())
+                .body(apiResponseFactory
+                        .<KnowledgeSourceUploadWarningResponse>builder()
+                        .success(false)
+                        .code(error.getCode())
+                        .message(error.getMessage())
+                        .path(request.getRequestURI())
+                        .errors(exception.getFieldErrors())
+                        .data(new KnowledgeSourceUploadWarningResponse(
+                                KnowledgeSourceUploadWarningStatus.DUPLICATE,
+                                exception.getDuplicateSource(),
+                                List.of()))
+                        .build());
     }
 
     @ExceptionHandler(MethodArgumentNotValidException.class)

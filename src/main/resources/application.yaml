@@ -208,5 +208,7 @@ eduhub:
       maximum-extracted-characters: 2000000
       maximum-chunks: 2000
       embedding-batch-size: 32
+      document-similarity-threshold: ${AI_DOCUMENT_SIMILARITY_THRESHOLD:0.65}
+      document-semantic-match-threshold: ${AI_DOCUMENT_SEMANTIC_MATCH_THRESHOLD:0.70}
       worker-delay-ms: 5000
       fallback-message: "Tôi không tìm thấy thông tin này trong tài liệu hiện có, vui lòng liên hệ phòng đào tạo."

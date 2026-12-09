@@ -28,4 +28,6 @@ public class UploadKnowledgeSourceRequest {
 
     @Positive
     private Long prevSourceId;
+
+    private boolean confirmSimilar;
 }

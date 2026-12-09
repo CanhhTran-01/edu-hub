@@ -4,10 +4,12 @@ import static com.eduhub.aiassistant.application.service.AdvisorToolService.ADVI
 
 import com.eduhub.aiassistant.application.port.KnowledgeChunkPort;
 import com.eduhub.aiassistant.infrastructure.config.AiRagProperties;
+import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.time.*;
 import java.util.*;
+import java.util.function.Consumer;
 import java.util.stream.Collectors;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -18,6 +20,7 @@ import org.springframework.core.NestedExceptionUtils;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.client.RestClientResponseException;
 
 /** Một bảng chunk chứa cả vector; điều kiện nguồn được đọc trực tiếp, không dùng bản sao status trong metadata. */
@@ -25,6 +28,18 @@ import org.springframework.web.client.RestClientResponseException;
 @RequiredArgsConstructor
 @Slf4j
 public class PgVectorKnowledgeChunkAdapter implements KnowledgeChunkPort {
+    private static final int COMPARISON_FETCH_SIZE = 64;
+    private static final String COMPARABLE_SOURCE_IDS =
+            """
+            select source.id
+            from knowledge_sources source join knowledge_chunks chunk on chunk.source_id = source.id
+            where not source.is_deleted and source.status in ('ACTIVE', 'INACTIVE')
+              and source.original_file is not null and source.embedding_model = ? and not chunk.is_deleted
+            group by source.id, source.embedding_model
+            having min(chunk.chunk_index) = 0 and max(chunk.chunk_index) = count(*) - 1
+              and bool_and(coalesce(chunk.embedding is not null and chunk.embedding_model = source.embedding_model
+                and vector_dims(chunk.embedding) = ? and chunk.token_count > 0 and vector_norm(chunk.embedding) > 0, false))
+            """;
     private static final String AVAILABLE_SOURCE =
             """
             source.status = 'ACTIVE' and not source.is_deleted and not chunk.is_deleted
@@ -53,16 +68,103 @@ public class PgVectorKnowledgeChunkAdapter implements KnowledgeChunkPort {
         }
     }
 
+    @Override
+    public boolean hasComparableSources() {
+        return Boolean.TRUE.equals(jdbcTemplate.queryForObject(
+                "select exists (" + COMPARABLE_SOURCE_IDS + ")",
+                Boolean.class,
+                properties.getEmbeddingModel(),
+                properties.getEmbeddingDimensions()));
+    }
+
+    @Override
+    public List<float[]> embedDocumentChunks(List<ChunkContent> chunks) {
+        List<float[]> embeddings = new ArrayList<>(chunks.size());
+        int batchSize = properties.getEmbeddingBatchSize();
+        for (int batchStart = 0; batchStart < chunks.size(); batchStart += batchSize) {
+            if (Thread.currentThread().isInterrupted()) throw new IllegalStateException("Tác vụ đã bị hủy");
+            int batchEnd = Math.min(chunks.size(), batchStart + batchSize);
+            embeddings.addAll(embedDocumentBatch(chunks.subList(batchStart, batchEnd)));
+        }
+        return embeddings;
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public void forEachComparableSource(Consumer<IndexedSource> compareSource) {
+        // Đọc qua cursor và chỉ gom một nguồn trong RAM, kể cả khi phải xét hết kho tài liệu.
+        jdbcTemplate.query(
+                connection -> {
+                    var statement = connection.prepareStatement(
+                            """
+                    with comparable_sources as (%s)
+                    select source.id, source.title, source.original_filename, source.effective_date,
+                        not exists (select 1 from knowledge_sources successor
+                         where successor.prev_source_id = source.id and not successor.is_deleted
+                           and successor.status in ('PROCESSING', 'ACTIVE', 'INACTIVE')) as can_replace,
+                        chunk.content, chunk.embedding::text as vector_text
+                    from comparable_sources
+                    join knowledge_sources source on source.id = comparable_sources.id
+                    join knowledge_chunks chunk on chunk.source_id = source.id and not chunk.is_deleted
+                    order by source.id, chunk.chunk_index
+                    """
+                                    .formatted(COMPARABLE_SOURCE_IDS));
+                    statement.setString(1, properties.getEmbeddingModel());
+                    statement.setInt(2, properties.getEmbeddingDimensions());
+                    statement.setFetchSize(COMPARISON_FETCH_SIZE);
+                    return statement;
+                },
+                records -> {
+                    compareIndexedSources(records, compareSource);
+                    return null;
+                });
+    }
+
+    private void compareIndexedSources(ResultSet records, Consumer<IndexedSource> compareSource) throws SQLException {
+        IndexedSource currentSource = null;
+        while (records.next()) {
+            long sourceId = records.getLong("id");
+            if (currentSource == null || currentSource.id() != sourceId) {
+                if (currentSource != null) compareSource.accept(currentSource);
+                currentSource = new IndexedSource(
+                        sourceId,
+                        records.getString("title"),
+                        records.getString("original_filename"),
+                        records.getObject("effective_date", LocalDate.class),
+                        records.getBoolean("can_replace"),
+                        new ArrayList<>());
+            }
+            currentSource
+                    .chunks()
+                    .add(new IndexedChunk(
+                            records.getString("content"), parseStoredVector(records.getString("vector_text"))));
+        }
+        if (currentSource != null) compareSource.accept(currentSource);
+    }
+
+    private float[] parseStoredVector(String vectorText) {
+        String[] components = vectorText.substring(1, vectorText.length() - 1).split(",");
+        float[] embedding = new float[components.length];
+        for (int index = 0; index < components.length; index++) {
+            embedding[index] = Float.parseFloat(components[index]);
+        }
+        return embedding;
+    }
+
     private List<float[]> embedChunkBatch(Long sourceId, int chunkOffset, List<ChunkContent> chunkBatch) {
         try {
-            String documentPrefix = properties.usesEmbeddingGemma() ? "title: none | text: " : "";
-            return embedTexts(chunkBatch.stream()
-                    .map(chunk -> documentPrefix + chunk.content())
-                    .toList());
+            return embedDocumentBatch(chunkBatch);
         } catch (RuntimeException exception) {
             logChunkBatchFailure(sourceId, "EMBEDDING", chunkOffset, chunkBatch.size(), exception);
             throw exception;
         }
+    }
+
+    private List<float[]> embedDocumentBatch(List<ChunkContent> chunkBatch) {
+        String documentPrefix = properties.usesEmbeddingGemma() ? "title: none | text: " : "";
+        return embedTexts(chunkBatch.stream()
+                .map(chunk -> documentPrefix + chunk.content())
+                .toList());
     }
 
     private List<Object[]> buildChunkBatchParameters(

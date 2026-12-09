@@ -10,6 +10,7 @@ import com.eduhub.aiassistant.api.dto.request.*;
 import com.eduhub.aiassistant.api.dto.response.*;
 import com.eduhub.aiassistant.api.exception.AiAssistantExceptionHandler;
 import com.eduhub.aiassistant.application.exception.AiAssistantException;
+import com.eduhub.aiassistant.application.exception.DuplicateKnowledgeSourceException;
 import com.eduhub.aiassistant.application.service.*;
 import com.eduhub.aiassistant.application.service.AdvisorChatExecution;
 import com.eduhub.aiassistant.application.service.AiAdvisorChatService;
@@ -18,6 +19,7 @@ import com.eduhub.aiassistant.application.service.KnowledgeSourceService;
 import com.eduhub.aiassistant.domain.enums.AdvisorRequestState;
 import com.eduhub.aiassistant.domain.enums.ChatMessageRole;
 import com.eduhub.aiassistant.domain.enums.KnowledgeSourceStatus;
+import com.eduhub.aiassistant.domain.enums.KnowledgeSourceUploadWarningStatus;
 import com.eduhub.aiassistant.infrastructure.adapter.AiTokenCounter;
 import com.eduhub.aiassistant.infrastructure.config.AiAdvisorProperties;
 import com.eduhub.shared.common.ApiResponseFactory;
@@ -42,6 +44,7 @@ import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationToken;
 import org.springframework.security.web.method.annotation.AuthenticationPrincipalArgumentResolver;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.request.MockMultipartHttpServletRequestBuilder;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
 class AiControllersTest {
@@ -106,6 +109,43 @@ class AiControllersTest {
         var request = ArgumentCaptor.forClass(UploadKnowledgeSourceRequest.class);
         verify(sources).upload(eq(principal), request.capture());
         assertThat(request.getValue().getEffectiveDate()).isEqualTo(LocalDate.of(2026, 1, 1));
+    }
+
+    @Test
+    void uploadReturnsStructuredSimilarityAndDuplicateOnTheSameEndpoint() throws Exception {
+        var effectiveDate = LocalDate.of(2026, 1, 1);
+        var candidate = new KnowledgeSourceUploadWarningResponse.SimilarSourceResponse(
+                8L, "Quy chế", "quy-che.txt", effectiveDate, 88, true);
+        var duplicate =
+                new KnowledgeSourceUploadWarningResponse.SourceResponse(8L, "Quy chế", "quy-che.txt", effectiveDate);
+        when(sources.upload(eq(principal), any()))
+                .thenReturn(new KnowledgeSourceUploadWarningResponse(
+                        KnowledgeSourceUploadWarningStatus.SIMILAR, null, List.of(candidate)))
+                .thenThrow(new DuplicateKnowledgeSourceException(duplicate));
+
+        mvc.perform(knowledgeUploadRequest())
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("SIMILAR"))
+                .andExpect(
+                        jsonPath("$.data.similarSources[0].similarityPercent").value(88))
+                .andExpect(jsonPath("$.data.similarSources[0].canReplace").value(true));
+        mvc.perform(knowledgeUploadRequest().param("confirmSimilar", "true"))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value(4607))
+                .andExpect(jsonPath("$.data.status").value("DUPLICATE"))
+                .andExpect(jsonPath("$.data.duplicateSource.id").value(8));
+        var requests = ArgumentCaptor.forClass(UploadKnowledgeSourceRequest.class);
+        verify(sources, times(2)).upload(eq(principal), requests.capture());
+        assertThat(requests.getAllValues())
+                .extracting(UploadKnowledgeSourceRequest::isConfirmSimilar)
+                .containsExactly(false, true);
+    }
+
+    private MockMultipartHttpServletRequestBuilder knowledgeUploadRequest() {
+        var request = multipart("/api/v1/ai/documents")
+                .file(new MockMultipartFile("file", "quy-che.txt", "text/plain", new byte[] {1}));
+        request.param("title", "Quy chế").param("documentType", "Quy chế").param("effectiveDate", "2026-01-01");
+        return request;
     }
 
     @Test

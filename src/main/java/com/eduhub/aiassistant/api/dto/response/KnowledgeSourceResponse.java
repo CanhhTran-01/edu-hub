@@ -18,4 +18,5 @@ public record KnowledgeSourceResponse(
         String errorMessage,
         String embeddingModel,
         String embeddingModelVersion,
-        long chunkCount) {}
+        long chunkCount)
+        implements KnowledgeSourceUploadResponse {}

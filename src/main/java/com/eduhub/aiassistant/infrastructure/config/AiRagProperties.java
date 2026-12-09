@@ -28,6 +28,14 @@ public class AiRagProperties {
     @DecimalMax("1.0")
     private double similarityThreshold = 0.70;
 
+    @DecimalMin("0.0")
+    @DecimalMax("1.0")
+    private double documentSimilarityThreshold = 0.65;
+
+    @DecimalMin("0.0")
+    @DecimalMax("1.0")
+    private double documentSemanticMatchThreshold = 0.70;
+
     @Min(100)
     @Max(2000)
     private int chunkSize = 800;

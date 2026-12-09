@@ -5,6 +5,8 @@ import com.eduhub.aiassistant.api.dto.request.SearchKnowledgeSourcesRequest;
 import com.eduhub.aiassistant.api.dto.request.UploadKnowledgeSourceRequest;
 import com.eduhub.aiassistant.api.dto.response.KnowledgeSourceDownloadResponse;
 import com.eduhub.aiassistant.api.dto.response.KnowledgeSourceResponse;
+import com.eduhub.aiassistant.api.dto.response.KnowledgeSourceUploadResponse;
+import com.eduhub.aiassistant.api.dto.response.KnowledgeSourceUploadWarningResponse;
 import com.eduhub.aiassistant.application.service.KnowledgeSourceService;
 import com.eduhub.shared.common.ApiResponse;
 import com.eduhub.shared.common.ApiResponseFactory;
@@ -33,11 +35,15 @@ public class KnowledgeSourceController {
     private final KnowledgeSourceService sourceService;
 
     @PostMapping(consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
-    @ResponseStatus(HttpStatus.ACCEPTED)
-    public ApiResponse<KnowledgeSourceResponse> upload(
+    public ResponseEntity<ApiResponse<KnowledgeSourceUploadResponse>> upload(
             @AuthenticationPrincipal Jwt authenticatedJwt,
             @Valid @ModelAttribute UploadKnowledgeSourceRequest request) {
-        return apiResponseFactory.success(sourceService.upload(authenticatedJwt, request));
+        var upload = sourceService.upload(authenticatedJwt, request);
+        HttpStatus status =
+                upload instanceof KnowledgeSourceUploadWarningResponse ? HttpStatus.OK : HttpStatus.ACCEPTED;
+        return ResponseEntity.status(status)
+                .cacheControl(CacheControl.noStore())
+                .body(apiResponseFactory.success(upload));
     }
 
     @GetMapping

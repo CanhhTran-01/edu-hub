@@ -4,11 +4,16 @@ import com.eduhub.aiassistant.api.dto.request.SearchKnowledgeSourcesRequest;
 import com.eduhub.aiassistant.api.dto.request.UploadKnowledgeSourceRequest;
 import com.eduhub.aiassistant.api.dto.response.KnowledgeSourceDownloadResponse;
 import com.eduhub.aiassistant.api.dto.response.KnowledgeSourceResponse;
+import com.eduhub.aiassistant.api.dto.response.KnowledgeSourceUploadResponse;
+import com.eduhub.aiassistant.api.dto.response.KnowledgeSourceUploadWarningResponse;
+import com.eduhub.aiassistant.api.dto.response.KnowledgeSourceUploadWarningResponse.SourceResponse;
 import com.eduhub.aiassistant.application.exception.AiAssistantException;
+import com.eduhub.aiassistant.application.exception.DuplicateKnowledgeSourceException;
 import com.eduhub.aiassistant.application.port.KnowledgeChunkPort;
 import com.eduhub.aiassistant.application.specification.KnowledgeSourceSpecification;
 import com.eduhub.aiassistant.application.validation.AiAssistantRequestValidator;
 import com.eduhub.aiassistant.domain.enums.KnowledgeSourceStatus;
+import com.eduhub.aiassistant.domain.enums.KnowledgeSourceUploadWarningStatus;
 import com.eduhub.aiassistant.domain.model.KnowledgeSource;
 import com.eduhub.aiassistant.domain.repository.KnowledgeSourceRepository;
 import com.eduhub.aiassistant.infrastructure.config.AiRagProperties;
@@ -20,11 +25,13 @@ import java.time.*;
 import java.util.*;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.domain.*;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionOperations;
 import org.springframework.web.multipart.MultipartFile;
 
 /** Quản trị nguồn; trạng thái PROCESSING lưu trong DB đồng thời là công việc chờ worker nhận sau commit. */
@@ -38,21 +45,41 @@ public class KnowledgeSourceService {
     private final AiRagProperties properties;
     private final Clock clock;
     private final AiAssistantRequestValidator requestValidator;
+    private final KnowledgeSourceSimilarityService similarityService;
+    private final TransactionOperations uploadTransaction;
 
-    @Transactional
-    public KnowledgeSourceResponse upload(Jwt principal, UploadKnowledgeSourceRequest request) {
+    public KnowledgeSourceUploadResponse upload(Jwt principal, UploadKnowledgeSourceRequest request) {
         Long actorId = accessService.requireAcademicAdmin(principal).getId();
         requestValidator.validateRequest(request);
         validateUploadFile(request.getFile());
         validateSourceEffectivePeriod(request.getEffectiveDate(), request.getExpiryDate());
         byte[] originalFile = readOriginalFile(request.getFile());
         String fileHash = hashFile(originalFile);
-        sourceRepository.findByFileHashAndDeletedFalse(fileHash).ifPresent(existingSource -> {
-            throw new AiAssistantException(
-                    ErrorCode.KNOWLEDGE_SOURCE_DUPLICATE,
-                    "file",
-                    "Tệp đã tồn tại ở nguồn #" + existingSource.getId() + ": " + existingSource.getTitle());
-        });
+        rejectDuplicateFile(fileHash);
+
+        // Tính tương đồng ngoài transaction ghi. Cảnh báo kết thúc request trước khi tạo nguồn.
+        if (!request.isConfirmSimilar()) {
+            var similarSources = similarityService.findSimilarSources(
+                    Objects.requireNonNull(request.getFile().getOriginalFilename()).trim(), originalFile);
+            if (!similarSources.isEmpty()) {
+                rejectDuplicateFile(fileHash);
+                return new KnowledgeSourceUploadWarningResponse(
+                        KnowledgeSourceUploadWarningStatus.SIMILAR, null, similarSources);
+            }
+        }
+        try {
+            return uploadTransaction.execute(
+                    transaction -> storeAcceptedUpload(actorId, request, fileHash, originalFile));
+        } catch (DataIntegrityViolationException exception) {
+            // Sau rollback có thể đọc nguồn đã thắng ở ràng buộc hash khi hai lượt upload đến cùng lúc.
+            rejectDuplicateFile(fileHash);
+            throw exception;
+        }
+    }
+
+    private KnowledgeSourceResponse storeAcceptedUpload(
+            Long actorId, UploadKnowledgeSourceRequest request, String fileHash, byte[] originalFile) {
+        rejectDuplicateFile(fileHash);
         if (request.getPrevSourceId() != null) lockAndValidatePredecessorForUpload(request.getPrevSourceId());
         // PROCESSING và tệp gốc cùng transaction; worker chỉ nhìn thấy nguồn sau commit.
         KnowledgeSource source = saveProcessingSource(actorId, request, fileHash, originalFile);
@@ -215,6 +242,16 @@ public class KnowledgeSourceService {
         if (file.getSize() > properties.getMaxFileSize().toBytes()) {
             throw new AiAssistantException(ErrorCode.AI_DOCUMENT_TOO_LARGE);
         }
+    }
+
+    private void rejectDuplicateFile(String fileHash) {
+        sourceRepository.findByFileHashAndDeletedFalse(fileHash).ifPresent(existingSource -> {
+            throw new DuplicateKnowledgeSourceException(new SourceResponse(
+                    existingSource.getId(),
+                    existingSource.getTitle(),
+                    existingSource.getOriginalFilename(),
+                    existingSource.getEffectiveDate()));
+        });
     }
 
     private void validateSourceEffectivePeriod(LocalDate effectiveDate, LocalDate expiryDate) {

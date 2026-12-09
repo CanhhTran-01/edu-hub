@@ -3,9 +3,16 @@ package com.eduhub.aiassistant.application.port;
 import java.time.LocalDate;
 import java.util.List;
 import java.util.Set;
+import java.util.function.Consumer;
 
 public interface KnowledgeChunkPort {
     void storeChunks(Long sourceId, String processingToken, List<ChunkContent> chunks);
+
+    boolean hasComparableSources();
+
+    List<float[]> embedDocumentChunks(List<ChunkContent> chunks);
+
+    void forEachComparableSource(Consumer<IndexedSource> compareSource);
 
     List<RetrievedChunk> findRelevantChunks(String question, LocalDate onDate);
 
@@ -20,6 +27,16 @@ public interface KnowledgeChunkPort {
     boolean hasCompleteIndex(Long sourceId);
 
     record ChunkContent(String content, Integer pageNumber, int tokenCount) {}
+
+    record IndexedSource(
+            Long id,
+            String title,
+            String originalFilename,
+            LocalDate effectiveDate,
+            boolean canReplace,
+            List<IndexedChunk> chunks) {}
+
+    record IndexedChunk(String content, float[] embedding) {}
 
     record RetrievedChunk(
             Long chunkId,
