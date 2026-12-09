@@ -32,11 +32,7 @@ public record StudentRegistrationPageResponse(
             List<RegistrationClassResponse> classes) {}
 
     public record RegistrationClassResponse(
-            Long moduleClassId,
-            String moduleClassCode,
-            String lecturerName,
-            int remainingSeats,
-            Long enrollmentId) {}
+            Long moduleClassId, String moduleClassCode, String lecturerName, int remainingSeats, Long enrollmentId) {}
 
     public record RegisteredClassResponse(
             Long enrollmentId,

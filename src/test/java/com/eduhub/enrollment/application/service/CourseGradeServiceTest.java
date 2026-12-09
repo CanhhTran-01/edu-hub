@@ -26,6 +26,8 @@ import com.eduhub.scheduling.application.facade.SchedulingFacade;
 import com.eduhub.scheduling.domain.enums.ModuleClassStatus;
 import com.eduhub.shared.common.FieldErrorDetail;
 import com.eduhub.shared.exception.ErrorCode;
+import jakarta.validation.Validation;
+import jakarta.validation.ValidatorFactory;
 import java.math.BigDecimal;
 import java.time.*;
 import java.util.*;
@@ -39,6 +41,8 @@ import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.SimpleTransactionStatus;
 
 class CourseGradeServiceTest {
+    private static final ValidatorFactory VALIDATOR_FACTORY = Validation.buildDefaultValidatorFactory();
+
     private final EnrollmentRepository repository = mock(EnrollmentRepository.class);
     private final IdentityFacade identity = mock(IdentityFacade.class);
     private final PeopleFacade.Enrollment students = mock(PeopleFacade.Enrollment.class);
@@ -49,7 +53,15 @@ class CourseGradeServiceTest {
     private final Clock clock = Clock.fixed(Instant.parse("2026-11-23T03:00:00Z"), ZoneId.of("Asia/Ho_Chi_Minh"));
     private final LocalDateTime currentBusinessTime = LocalDateTime.now(clock);
     private final CourseGradeService service = new CourseGradeService(
-            repository, identity, students, scheduling, spreadsheet, settings, transactions, clock);
+            repository,
+            identity,
+            students,
+            scheduling,
+            spreadsheet,
+            settings,
+            transactions,
+            clock,
+            VALIDATOR_FACTORY.getValidator());
     private final Jwt principal = Jwt.withTokenValue("token")
             .header("alg", "HS256")
             .subject("academic-admin")
@@ -59,6 +71,11 @@ class CourseGradeServiceTest {
             new ModuleClassGradingResponse(100L, "MC_100", 7L, "HK_1_2026_2027", 70L, ModuleClassStatus.COMPLETED);
     private final Enrollment firstEnrollment = enrollment(10L, 1L);
     private final Enrollment secondEnrollment = enrollment(11L, 2L);
+
+    @AfterAll
+    static void closeValidatorFactory() {
+        VALIDATOR_FACTORY.close();
+    }
 
     @BeforeEach
     void setup() {
@@ -87,6 +104,35 @@ class CourseGradeServiceTest {
                 band("7", "B", "3"),
                 band("8.5", "A", "3.8"),
                 band("9", "A+", "4")));
+    }
+
+    @Test
+    void reportsPaginationErrorsBeforeTheFirstInvalidOptionalFilter() {
+        var request = new SearchCourseGradesRequest();
+        request.setPage(-1);
+        request.setSize(101);
+        request.setSemesterId(0L);
+        request.setSubjectId(-1L);
+        request.setModuleClassId(0L);
+
+        assertThatThrownBy(() -> service.findCourseGrades(principal, request))
+                .isInstanceOfSatisfying(EnrollmentException.class, exception -> {
+                    assertThat(exception.getErrorCode()).isEqualTo(ErrorCode.VALIDATION_ERROR);
+                    assertThat(exception.getErrors())
+                            .extracting(FieldErrorDetail::getField)
+                            .containsExactly("page", "size");
+                });
+
+        request.setPage(0);
+        request.setSize(100);
+        assertThatThrownBy(() -> service.findCourseGrades(principal, request))
+                .isInstanceOfSatisfying(EnrollmentException.class, exception -> {
+                    assertThat(exception.getErrorCode()).isEqualTo(ErrorCode.VALIDATION_ERROR);
+                    assertThat(exception.getErrors())
+                            .extracting(FieldErrorDetail::getField)
+                            .containsExactly("semesterId");
+                });
+        verifyNoInteractions(repository, students);
     }
 
     @Test
@@ -362,7 +408,15 @@ class CourseGradeServiceTest {
         when(advancingClock.instant())
                 .thenReturn(clock.instant(), clock.instant().plusSeconds(1));
         var serviceWithAdvancingClock = new CourseGradeService(
-                repository, identity, students, scheduling, spreadsheet, settings, transactions, advancingClock);
+                repository,
+                identity,
+                students,
+                scheduling,
+                spreadsheet,
+                settings,
+                transactions,
+                advancingClock,
+                VALIDATOR_FACTORY.getValidator());
         assertError(
                 () -> serviceWithAdvancingClock.updateCourseGrade(principal, 10L, request("7")),
                 ErrorCode.GRADE_LOCKED);

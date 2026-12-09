@@ -22,6 +22,7 @@ import com.eduhub.scheduling.application.facade.SchedulingFacade;
 import com.eduhub.scheduling.domain.enums.ModuleClassStatus;
 import com.eduhub.shared.common.FieldErrorDetail;
 import com.eduhub.shared.exception.ErrorCode;
+import jakarta.validation.Validator;
 import java.math.BigDecimal;
 import java.time.Clock;
 import java.time.LocalDateTime;
@@ -42,7 +43,6 @@ import org.springframework.transaction.support.TransactionTemplate;
 @RequiredArgsConstructor
 @Slf4j
 public class ProcessScoreService {
-    private static final int MAX_STUDENTS_PER_REQUEST = 1000;
     private static final Set<EnrollmentStatus> GRADABLE_STATUSES = Set.of(EnrollmentStatus.REGISTERED);
     private final EnrollmentRepository enrollmentRepository;
     private final IdentityFacade identityFacade;
@@ -52,6 +52,7 @@ public class ProcessScoreService {
     private final ProcessScoreSpreadsheet spreadsheet;
     private final PlatformTransactionManager transactionManager;
     private final Clock clock;
+    private final Validator requestValidator;
 
     private record GradingActor(Long userId, Long lecturerId) {}
 
@@ -86,17 +87,13 @@ public class ProcessScoreService {
         return new TransactionTemplate(transactionManager).execute(status -> {
             var actor = requireLecturer(principal);
             var moduleClass = requireAssignedClass(actor, moduleClassId, true);
-            if (request == null
-                    || request.getStudents() == null
-                    || request.getStudents().isEmpty()
-                    || request.getStudents().size() > MAX_STUDENTS_PER_REQUEST)
-                throw invalidScores("students", "Phải chọn từ 1 đến 1000 lượt học để cập nhật");
+            requireValidProcessScoreBatch(request);
 
             var roster = loadRoster(moduleClassId);
             roster.toStudentResponses();
 
-            var changes = collectRequestedChanges(request, roster);
-            applyChanges(changes);
+            var changes = collectRequestedScoreChanges(request.getStudents(), roster);
+            applyProcessScoreChanges(changes);
             return new ProcessScoreRosterResponse(moduleClass, roster.toStudentResponses());
         });
     }
@@ -105,13 +102,13 @@ public class ProcessScoreService {
             Jwt principal, Long moduleClassId, ImportProcessScoresRequest request) {
         // Chặn người không phụ trách trước khi đọc tệp; sau parse vẫn xác thực và khóa/check lại trong transaction ghi.
         var initialRoster = findScores(principal, moduleClassId);
-        var imported = spreadsheet.read(request == null ? null : request.file(), initialRoster.moduleClass());
+        var importedScores = spreadsheet.read(request == null ? null : request.file(), initialRoster.moduleClass());
         return new TransactionTemplate(transactionManager).execute(status -> {
             var actor = requireLecturer(principal);
             var moduleClass = requireAssignedClass(actor, moduleClassId, true);
             var roster = loadRoster(moduleClassId);
-            var changes = collectImportedChanges(imported, roster);
-            applyChanges(changes);
+            var changes = collectImportedScoreChanges(importedScores, roster);
+            applyProcessScoreChanges(changes);
             return new ProcessScoreRosterResponse(moduleClass, roster.toStudentResponses());
         });
     }
@@ -157,7 +154,7 @@ public class ProcessScoreService {
         return new GradingRoster(enrollments, profiles);
     }
 
-    private void validateValues(
+    private void collectScoreValueErrors(
             BigDecimal firstScore, BigDecimal secondScore, String note, String prefix, List<FieldErrorDetail> errors) {
         if (!ProcessScorePolicy.isValidComponentScore(firstScore))
             errors.add(new FieldErrorDetail(
@@ -169,7 +166,7 @@ public class ProcessScoreService {
             errors.add(new FieldErrorDetail(prefix + ".note", "Ghi chú tối đa 500 ký tự"));
     }
 
-    private void applyChanges(List<ProcessScoreChange> changes) {
+    private void applyProcessScoreChanges(List<ProcessScoreChange> changes) {
         var currentBusinessTime = LocalDateTime.now(clock);
         // Kiểm tra cả lô trước khi sửa; trạng thái khóa không phụ thuộc scheduler hoặc thời điểm tải giao diện.
         for (var change : changes) {
@@ -192,11 +189,17 @@ public class ProcessScoreService {
         enrollmentRepository.flush();
     }
 
-    private EnrollmentException invalidScores(String field, String message) {
-        return new EnrollmentException(ErrorCode.INVALID_SCORE, List.of(new FieldErrorDetail(field, message)));
+    private void requireValidProcessScoreBatch(UpdateProcessScoresRequest request) {
+        // Kiểm tra sau phân công để giữ thứ tự báo lỗi, trước khi tải danh sách lượt học của lớp.
+        if (request == null || !requestValidator.validate(request).isEmpty()) {
+            throw new EnrollmentException(
+                    ErrorCode.INVALID_SCORE,
+                    List.of(new FieldErrorDetail("students", "Phải chọn từ 1 đến 1000 lượt học để cập nhật")));
+        }
     }
 
-    private List<ProcessScoreChange> collectRequestedChanges(UpdateProcessScoresRequest request, GradingRoster roster) {
+    private List<ProcessScoreChange> collectRequestedScoreChanges(
+            List<UpdateProcessScoreRequest> studentRequests, GradingRoster roster) {
         var enrollmentsById =
                 roster.enrollments().stream().collect(Collectors.toMap(Enrollment::getId, Function.identity()));
         List<FieldErrorDetail> errors = new ArrayList<>();
@@ -204,8 +207,8 @@ public class ProcessScoreService {
         Set<Long> requestedEnrollmentIds = new HashSet<>();
 
         // Kiểm tra toàn bộ yêu cầu trước khi chạm vào entity đang quản lý, kể cả khi một dòng đã sai.
-        for (int studentIndex = 0; studentIndex < request.getStudents().size(); studentIndex++) {
-            var studentRequest = request.getStudents().get(studentIndex);
+        for (int studentIndex = 0; studentIndex < studentRequests.size(); studentIndex++) {
+            var studentRequest = studentRequests.get(studentIndex);
             String prefix = "students[" + studentIndex + "]";
             if (studentRequest == null) {
                 errors.add(new FieldErrorDetail(prefix, "Dòng cập nhật không được null"));
@@ -218,19 +221,19 @@ public class ProcessScoreService {
                         prefix + ".enrollmentId", "Lượt học không thuộc danh sách REGISTERED của lớp"));
             if (enrollmentId != null && !requestedEnrollmentIds.add(enrollmentId))
                 errors.add(new FieldErrorDetail(prefix + ".enrollmentId", "Một lượt học chỉ được xuất hiện một lần"));
-            validateValues(
+            collectScoreValueErrors(
                     studentRequest.getComponentScore1(),
                     studentRequest.getComponentScore2(),
                     studentRequest.getNote(),
                     prefix,
                     errors);
-            if (enrollment != null) changes.add(toRequestedChange(enrollment, studentRequest));
+            if (enrollment != null) changes.add(mergeRequestedScoreFields(enrollment, studentRequest));
         }
         if (!errors.isEmpty()) throw new EnrollmentException(ErrorCode.INVALID_SCORE, errors);
         return changes;
     }
 
-    private List<ProcessScoreChange> collectImportedChanges(
+    private List<ProcessScoreChange> collectImportedScoreChanges(
             ProcessScoreSpreadsheet.ImportedProcessScores imported, GradingRoster roster) {
         // Ghép với điểm cũ sau khi đã khóa lớp; ghi chú trống trong file luôn giữ nguyên ghi chú đã lưu.
         var studentsByCode = roster.toStudentResponses().stream()
@@ -248,7 +251,7 @@ public class ProcessScoreService {
                         new FieldErrorDetail(prefix + ".studentCode", "MSSV không thuộc danh sách REGISTERED của lớp"));
             if (importedStudent.studentCode() != null && !requestedStudentCodes.add(importedStudent.studentCode()))
                 errors.add(new FieldErrorDetail(prefix + ".studentCode", "MSSV bị lặp trong tệp"));
-            validateValues(
+            collectScoreValueErrors(
                     importedStudent.componentScore1(),
                     importedStudent.componentScore2(),
                     importedStudent.note(),
@@ -269,7 +272,8 @@ public class ProcessScoreService {
         return changes;
     }
 
-    private ProcessScoreChange toRequestedChange(Enrollment enrollment, UpdateProcessScoreRequest studentRequest) {
+    private ProcessScoreChange mergeRequestedScoreFields(
+            Enrollment enrollment, UpdateProcessScoreRequest studentRequest) {
         // Bỏ field giữ giá trị cũ, null chỉ xóa field có cờ hiện diện; không gộp hai trường hợp này.
         return new ProcessScoreChange(
                 enrollment,

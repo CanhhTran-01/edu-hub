@@ -102,8 +102,8 @@ class EnrollmentControllerTest {
                 5L, "HP000005", "Cơ sở dữ liệu", 3, SubjectType.REQUIRED, true, List.of(), List.of(neededClass));
         var advanceSubject = new RegistrationSubjectResponse(
                 6L, "HP000006", "Khai phá dữ liệu", 3, SubjectType.ELECTIVE, true, List.of(), List.of(advanceClass));
-        var registeredClass = new RegisteredClassResponse(
-                90L, 5L, "HP000005", "Cơ sở dữ liệu", 100L, "LHP100", 3, "Nguyễn Văn An");
+        var registeredClass =
+                new RegisteredClassResponse(90L, 5L, "HP000005", "Cơ sở dữ liệu", 100L, "LHP100", 3, "Nguyễn Văn An");
         when(service.findRegistrationPage(any()))
                 .thenReturn(new StudentRegistrationPageResponse(
                         RegistrationPeriodStatus.OPEN,
@@ -120,10 +120,14 @@ class EnrollmentControllerTest {
 
         mvc.perform(get("/api/v1/students/me/registration"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.neededSubjects[0].classes[0].moduleClassId").value(100))
-                .andExpect(jsonPath("$.data.neededSubjects[0].classes[0].schedules").doesNotHaveJsonPath())
-                .andExpect(jsonPath("$.data.advanceSubjects[0].classes[0].moduleClassId").value(101))
-                .andExpect(jsonPath("$.data.advanceSubjects[0].classes[0].schedules").doesNotHaveJsonPath())
+                .andExpect(jsonPath("$.data.neededSubjects[0].classes[0].moduleClassId")
+                        .value(100))
+                .andExpect(jsonPath("$.data.neededSubjects[0].classes[0].schedules")
+                        .doesNotHaveJsonPath())
+                .andExpect(jsonPath("$.data.advanceSubjects[0].classes[0].moduleClassId")
+                        .value(101))
+                .andExpect(jsonPath("$.data.advanceSubjects[0].classes[0].schedules")
+                        .doesNotHaveJsonPath())
                 .andExpect(jsonPath("$.data.enrollments[0].lecturerName").value("Nguyễn Văn An"))
                 .andExpect(jsonPath("$.data.enrollments[0].schedules").doesNotHaveJsonPath());
     }
@@ -143,7 +147,8 @@ class EnrollmentControllerTest {
         var moduleClass = new ScheduleOptionClassResponse(100L, "LHP100", 0, List.of(firstSession, secondSession));
         var neededSubject = new ScheduleOptionSubjectResponse(5L, "HP000005", "Cơ sở dữ liệu", 3, List.of(moduleClass));
         when(service.findRegistrationScheduleOptions(any()))
-                .thenReturn(new StudentRegistrationScheduleOptionsResponse(7L, 12, 25, List.of(neededSubject), List.of()));
+                .thenReturn(
+                        new StudentRegistrationScheduleOptionsResponse(7L, 12, 25, List.of(neededSubject), List.of()));
 
         mvc.perform(get("/api/v1/students/me/registration/schedule-options"))
                 .andExpect(status().isOk())
@@ -151,9 +156,12 @@ class EnrollmentControllerTest {
                 .andExpect(jsonPath("$.data.semesterId").value(7))
                 .andExpect(jsonPath("$.data.minimumCredits").value(12))
                 .andExpect(jsonPath("$.data.maximumCredits").value(25))
-                .andExpect(jsonPath("$.data.neededSubjects[0].classes[0].remainingSeats").value(0))
-                .andExpect(jsonPath("$.data.neededSubjects[0].classes[0].schedules[0].dayOfWeek").value(2))
-                .andExpect(jsonPath("$.data.neededSubjects[0].classes[0].schedules[1].lessonOrderEnd").value(9))
+                .andExpect(jsonPath("$.data.neededSubjects[0].classes[0].remainingSeats")
+                        .value(0))
+                .andExpect(jsonPath("$.data.neededSubjects[0].classes[0].schedules[0].dayOfWeek")
+                        .value(2))
+                .andExpect(jsonPath("$.data.neededSubjects[0].classes[0].schedules[1].lessonOrderEnd")
+                        .value(9))
                 .andExpect(jsonPath("$.data.advanceSubjects").isEmpty());
     }
 
@@ -169,7 +177,7 @@ class EnrollmentControllerTest {
 
     @Test
     void keepsBusinessDetailsForMissingPrerequisites() throws Exception {
-        when(service.register(any(), any()))
+        when(service.registerModuleClass(any(), any()))
                 .thenThrow(new EnrollmentException(
                         ErrorCode.PREREQUISITE_NOT_MET,
                         List.of(new FieldErrorDetail("prerequisites[4]", "Chưa đạt CS4"))));

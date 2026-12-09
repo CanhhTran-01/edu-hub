@@ -27,11 +27,13 @@ import com.eduhub.shared.common.FieldErrorDetail;
 import com.eduhub.shared.common.PageResponse;
 import com.eduhub.shared.exception.ErrorCode;
 import com.eduhub.shared.mapper.PageMapper;
+import jakarta.validation.Validator;
 import java.math.BigDecimal;
 import java.time.*;
 import java.util.*;
 import java.util.function.Function;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
 import org.springframework.security.oauth2.jwt.Jwt;
@@ -44,7 +46,6 @@ import org.springframework.transaction.support.TransactionTemplate;
 @Service
 @lombok.RequiredArgsConstructor
 public class CourseGradeService {
-    private static final int MAX_PAGE_SIZE = 100;
     private static final Set<EnrollmentStatus> VISIBLE_STATUSES =
             Set.of(EnrollmentStatus.REGISTERED, EnrollmentStatus.COMPLETED, EnrollmentStatus.FAILED);
     private final EnrollmentRepository enrollmentRepository;
@@ -55,6 +56,7 @@ public class CourseGradeService {
     private final CourseGradeSettings settings;
     private final PlatformTransactionManager transactionManager;
     private final Clock clock;
+    private final Validator requestValidator;
 
     private record GradeRoster(List<Enrollment> enrollments, Map<Long, StudentRosterProfileResponse> profilesById) {}
 
@@ -65,7 +67,7 @@ public class CourseGradeService {
     public PageResponse<CourseGradeResponse> findCourseGrades(Jwt principal, SearchCourseGradesRequest request) {
         return readTransaction().execute(transaction -> {
             requireAcademicAdmin(principal);
-            validateSearchRequest(request);
+            requireValidCourseGradeSearch(request);
             Set<Long> studentIds =
                     request.getKeyword() == null || request.getKeyword().isBlank()
                             ? null
@@ -84,30 +86,34 @@ public class CourseGradeService {
         return new TransactionTemplate(transactionManager).execute(transaction -> {
             requireAcademicAdmin(principal);
             requirePositiveId(enrollmentId, "enrollmentId");
-            // Chỉ đọc trước khi chờ khóa để không giữ điểm cũ trong persistence context.
-            Long moduleClassId = enrollmentRepository
-                    .findModuleClassIdByEnrollmentId(enrollmentId)
-                    .orElseThrow(() -> new EnrollmentException(ErrorCode.ENROLLMENT_NOT_FOUND));
-            requireGradableClass(moduleClassId, true);
-            var enrollment = enrollmentRepository
-                    .findByIdAndDeletedFalse(enrollmentId)
-                    .orElseThrow(() -> new EnrollmentException(ErrorCode.ENROLLMENT_NOT_FOUND));
-            if (!enrollment.getModuleClassId().equals(moduleClassId)
-                    || !VISIBLE_STATUSES.contains(enrollment.getStatus()))
-                throw new EnrollmentException(ErrorCode.ENROLLMENT_NOT_FOUND);
+            Enrollment enrollment = loadEnrollmentAfterLockingGradableClass(enrollmentId);
             var currentBusinessTime = LocalDateTime.now(clock);
             List<FieldErrorDetail> errors = new ArrayList<>();
             BigDecimal examScore = request == null ? null : request.getFinalExamScore();
-            validateChange(enrollment, examScore, "", currentBusinessTime, errors);
+            collectCourseGradeChangeErrors(enrollment, examScore, "", currentBusinessTime, errors);
             if (enrollment.isGradeLocked(currentBusinessTime))
                 throw new EnrollmentException(ErrorCode.GRADE_LOCKED, errors);
             if (!errors.isEmpty()) throw new EnrollmentException(ErrorCode.INVALID_SCORE, errors);
             var profilesById = loadProfiles(List.of(enrollment));
             var grade = CourseGradePolicy.calculateGrade(
                     enrollment.getProcessScore(), Objects.requireNonNull(examScore), requireConfiguredGradeScale());
-            applyChanges(List.of(new GradeChange(enrollment, examScore, grade)));
+            applyCourseGradeChanges(List.of(new GradeChange(enrollment, examScore, grade)));
             return toResponse(enrollment, profilesById.get(enrollment.getStudentId()), LocalDateTime.now(clock));
         });
+    }
+
+    private Enrollment loadEnrollmentAfterLockingGradableClass(Long enrollmentId) {
+        // Chỉ đọc trước khi chờ khóa để không giữ điểm cũ trong persistence context.
+        Long moduleClassId = enrollmentRepository
+                .findModuleClassIdByEnrollmentId(enrollmentId)
+                .orElseThrow(() -> new EnrollmentException(ErrorCode.ENROLLMENT_NOT_FOUND));
+        requireGradableClass(moduleClassId, true);
+        var enrollment = enrollmentRepository
+                .findByIdAndDeletedFalse(enrollmentId)
+                .orElseThrow(() -> new EnrollmentException(ErrorCode.ENROLLMENT_NOT_FOUND));
+        if (!enrollment.getModuleClassId().equals(moduleClassId) || !VISIBLE_STATUSES.contains(enrollment.getStatus()))
+            throw new EnrollmentException(ErrorCode.ENROLLMENT_NOT_FOUND);
+        return enrollment;
     }
 
     public byte[] createTemplate(Jwt principal, Long moduleClassId) {
@@ -135,26 +141,15 @@ public class CourseGradeService {
             requireAcademicAdmin(principal);
             return requireGradableClass(moduleClassId, false);
         });
-        var imported = spreadsheet.read(request == null ? null : request.file(), initialClass);
+        var importedGrades = spreadsheet.read(request == null ? null : request.file(), initialClass);
         return new TransactionTemplate(transactionManager).execute(transaction -> {
             requireAcademicAdmin(principal);
             var moduleClass = requireGradableClass(moduleClassId, true);
-            if (!moduleClass.moduleClassCode().equals(initialClass.moduleClassCode())
-                    || !moduleClass.semesterCode().equals(initialClass.semesterCode()))
-                throw new EnrollmentException(
-                        ErrorCode.COURSE_GRADE_IMPORT_INVALID,
-                        List.of(new FieldErrorDetail("file", "Lớp hoặc kỳ đã thay đổi khi đọc tệp; hãy tải lại mẫu")));
+            requireUnchangedImportClass(initialClass, moduleClass);
             var roster = loadRoster(moduleClassId);
-            var requestedScores = collectImportedScores(roster, imported);
-            var gradeScale = requireConfiguredGradeScale();
-            var changes = requestedScores.entrySet().stream()
-                    .map(entry -> new GradeChange(
-                            entry.getKey(),
-                            entry.getValue(),
-                            CourseGradePolicy.calculateGrade(
-                                    entry.getKey().getProcessScore(), entry.getValue(), gradeScale)))
-                    .toList();
-            applyChanges(changes);
+            var examScoresByEnrollment = collectImportedExamScores(roster, importedGrades);
+            var changes = calculateImportedGradeChanges(examScoresByEnrollment);
+            applyCourseGradeChanges(changes);
             var responseBusinessTime = LocalDateTime.now(clock);
             return changes.stream()
                     .map(change -> toResponse(
@@ -165,6 +160,27 @@ public class CourseGradeService {
                             .thenComparing(CourseGradeResponse::enrollmentId))
                     .toList();
         });
+    }
+
+    private void requireUnchangedImportClass(
+            ModuleClassGradingResponse initialClass, ModuleClassGradingResponse lockedClass) {
+        if (!lockedClass.moduleClassCode().equals(initialClass.moduleClassCode())
+                || !lockedClass.semesterCode().equals(initialClass.semesterCode())) {
+            throw new EnrollmentException(
+                    ErrorCode.COURSE_GRADE_IMPORT_INVALID,
+                    List.of(new FieldErrorDetail("file", "Lớp hoặc kỳ đã thay đổi khi đọc tệp; hãy tải lại mẫu")));
+        }
+    }
+
+    private List<GradeChange> calculateImportedGradeChanges(Map<Enrollment, BigDecimal> examScoresByEnrollment) {
+        var gradeScale = requireConfiguredGradeScale();
+        return examScoresByEnrollment.entrySet().stream()
+                .map(entry -> new GradeChange(
+                        entry.getKey(),
+                        entry.getValue(),
+                        CourseGradePolicy.calculateGrade(
+                                entry.getKey().getProcessScore(), entry.getValue(), gradeScale)))
+                .toList();
     }
 
     private void requireAcademicAdmin(Jwt principal) {
@@ -205,7 +221,7 @@ public class CourseGradeService {
         return profilesById;
     }
 
-    private void validateChange(
+    private void collectCourseGradeChangeErrors(
             Enrollment enrollment,
             BigDecimal examScore,
             String prefix,
@@ -223,7 +239,7 @@ public class CourseGradeService {
             throw new EnrollmentException(ErrorCode.ENROLLMENT_DATA_INCOMPLETE);
     }
 
-    private void applyChanges(List<GradeChange> changes) {
+    private void applyCourseGradeChanges(List<GradeChange> changes) {
         var currentBusinessTime = LocalDateTime.now(clock);
         // Có thể vừa hết hạn trong lúc tải hồ sơ/kiểm tra tệp; kiểm tra lại cả lô trước lần sửa entity đầu tiên.
         for (var change : changes) {
@@ -321,16 +337,27 @@ public class CourseGradeService {
         }
     }
 
-    private void validateSearchRequest(SearchCourseGradesRequest request) {
+    private void requireValidCourseGradeSearch(SearchCourseGradesRequest request) {
         if (request == null) throw new EnrollmentException(ErrorCode.VALIDATION_ERROR);
-        List<FieldErrorDetail> errors = new ArrayList<>();
-        if (request.getPage() < 0) errors.add(new FieldErrorDetail("page", "page phải không âm"));
-        if (request.getSize() < 1 || request.getSize() > MAX_PAGE_SIZE)
-            errors.add(new FieldErrorDetail("size", "size phải từ 1 đến 100"));
-        if (!errors.isEmpty()) throw new EnrollmentException(ErrorCode.VALIDATION_ERROR, errors);
-        if (request.getSemesterId() != null) requirePositiveId(request.getSemesterId(), "semesterId");
-        if (request.getSubjectId() != null) requirePositiveId(request.getSubjectId(), "subjectId");
-        if (request.getModuleClassId() != null) requirePositiveId(request.getModuleClassId(), "moduleClassId");
+        var violations = requestValidator.validate(request);
+        if (violations.isEmpty()) return;
+
+        var messagesByField = violations.stream()
+                .collect(Collectors.toMap(
+                        violation -> violation.getPropertyPath().toString(), violation -> violation.getMessage()));
+        // Giữ thứ tự lỗi hiện có: trả các lỗi phân trang trước, sau đó mới xét lỗi ID đầu tiên.
+        List<FieldErrorDetail> errors = Stream.of("page", "size")
+                .filter(messagesByField::containsKey)
+                .map(field -> new FieldErrorDetail(field, messagesByField.get(field)))
+                .toList();
+        if (errors.isEmpty()) {
+            errors = Stream.of("semesterId", "subjectId", "moduleClassId")
+                    .filter(messagesByField::containsKey)
+                    .map(field -> new FieldErrorDetail(field, messagesByField.get(field)))
+                    .limit(1)
+                    .toList();
+        }
+        throw new EnrollmentException(ErrorCode.VALIDATION_ERROR, errors);
     }
 
     private void requirePositiveId(Long identifier, String field) {
@@ -339,7 +366,7 @@ public class CourseGradeService {
                     ErrorCode.VALIDATION_ERROR, List.of(new FieldErrorDetail(field, "ID phải là số nguyên dương")));
     }
 
-    private Map<Enrollment, BigDecimal> collectImportedScores(
+    private Map<Enrollment, BigDecimal> collectImportedExamScores(
             GradeRoster roster, CourseGradeSpreadsheet.ImportedCourseGrades imported) {
         Map<String, List<Enrollment>> enrollmentsByStudentCode = roster.enrollments().stream()
                 .collect(Collectors.groupingBy(enrollment ->
@@ -347,7 +374,7 @@ public class CourseGradeService {
         var currentBusinessTime = LocalDateTime.now(clock);
         List<FieldErrorDetail> errors = new ArrayList<>(imported.errors());
         Set<String> requestedStudentCodes = new HashSet<>();
-        Map<Enrollment, BigDecimal> requestedScores = new LinkedHashMap<>();
+        Map<Enrollment, BigDecimal> examScoresByEnrollment = new LinkedHashMap<>();
         // Kiểm tra mọi dòng trước khi sửa entity; thứ tự file không quyết định lượt học được cập nhật.
         for (var importedStudent : imported.students()) {
             String prefix = "rows[" + importedStudent.rowNumber() + "].";
@@ -365,10 +392,11 @@ public class CourseGradeService {
                 continue;
             }
             var enrollment = matches.getFirst();
-            validateChange(enrollment, importedStudent.finalExamScore(), prefix, currentBusinessTime, errors);
-            requestedScores.put(enrollment, importedStudent.finalExamScore());
+            collectCourseGradeChangeErrors(
+                    enrollment, importedStudent.finalExamScore(), prefix, currentBusinessTime, errors);
+            examScoresByEnrollment.put(enrollment, importedStudent.finalExamScore());
         }
         if (!errors.isEmpty()) throw new EnrollmentException(ErrorCode.COURSE_GRADE_IMPORT_INVALID, errors);
-        return requestedScores;
+        return examScoresByEnrollment;
     }
 }

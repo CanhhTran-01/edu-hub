@@ -41,20 +41,20 @@ public class EnrollmentController {
     }
 
     @GetMapping("/semesters/{semesterId}/registration")
-    public ApiResponse<EnrollmentRegistrationOptionsResponse> findOptions(
+    public ApiResponse<EnrollmentRegistrationOptionsResponse> findSemesterRegistrationOptions(
             @AuthenticationPrincipal Jwt principal, @PathVariable Long semesterId) {
-        return apiResponseFactory.success(enrollmentService.findOptions(principal, semesterId));
+        return apiResponseFactory.success(enrollmentService.findSemesterRegistrationOptions(principal, semesterId));
     }
 
     @PostMapping("/enrollments")
-    public ApiResponse<EnrollmentRegistrationResponse> register(
+    public ApiResponse<EnrollmentRegistrationResponse> registerModuleClass(
             @AuthenticationPrincipal Jwt principal, @Valid @RequestBody RegisterModuleClassRequest request) {
-        return apiResponseFactory.success(enrollmentService.register(principal, request));
+        return apiResponseFactory.success(enrollmentService.registerModuleClass(principal, request));
     }
 
     @PostMapping("/enrollments/{enrollmentId}/drop")
-    public ApiResponse<EnrollmentRegistrationResponse> drop(
+    public ApiResponse<EnrollmentRegistrationResponse> dropEnrollment(
             @AuthenticationPrincipal Jwt principal, @PathVariable Long enrollmentId) {
-        return apiResponseFactory.success(enrollmentService.drop(principal, enrollmentId));
+        return apiResponseFactory.success(enrollmentService.dropEnrollment(principal, enrollmentId));
     }
 }

@@ -24,9 +24,12 @@ import com.eduhub.scheduling.application.facade.SchedulingFacade;
 import com.eduhub.scheduling.domain.enums.ModuleClassStatus;
 import com.eduhub.shared.common.FieldErrorDetail;
 import com.eduhub.shared.exception.ErrorCode;
+import jakarta.validation.Validation;
+import jakarta.validation.ValidatorFactory;
 import java.math.BigDecimal;
 import java.time.*;
 import java.util.*;
+import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -37,6 +40,8 @@ import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.SimpleTransactionStatus;
 
 class ProcessScoreServiceTest {
+    private static final ValidatorFactory VALIDATOR_FACTORY = Validation.buildDefaultValidatorFactory();
+
     private final EnrollmentRepository repository = mock(EnrollmentRepository.class);
     private final IdentityFacade identity = mock(IdentityFacade.class);
     private final PeopleFacade.Scheduling lecturers = mock(PeopleFacade.Scheduling.class);
@@ -46,7 +51,15 @@ class ProcessScoreServiceTest {
     private final PlatformTransactionManager transactions = mock(PlatformTransactionManager.class);
     private final Clock clock = Clock.fixed(Instant.parse("2026-11-16T03:00:00Z"), ZoneId.of("Asia/Ho_Chi_Minh"));
     private final ProcessScoreService service = new ProcessScoreService(
-            repository, identity, lecturers, students, scheduling, spreadsheet, transactions, clock);
+            repository,
+            identity,
+            lecturers,
+            students,
+            scheduling,
+            spreadsheet,
+            transactions,
+            clock,
+            VALIDATOR_FACTORY.getValidator());
     private final Jwt principal = Jwt.withTokenValue("token")
             .header("alg", "HS256")
             .subject("lecturer")
@@ -54,6 +67,11 @@ class ProcessScoreServiceTest {
             .build();
     private final Enrollment firstEnrollment = enrollment(10L, 1L);
     private final Enrollment secondEnrollment = enrollment(11L, 2L);
+
+    @AfterAll
+    static void closeValidatorFactory() {
+        VALIDATOR_FACTORY.close();
+    }
 
     @BeforeEach
     void setup() {
@@ -70,6 +88,23 @@ class ProcessScoreServiceTest {
                 .thenReturn(List.of(
                         new StudentRosterProfileResponse(1L, "00001", "Nguyễn Văn Một"),
                         new StudentRosterProfileResponse(2L, "00002", "Nguyễn Văn Hai")));
+    }
+
+    @Test
+    void rejectsMissingEmptyAndOversizedBatchesAfterClassCheckAndBeforeLoadingTheRoster() {
+        var oversizedBatch = new UpdateProcessScoresRequest();
+        oversizedBatch.setStudents(Collections.nCopies(1001, patch(10L)));
+        for (var invalidBatch : List.of(new UpdateProcessScoresRequest(), batch(), oversizedBatch)) {
+            assertThatThrownBy(() -> service.updateScores(principal, 100L, invalidBatch))
+                    .isInstanceOfSatisfying(EnrollmentException.class, exception -> {
+                        assertThat(exception.getErrorCode()).isEqualTo(ErrorCode.INVALID_SCORE);
+                        assertThat(exception.getErrors())
+                                .extracting(FieldErrorDetail::getField)
+                                .containsExactly("students");
+                    });
+        }
+        verify(scheduling, times(3)).lockModuleClassForGrading(100L);
+        verifyNoInteractions(repository, students);
     }
 
     @Test

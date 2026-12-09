@@ -42,6 +42,7 @@ import com.eduhub.shared.common.FieldErrorDetail;
 import com.eduhub.shared.exception.ErrorCode;
 import com.eduhub.shared.systemconfig.api.dto.response.SystemConfigSnapshotResponse;
 import com.eduhub.shared.systemconfig.application.service.SystemConfigService;
+import jakarta.validation.Validator;
 import java.time.*;
 import java.util.*;
 import java.util.regex.Pattern;
@@ -56,7 +57,7 @@ import org.springframework.transaction.annotation.Transactional;
 @RequiredArgsConstructor
 @Slf4j
 public class EnrollmentApplicationService {
-    private static final Pattern SEMESTER_CODE = Pattern.compile("^HK_([1-9][0-9]*)_([0-9]{4})_([0-9]{4})$");
+    private static final Pattern SEMESTER_CODE = Pattern.compile("^HK_?([1-9][0-9]*)_([0-9]{4})_([0-9]{4})$");
     private final EnrollmentRepository enrollmentRepository;
     private final IdentityFacade identityFacade;
     private final PeopleFacade.Enrollment peopleFacade;
@@ -66,6 +67,7 @@ public class EnrollmentApplicationService {
     private final EnrollmentRegistrationSettings settings;
     private final SystemConfigService systemConfigService;
     private final Clock clock;
+    private final Validator requestValidator;
 
     @Transactional
     public StudentRegistrationPageResponse findRegistrationPage(Jwt principal) {
@@ -99,24 +101,13 @@ public class EnrollmentApplicationService {
                 : findRegistrationSubjectOptions(student, semester, history);
         Map<Long, Long> enrollmentIdsByClassId = status == RegistrationPeriodStatus.CLOSED
                 ? Map.of()
-                : semesterEnrollments.stream().collect(Collectors.toMap(Enrollment::getModuleClassId, Enrollment::getId));
+                : semesterEnrollments.stream()
+                        .collect(Collectors.toMap(Enrollment::getModuleClassId, Enrollment::getId));
 
-        // Tra theo ID lớp đã đăng ký để lấy được giảng viên kể cả khi lớp nằm ngoài hai nhóm gợi ý.
-        var lecturerNamesByClassId = schedulingFacade.findLecturerNamesByModuleClassIds(
-                semesterEnrollments.stream().map(Enrollment::getModuleClassId).collect(Collectors.toSet()));
-        var enrollments = semesterEnrollments.stream()
-                .map(enrollment -> new RegisteredClassResponse(
-                        enrollment.getId(),
-                        enrollment.getSubjectId(),
-                        enrollment.getSubjectCode(),
-                        enrollment.getSubjectName(),
-                        enrollment.getModuleClassId(),
-                        enrollment.getModuleClassCode(),
-                        enrollment.getCredits(),
-                        lecturerNamesByClassId.get(enrollment.getModuleClassId())))
-                .toList();
+        List<RegisteredClassResponse> registeredClasses = loadRegisteredClassResponses(semesterEnrollments);
         var creditConfiguration = systemConfigService.getSnapshot();
-        int registeredCredits = semesterEnrollments.stream().mapToInt(Enrollment::getCredits).sum();
+        int registeredCredits =
+                semesterEnrollments.stream().mapToInt(Enrollment::getCredits).sum();
         return new StudentRegistrationPageResponse(
                 status,
                 new RegistrationSemesterResponse(
@@ -135,7 +126,24 @@ public class EnrollmentApplicationService {
                 subjectOptions.advanceSubjects().stream()
                         .map(subject -> toRegistrationSubjectResponse(subject, enrollmentIdsByClassId))
                         .toList(),
-                enrollments);
+                registeredClasses);
+    }
+
+    private List<RegisteredClassResponse> loadRegisteredClassResponses(List<Enrollment> semesterEnrollments) {
+        // Tra theo ID lớp đã đăng ký để lấy được giảng viên kể cả khi lớp nằm ngoài hai nhóm gợi ý.
+        var lecturerNamesByClassId = schedulingFacade.findLecturerNamesByModuleClassIds(
+                semesterEnrollments.stream().map(Enrollment::getModuleClassId).collect(Collectors.toSet()));
+        return semesterEnrollments.stream()
+                .map(enrollment -> new RegisteredClassResponse(
+                        enrollment.getId(),
+                        enrollment.getSubjectId(),
+                        enrollment.getSubjectCode(),
+                        enrollment.getSubjectName(),
+                        enrollment.getModuleClassId(),
+                        enrollment.getModuleClassCode(),
+                        enrollment.getCredits(),
+                        lecturerNamesByClassId.get(enrollment.getModuleClassId())))
+                .toList();
     }
 
     @Transactional
@@ -159,8 +167,12 @@ public class EnrollmentApplicationService {
                 semester.getId(),
                 creditConfiguration.getInteger(ENROLLMENT_MINIMUM_CREDITS),
                 creditConfiguration.getInteger(ENROLLMENT_MAXIMUM_CREDITS),
-                subjectOptions.neededSubjects().stream().map(this::toScheduleOptionSubjectResponse).toList(),
-                subjectOptions.advanceSubjects().stream().map(this::toScheduleOptionSubjectResponse).toList());
+                subjectOptions.neededSubjects().stream()
+                        .map(this::toScheduleOptionSubjectResponse)
+                        .toList(),
+                subjectOptions.advanceSubjects().stream()
+                        .map(this::toScheduleOptionSubjectResponse)
+                        .toList());
     }
 
     private RegistrationSubjectOptions findRegistrationSubjectOptions(
@@ -279,7 +291,7 @@ public class EnrollmentApplicationService {
     }
 
     @Transactional
-    public EnrollmentRegistrationOptionsResponse findOptions(Jwt principal, Long semesterId) {
+    public EnrollmentRegistrationOptionsResponse findSemesterRegistrationOptions(Jwt principal, Long semesterId) {
 
         // TODO: giai đoạn này chỉ là đăng ký môn lần đầu. Học lại và học cải thiện là nghiệp vụ riêng, làm sau.
 
@@ -329,38 +341,33 @@ public class EnrollmentApplicationService {
     }
 
     @Transactional
-    public EnrollmentRegistrationResponse register(Jwt principal, RegisterModuleClassRequest request) {
+    public EnrollmentRegistrationResponse registerModuleClass(Jwt principal, RegisterModuleClassRequest request) {
         Long userId = requireCurrentUser(principal);
         var creditConfiguration = systemConfigService.getSnapshot();
-
-        if (request == null || request.getModuleClassId() == null || request.getModuleClassId() <= 0)
-            throw new EnrollmentException(ErrorCode.VALIDATION_ERROR);
-
-        Long semesterId = schedulingFacade.findSemesterIdByModuleClassId(request.getModuleClassId());
+        Long moduleClassId = requireRequestedModuleClassId(request);
+        Long semesterId = schedulingFacade.findSemesterIdByModuleClassId(moduleClassId);
 
         // Không tải Student/ModuleClass trước khi chờ khóa: kỳ (đọc) → sinh viên → lớp → môn.
         var semester = schedulingFacade.lockSemester(semesterId);
         requireRegistrationWindow(semester);
         var student = peopleFacade.lockStudentByUserId(userId);
         requireEligibleStudent(student);
-        var moduleClass = schedulingFacade.lockModuleClass(request.getModuleClassId());
+        var moduleClass = schedulingFacade.lockModuleClass(moduleClassId);
         requireOpenClass(moduleClass, semesterId);
 
         var history = enrollmentRepository.findAllByStudentIdOrderByRegisteredAtAscIdAsc(student.studentId());
-        var existing = history.stream()
+        var existingRegistration = history.stream()
                 .filter(EnrollmentRegistrationPolicy::isActiveRegistration)
                 .filter(enrollment -> enrollment.getModuleClassId().equals(moduleClass.getId()))
                 .findFirst();
-        if (existing.isPresent()) return registrationResponse(existing.get(), student, history, creditConfiguration);
+        if (existingRegistration.isPresent()) {
+            return registrationResponse(existingRegistration.get(), student, history, creditConfiguration);
+        }
         var semesterKey = parseSemesterCode(semester.getSemesterCode());
         var subject = requireAvailableSubject(student, moduleClass, semesterKey, history);
         requireConflictFreeSchedule(moduleClass, history);
 
-        int registeredCredits = EnrollmentRegistrationPolicy.registeredCredits(history, semesterId);
-        EnrollmentRegistrationPolicy.requireWithinCreditLimit(
-                registeredCredits, subject.getCredits(), creditConfiguration.getInteger(ENROLLMENT_MAXIMUM_CREDITS));
-        if (moduleClass.getCurrentSize() >= moduleClass.getMaxCapacity())
-            throw new EnrollmentException(ErrorCode.CAPACITY_FULL);
+        requireCreditsAndAvailableSeat(moduleClass, subject, history, creditConfiguration);
 
         // Chờ khóa lớp hoặc môn có thể qua ngày đóng đăng ký.
         requireRegistrationWindow(semester);
@@ -383,8 +390,28 @@ public class EnrollmentApplicationService {
         return registrationResponse(enrollment, student, updatedHistory, creditConfiguration);
     }
 
+    private Long requireRequestedModuleClassId(RegisterModuleClassRequest request) {
+        if (request == null || !requestValidator.validate(request).isEmpty()) {
+            throw new EnrollmentException(ErrorCode.VALIDATION_ERROR);
+        }
+        return request.getModuleClassId();
+    }
+
+    private void requireCreditsAndAvailableSeat(
+            ModuleClassResponse moduleClass,
+            SubjectResponse subject,
+            List<Enrollment> history,
+            SystemConfigSnapshotResponse creditConfiguration) {
+        int registeredCredits = EnrollmentRegistrationPolicy.registeredCredits(history, moduleClass.getSemesterId());
+        EnrollmentRegistrationPolicy.requireWithinCreditLimit(
+                registeredCredits, subject.getCredits(), creditConfiguration.getInteger(ENROLLMENT_MAXIMUM_CREDITS));
+        if (moduleClass.getCurrentSize() >= moduleClass.getMaxCapacity()) {
+            throw new EnrollmentException(ErrorCode.CAPACITY_FULL);
+        }
+    }
+
     @Transactional
-    public EnrollmentRegistrationResponse drop(Jwt principal, Long enrollmentId) {
+    public EnrollmentRegistrationResponse dropEnrollment(Jwt principal, Long enrollmentId) {
         Long userId = requireCurrentUser(principal);
         var creditConfiguration = systemConfigService.getSnapshot();
 

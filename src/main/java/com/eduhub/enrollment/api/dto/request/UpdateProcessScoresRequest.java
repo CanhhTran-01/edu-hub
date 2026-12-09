@@ -4,6 +4,8 @@ import com.eduhub.enrollment.application.exception.EnrollmentException;
 import com.eduhub.shared.common.FieldErrorDetail;
 import com.eduhub.shared.exception.ErrorCode;
 import com.fasterxml.jackson.annotation.JsonAnySetter;
+import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Size;
 import java.util.List;
 import lombok.Getter;
 import lombok.Setter;
@@ -11,6 +13,8 @@ import lombok.Setter;
 @Getter
 @Setter
 public class UpdateProcessScoresRequest {
+    @NotNull
+    @Size(min = 1, max = 1000)
     private List<UpdateProcessScoreRequest> students;
 
     @JsonAnySetter

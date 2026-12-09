@@ -36,16 +36,22 @@ import com.eduhub.shared.exception.ErrorCode;
 import com.eduhub.shared.systemconfig.SystemConfigTestData;
 import com.eduhub.shared.systemconfig.application.service.SystemConfigService;
 import com.eduhub.shared.systemconfig.domain.enums.SystemConfigKey;
+import jakarta.validation.Validation;
+import jakarta.validation.ValidatorFactory;
 import java.time.*;
 import java.util.*;
 import org.junit.jupiter.api.*;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.*;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.security.oauth2.jwt.Jwt;
 
 @ExtendWith(MockitoExtension.class)
 class EnrollmentApplicationServiceTest {
+    private static final ValidatorFactory VALIDATOR_FACTORY = Validation.buildDefaultValidatorFactory();
+
     @Mock
     EnrollmentRepository enrollmentRepository;
 
@@ -86,12 +92,29 @@ class EnrollmentApplicationServiceTest {
                 schedulingFacade,
                 settings,
                 systemConfigService,
-                clock);
+                clock,
+                VALIDATOR_FACTORY.getValidator());
+    }
+
+    @AfterAll
+    static void closeValidatorFactory() {
+        VALIDATOR_FACTORY.close();
     }
 
     @Test
     void rejectsMissingPrincipalBeforeAnyDataAccess() {
-        assertError(() -> service.register(null, request()), ErrorCode.UNAUTHENTICATED);
+        assertError(() -> service.registerModuleClass(null, request()), ErrorCode.UNAUTHENTICATED);
+        verifyNoInteractions(enrollmentRepository, peopleFacade, schedulingFacade);
+    }
+
+    @Test
+    void validatesProgrammaticallyCreatedRegistrationRequestsBeforeLookingUpTheClass() {
+        authenticate();
+        assertError(() -> service.registerModuleClass(principal, null), ErrorCode.VALIDATION_ERROR);
+        var invalidRequest = new RegisterModuleClassRequest();
+        assertError(() -> service.registerModuleClass(principal, invalidRequest), ErrorCode.VALIDATION_ERROR);
+        invalidRequest.setModuleClassId(0L);
+        assertError(() -> service.registerModuleClass(principal, invalidRequest), ErrorCode.VALIDATION_ERROR);
         verifyNoInteractions(enrollmentRepository, peopleFacade, schedulingFacade);
     }
 
@@ -172,12 +195,13 @@ class EnrollmentApplicationServiceTest {
         verify(schedulingFacade, never()).findOpenClasses(anyLong(), anySet());
     }
 
-    @Test
-    void groupsPublishedSubjectsForRegistrationPageAndScheduleOptions() {
+    @ParameterizedTest
+    @ValueSource(strings = {"HK2_2026_2027", "HK_2_2026_2027"})
+    void groupsPublishedSubjectsForRegistrationPageAndScheduleOptions(String semesterCode) {
         authenticate();
         when(peopleFacade.findStudentByUserId(1L)).thenReturn(student);
         var selectedSemester = semester();
-        selectedSemester.setSemesterCode("HK_2_2026_2027");
+        selectedSemester.setSemesterCode(semesterCode);
         when(schedulingFacade.findLatestSemesterForRegistrationPage(LocalDate.of(2026, 9, 1)))
                 .thenReturn(Optional.of(selectedSemester));
         when(curriculumCatalog.findCurriculum(1L, 2L, TrainingType.CHINH_QUY))
@@ -255,11 +279,13 @@ class EnrollmentApplicationServiceTest {
         assertThat(scheduleOptions.advanceSubjects())
                 .extracting(ScheduleOptionSubjectResponse::subjectId)
                 .containsExactly(7L);
-        assertThat(scheduleOptions.neededSubjects().getFirst().classes()).singleElement().satisfies(moduleClass -> {
-            assertThat(moduleClass.moduleClassId()).isEqualTo(100L);
-            assertThat(moduleClass.remainingSeats()).isZero();
-            assertThat(moduleClass.schedules()).containsExactlyElementsOf(scheduledClass.getSchedules());
-        });
+        assertThat(scheduleOptions.neededSubjects().getFirst().classes())
+                .singleElement()
+                .satisfies(moduleClass -> {
+                    assertThat(moduleClass.moduleClassId()).isEqualTo(100L);
+                    assertThat(moduleClass.remainingSeats()).isZero();
+                    assertThat(moduleClass.schedules()).containsExactlyElementsOf(scheduledClass.getSchedules());
+                });
         verify(schedulingFacade, never()).reserveSeat(anyLong());
     }
 
@@ -268,7 +294,8 @@ class EnrollmentApplicationServiceTest {
         prepareRegistrationBeforeSubjectRules(List.of(), 3);
 
         assertError(
-                () -> service.register(principal, request()), ErrorCode.ENROLLMENT_SUBJECT_OUTSIDE_REGISTRATION_PLAN);
+                () -> service.registerModuleClass(principal, request()),
+                ErrorCode.ENROLLMENT_SUBJECT_OUTSIDE_REGISTRATION_PLAN);
 
         verifyNoInteractions(curriculumRegistration);
         verify(schedulingFacade, never()).reserveSeat(anyLong());
@@ -282,7 +309,7 @@ class EnrollmentApplicationServiceTest {
             enrollment.setId(90L);
             return enrollment;
         });
-        var response = service.register(principal, request());
+        var response = service.registerModuleClass(principal, request());
         assertThat(response.registeredCredits()).isEqualTo(3);
         assertThat(response.warnings()).hasSize(1);
         assertThat(response.enrollment().getStatus()).isEqualTo("REGISTERED");
@@ -313,7 +340,8 @@ class EnrollmentApplicationServiceTest {
         var existing = enrollment(EnrollmentStatus.REGISTERED, 100L, 5L, 3);
         when(enrollmentRepository.findAllByStudentIdOrderByRegisteredAtAscIdAsc(10L))
                 .thenReturn(List.of(existing));
-        assertThat(service.register(principal, request()).registeredCredits()).isEqualTo(3);
+        assertThat(service.registerModuleClass(principal, request()).registeredCredits())
+                .isEqualTo(3);
         verify(schedulingFacade, never()).reserveSeat(anyLong());
         verify(enrollmentRepository, never()).saveAndFlush(any());
     }
@@ -321,14 +349,14 @@ class EnrollmentApplicationServiceTest {
     @Test
     void rejectsAnotherClassOfTheSameSubject() {
         prepareRegistrationBeforeSubjectRules(List.of(enrollment(EnrollmentStatus.REGISTERED, 101L, 5L, 3)));
-        assertError(() -> service.register(principal, request()), ErrorCode.ALREADY_ENROLLED);
+        assertError(() -> service.registerModuleClass(principal, request()), ErrorCode.ALREADY_ENROLLED);
         verify(schedulingFacade, never()).reserveSeat(anyLong());
     }
 
     @Test
     void rejectsPreviouslyPassedSubjectAndKeepsHistory() {
         prepareRegistrationBeforeSubjectRules(List.of(enrollment(EnrollmentStatus.COMPLETED, 90L, 5L, 2)));
-        assertError(() -> service.register(principal, request()), ErrorCode.ENROLLMENT_SUBJECT_COMPLETED);
+        assertError(() -> service.registerModuleClass(principal, request()), ErrorCode.ENROLLMENT_SUBJECT_COMPLETED);
         verify(enrollmentRepository, never()).saveAndFlush(any());
     }
 
@@ -336,7 +364,9 @@ class EnrollmentApplicationServiceTest {
     void retakeUsesThreeCreditsRatherThanTwoFromFailedAttempt() {
         prepareRegistration(List.of(enrollment(EnrollmentStatus.FAILED, 90L, 5L, 2)));
         when(enrollmentRepository.saveAndFlush(any())).thenAnswer(invocation -> invocation.getArgument(0));
-        assertThat(service.register(principal, request()).enrollment().getCredits())
+        assertThat(service.registerModuleClass(principal, request())
+                        .enrollment()
+                        .getCredits())
                 .isEqualTo(3);
     }
 
@@ -350,7 +380,7 @@ class EnrollmentApplicationServiceTest {
                 .subjectName("Môn trước")
                 .build()));
         when(curriculumRegistration.requireRegistrationSubjects(Set.of(5L))).thenReturn(List.of(subject));
-        assertThatThrownBy(() -> service.register(principal, request()))
+        assertThatThrownBy(() -> service.registerModuleClass(principal, request()))
                 .isInstanceOfSatisfying(EnrollmentException.class, exception -> {
                     assertThat(exception.getErrorCode()).isEqualTo(ErrorCode.PREREQUISITE_NOT_MET);
                     assertThat(exception.getErrors()).singleElement().satisfies(error -> assertThat(error.getMessage())
@@ -366,14 +396,15 @@ class EnrollmentApplicationServiceTest {
                 .thenReturn(SystemConfigTestData.snapshot(Map.of(
                         SystemConfigKey.ENROLLMENT_MINIMUM_CREDITS, "0",
                         SystemConfigKey.ENROLLMENT_MAXIMUM_CREDITS, "20")));
-        assertError(() -> service.register(principal, request()), ErrorCode.ENROLLMENT_CREDIT_LIMIT_EXCEEDED);
+        assertError(
+                () -> service.registerModuleClass(principal, request()), ErrorCode.ENROLLMENT_CREDIT_LIMIT_EXCEEDED);
         verify(schedulingFacade, never()).reserveSeat(anyLong());
         when(systemConfigService.getSnapshot())
                 .thenReturn(SystemConfigTestData.snapshot(Map.of(
                         SystemConfigKey.ENROLLMENT_MINIMUM_CREDITS, "0",
                         SystemConfigKey.ENROLLMENT_MAXIMUM_CREDITS, "22")));
         when(enrollmentRepository.saveAndFlush(any())).thenAnswer(invocation -> invocation.getArgument(0));
-        var response = service.register(principal, request());
+        var response = service.registerModuleClass(principal, request());
         assertThat(response.registeredCredits()).isEqualTo(21);
         assertThat(response.maximumCredits()).isEqualTo(22);
         assertThat(response.minimumCredits()).isZero();
@@ -386,7 +417,7 @@ class EnrollmentApplicationServiceTest {
         var moduleClass = moduleClass();
         moduleClass.setCurrentSize(40);
         when(schedulingFacade.lockModuleClass(100L)).thenReturn(moduleClass);
-        assertError(() -> service.register(principal, request()), ErrorCode.CAPACITY_FULL);
+        assertError(() -> service.registerModuleClass(principal, request()), ErrorCode.CAPACITY_FULL);
         verify(schedulingFacade, never()).reserveSeat(anyLong());
     }
 
@@ -397,7 +428,7 @@ class EnrollmentApplicationServiceTest {
         var semester = semester();
         semester.setRegistrationEnd(LocalDate.of(2026, 8, 31));
         when(schedulingFacade.lockSemester(7L)).thenReturn(semester);
-        assertError(() -> service.register(principal, request()), ErrorCode.REGISTRATION_CLOSED);
+        assertError(() -> service.registerModuleClass(principal, request()), ErrorCode.REGISTRATION_CLOSED);
         verifyNoInteractions(peopleFacade, enrollmentRepository);
     }
 
@@ -409,13 +440,13 @@ class EnrollmentApplicationServiceTest {
         when(schedulingFacade.lockModuleClass(100L)).thenReturn(moduleClass());
         when(enrollmentRepository.findAllByStudentIdOrderByRegisteredAtAscIdAsc(10L))
                 .thenReturn(List.of(enrollment));
-        var response = service.drop(principal, 90L);
+        var response = service.dropEnrollment(principal, 90L);
         assertThat(response.enrollment().getStatus()).isEqualTo("DROPPED");
         assertThat(response.enrollment().getDroppedAt()).isEqualTo(LocalDateTime.parse("2026-09-01T00:30:00"));
         assertThat(enrollment.getUpdatedAt()).isEqualTo(LocalDateTime.parse("2026-08-31T17:30:00"));
         assertThat(response.registeredCredits()).isZero();
         verify(schedulingFacade).releaseSeat(100L);
-        service.drop(principal, 90L);
+        service.dropEnrollment(principal, 90L);
         verify(schedulingFacade, times(1)).releaseSeat(100L);
         verify(enrollmentRepository, never()).delete(any(Enrollment.class));
     }
@@ -424,7 +455,7 @@ class EnrollmentApplicationServiceTest {
     void cannotDropEnrollmentBelongingToAnotherStudent() {
         authenticate();
         when(peopleFacade.findStudentByUserId(1L)).thenReturn(student);
-        assertError(() -> service.drop(principal, 90L), ErrorCode.ENROLLMENT_NOT_FOUND);
+        assertError(() -> service.dropEnrollment(principal, 90L), ErrorCode.ENROLLMENT_NOT_FOUND);
         verifyNoInteractions(schedulingFacade);
         verify(peopleFacade, never()).lockStudentByUserId(anyLong());
     }
