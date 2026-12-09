@@ -107,8 +107,7 @@ public class AdmissionAllocationService {
                 pendingApplicants, remainingClassCapacities, enrolledApplicants, maximumSameName);
         plan.setState(AdmissionPlanStatus.PREVIEWED);
         AdmissionPlanPolicy.incrementRevision(plan);
-        applicantRepository.flush();
-        // Cảnh báo dự phòng/dưới tối thiểu chỉ được chấp nhận bằng request xác nhận của Admin.
+        applicantRepository.flush(); // Cảnh báo dự phòng/dưới tối thiểu chỉ đc accept bằng request xác nhận của Admin.
         // TODO(AUDIT_LOG): Ghi người chọn, số lớp và phân bổ theo kịch bản sau khi transaction commit.
         return planQueryService.buildPlanResponse(plan);
     }
