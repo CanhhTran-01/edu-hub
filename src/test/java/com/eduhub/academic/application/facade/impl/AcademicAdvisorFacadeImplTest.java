@@ -6,6 +6,7 @@ import static org.mockito.Mockito.*;
 import com.eduhub.academic.api.dto.response.StudentAcademicOverviewResponse;
 import com.eduhub.academic.application.service.StudentAcademicQueryService;
 import com.eduhub.academic.application.service.StudentGraduationGoalService;
+import com.eduhub.academic.application.validation.AcademicRequestValidator;
 import com.eduhub.people.api.dto.response.StudentAcademicProfileResponse;
 import com.eduhub.scheduling.api.dto.response.SemesterResponse;
 import java.math.BigDecimal;
@@ -58,7 +59,8 @@ class AcademicAdvisorFacadeImplTest {
                         2026,
                         "Lịch sử chưa đầy đủ"));
 
-        var profile = new AcademicAdvisorFacadeImpl(queries, mock(StudentGraduationGoalService.class), clock)
+        var profile = new AcademicAdvisorFacadeImpl(
+                        queries, mock(StudentGraduationGoalService.class), clock, mock(AcademicRequestValidator.class))
                 .findMyAcademicProfile(principal);
 
         assertThat(profile.cumulativeGpa()).isNull();

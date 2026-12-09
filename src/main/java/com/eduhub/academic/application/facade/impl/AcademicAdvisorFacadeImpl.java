@@ -7,6 +7,7 @@ import com.eduhub.academic.api.dto.response.GraduationGoalResponse;
 import com.eduhub.academic.application.facade.AcademicFacade;
 import com.eduhub.academic.application.service.StudentAcademicQueryService;
 import com.eduhub.academic.application.service.StudentGraduationGoalService;
+import com.eduhub.academic.application.validation.AcademicRequestValidator;
 import java.time.Clock;
 import java.time.LocalDateTime;
 import lombok.RequiredArgsConstructor;
@@ -20,6 +21,7 @@ public class AcademicAdvisorFacadeImpl implements AcademicFacade.Advisor {
     private final StudentAcademicQueryService academicQueryService;
     private final StudentGraduationGoalService graduationGoalService;
     private final Clock clock;
+    private final AcademicRequestValidator requestValidator;
 
     @Override
     public AcademicProgressResponse findMyAcademicProgress(Jwt principal) {
@@ -28,6 +30,7 @@ public class AcademicAdvisorFacadeImpl implements AcademicFacade.Advisor {
 
     @Override
     public GraduationGoalResponse analyzeMyGraduationGoal(Jwt principal, GraduationGoalRequest request) {
+        if (principal != null) requestValidator.validateGraduationGoalRequest(request);
         return graduationGoalService.analyzeMyGraduationGoal(principal, request);
     }
 

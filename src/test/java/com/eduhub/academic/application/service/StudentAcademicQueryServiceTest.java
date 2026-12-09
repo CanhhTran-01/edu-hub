@@ -181,14 +181,14 @@ class StudentAcademicQueryServiceTest {
     void knownEmptySelectedTermReturnsEmptyGroupAndRegistrationSummary() {
         history(true, Set.of(), List.of());
         when(calendar.findSemester(2L)).thenReturn(currentSemester);
-        var registration = service.findMySemsterRegistrations(principal, 2L);
+        var registration = service.findMySemesterRegistrations(principal, 2L);
         assertThat(registration.courses()).isEmpty();
         assertThat(registration.registeredCredits()).isZero();
         assertThat(registration.semester().getId()).isEqualTo(2L);
     }
 
     @Test
-    void rejectsMissingPrincipalTemporaryTokenAndInvalidTermWithoutReadingOtherStudents() {
+    void rejectsMissingPrincipalAndTemporaryTokenWithoutReadingOtherStudents() {
         assertThatThrownBy(() -> service.findMyAcademicOverview(null))
                 .isInstanceOfSatisfying(
                         StudentAcademicException.class,
@@ -202,10 +202,6 @@ class StudentAcademicQueryServiceTest {
                 .isInstanceOfSatisfying(
                         StudentAcademicException.class,
                         exception -> assertThat(exception.getErrorCode()).isEqualTo(ErrorCode.FIRST_LOGIN_REQUIRED));
-        assertThatThrownBy(() -> service.findMyTranscript(principal, -1L))
-                .isInstanceOfSatisfying(
-                        StudentAcademicException.class,
-                        exception -> assertThat(exception.getErrorCode()).isEqualTo(ErrorCode.VALIDATION_ERROR));
         verifyNoInteractions(studentRecords);
     }
 

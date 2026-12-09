@@ -90,11 +90,24 @@ class StudentAcademicControllerTest {
         verify(service).findMyTranscript(principal, null);
         mvc.perform(get("/api/v1/students/me/academic/registration").param("semesterId", "3"))
                 .andExpect(status().isOk());
-        verify(service).findMySemsterRegistrations(principal, 3L);
-        mvc.perform(get("/api/v1/students/me/academic/registration")).andExpect(status().isBadRequest());
+        verify(service).findMySemesterRegistrations(principal, 3L);
+        mvc.perform(get("/api/v1/students/me/academic/registration"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value(1002));
         mvc.perform(get("/api/v1/students/me/academic/transcript").param("semesterId", "bad"))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.code").value(1001));
+    }
+
+    @Test
+    void rejectsNonPositiveSemesterBeforeInvokingAcademicService() throws Exception {
+        mvc.perform(get("/api/v1/students/me/academic/transcript").param("semesterId", "-1"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value(1001));
+        mvc.perform(get("/api/v1/students/me/academic/registration").param("semesterId", "0"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value(1001));
+        verifyNoInteractions(service);
     }
 
     @Test

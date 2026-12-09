@@ -46,20 +46,14 @@ public class GpaSimulationRequestDeserializer extends ValueDeserializer<GpaSimul
     }
 
     private Long readId(JsonNode identifier, String field) {
-        if (identifier == null
-                || !identifier.isIntegralNumber()
-                || !identifier.canConvertToLong()
-                || identifier.longValue() <= 0) throw invalid(field);
+        if (identifier == null || !identifier.isIntegralNumber() || !identifier.canConvertToLong())
+            throw invalid(field);
         return identifier.longValue();
     }
 
     private BigDecimal readGrade(JsonNode grade, String field) {
         if (grade == null || !grade.isNumber()) throw invalid(field);
-        BigDecimal grade4 = grade.decimalValue();
-        if (grade4.signum() < 0
-                || grade4.compareTo(BigDecimal.valueOf(4)) > 0
-                || grade4.stripTrailingZeros().scale() > 2) throw invalid(field);
-        return grade4.stripTrailingZeros();
+        return grade.decimalValue();
     }
 
     private GpaSimulationException invalid(String field) {

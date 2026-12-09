@@ -21,8 +21,29 @@ public final class GpaGoalSolverPolicy {
     public static SearchResult solve(
             List<Course> courses, BigDecimal targetGpa, int maximumEvaluations, BooleanSupplier hasRemainingTime) {
         var budget = new EvaluationBudget(maximumEvaluations, hasRemainingTime);
-        var domainsByEnrollmentId = new LinkedHashMap<Long, List<BigDecimal>>();
+        var domainsByEnrollmentId = buildAdjustableGradeDomains(courses);
         var upperBoundAssumptions = new LinkedHashMap<Long, BigDecimal>();
+        domainsByEnrollmentId.forEach(
+                (enrollmentId, domain) -> upperBoundAssumptions.put(enrollmentId, domain.getLast()));
+
+        // Gán từng môn mức cao nhất hợp lệ tạo cận trên chính xác vì mục tiêu chỉ là GPA kỳ tối thiểu.
+        if (!budget.tryEvaluate()) return searchLimit(budget);
+        BigDecimal maximumGpa = calculateGpa(courses, upperBoundAssumptions);
+        if (maximumGpa == null) throw new IllegalArgumentException("Không có tín chỉ để tính GPA kỳ.");
+        if (maximumGpa.compareTo(targetGpa) < 0)
+            return new SearchResult(
+                    GpaGoalStatus.INFEASIBLE, Map.copyOf(upperBoundAssumptions), maximumGpa, true, budget.evaluated);
+
+        var cappedSolution =
+                minimizeHighestRequiredGrade(courses, targetGpa, domainsByEnrollmentId, upperBoundAssumptions, budget);
+        var assumptions = lowerGradesInCourseOrder(
+                courses, targetGpa, domainsByEnrollmentId, cappedSolution.assumptions(), budget);
+        return new SearchResult(
+                GpaGoalStatus.SOLVED, Map.copyOf(assumptions), maximumGpa, cappedSolution.optimal(), budget.evaluated);
+    }
+
+    private static Map<Long, List<BigDecimal>> buildAdjustableGradeDomains(List<Course> courses) {
+        var domainsByEnrollmentId = new LinkedHashMap<Long, List<BigDecimal>>();
         for (var course : courses) {
             if (course.publishedGrade() != null) continue;
             var domain = course.allowedGrades().stream().sorted().distinct().toList();
@@ -33,19 +54,16 @@ public final class GpaGoalSolverPolicy {
                     domain.stream().filter(grade -> grade.signum() > 0).toList();
             if (!passingGrades.isEmpty()) domain = passingGrades;
             domainsByEnrollmentId.put(course.enrollmentId(), domain);
-            upperBoundAssumptions.put(course.enrollmentId(), domain.getLast());
         }
+        return domainsByEnrollmentId;
+    }
 
-        // Gán từng môn mức cao nhất hợp lệ tạo cận trên chính xác vì mục tiêu chỉ là GPA kỳ tối thiểu.
-        if (!budget.tryEvaluate()) return searchLimit(budget);
-        BigDecimal maximumGpa = calculateGpa(courses, upperBoundAssumptions);
-        if (maximumGpa == null) throw new IllegalArgumentException("Không có tín chỉ để tính GPA kỳ.");
-        if (maximumGpa.compareTo(targetGpa) < 0)
-            return new SearchResult(
-                    GpaGoalStatus.INFEASIBLE, Map.copyOf(upperBoundAssumptions), maximumGpa, true, budget.evaluated);
-
-        var bestAssumptions = new LinkedHashMap<>(upperBoundAssumptions);
-        boolean optimal = domainsByEnrollmentId.isEmpty();
+    private static CappedSolution minimizeHighestRequiredGrade(
+            List<Course> courses,
+            BigDecimal targetGpa,
+            Map<Long, List<BigDecimal>> domainsByEnrollmentId,
+            Map<Long, BigDecimal> upperBoundAssumptions,
+            EvaluationBudget budget) {
         var gradeCaps = new TreeSet<BigDecimal>();
         domainsByEnrollmentId.values().forEach(gradeCaps::addAll);
         for (var cap : gradeCaps) {
@@ -63,22 +81,25 @@ public final class GpaGoalSolverPolicy {
             }
             if (!coversEveryCourse) continue;
             if (!budget.tryEvaluate()) break;
-            if (calculateGpa(courses, candidate).compareTo(targetGpa) >= 0) {
-                bestAssumptions = candidate;
-                optimal = true;
-                break;
-            }
+            if (calculateGpa(courses, candidate).compareTo(targetGpa) >= 0) return new CappedSolution(candidate, true);
         }
+        return new CappedSolution(upperBoundAssumptions, domainsByEnrollmentId.isEmpty());
+    }
 
+    private static Map<Long, BigDecimal> lowerGradesInCourseOrder(
+            List<Course> courses,
+            BigDecimal targetGpa,
+            Map<Long, List<BigDecimal>> domainsByEnrollmentId,
+            Map<Long, BigDecimal> initialAssumptions,
+            EvaluationBudget budget) {
+        var bestAssumptions = new LinkedHashMap<>(initialAssumptions);
         // Đồng hạng được giảm điểm theo thứ tự môn do service chốt, không suy môn dễ hoặc khó.
         // Chỉ tiêu tối ưu được công bố là tránh F có thể tránh và giảm điểm cao nhất, không tối ưu tổng điểm dư.
         for (var entry : domainsByEnrollmentId.entrySet()) {
             BigDecimal previousGrade = bestAssumptions.get(entry.getKey());
             for (var grade : entry.getValue()) {
                 if (grade.compareTo(previousGrade) >= 0) break;
-                if (!budget.tryEvaluate())
-                    return new SearchResult(
-                            GpaGoalStatus.SOLVED, Map.copyOf(bestAssumptions), maximumGpa, optimal, budget.evaluated);
+                if (!budget.tryEvaluate()) return bestAssumptions;
                 var candidate = new LinkedHashMap<>(bestAssumptions);
                 candidate.put(entry.getKey(), grade);
                 if (calculateGpa(courses, candidate).compareTo(targetGpa) >= 0) {
@@ -87,8 +108,7 @@ public final class GpaGoalSolverPolicy {
                 }
             }
         }
-        return new SearchResult(
-                GpaGoalStatus.SOLVED, Map.copyOf(bestAssumptions), maximumGpa, optimal, budget.evaluated);
+        return bestAssumptions;
     }
 
     private static BigDecimal calculateGpa(List<Course> courses, Map<Long, BigDecimal> assumptions) {
@@ -107,6 +127,8 @@ public final class GpaGoalSolverPolicy {
     private static SearchResult searchLimit(EvaluationBudget budget) {
         return new SearchResult(GpaGoalStatus.SEARCH_LIMIT_REACHED, Map.of(), null, false, budget.evaluated);
     }
+
+    private record CappedSolution(Map<Long, BigDecimal> assumptions, boolean optimal) {}
 
     private static final class EvaluationBudget {
         private final int maximumEvaluations;

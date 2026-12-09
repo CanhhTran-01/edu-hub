@@ -38,22 +38,7 @@ public final class GpaSimulationPolicy {
             Map<Long, BigDecimal> assumptions,
             Collection<BigDecimal> allowedGrades,
             boolean historyComplete) {
-        var semesterAttempts = attemptsThroughSemester.stream()
-                .filter(attempt -> semesterId.equals(attempt.semesterId()))
-                .toList();
-        Set<Long> adjustableEnrollmentIds = new HashSet<>();
-        for (var attempt : semesterAttempts) {
-            if (!attempt.hasPublishedGrade()) adjustableEnrollmentIds.add(attempt.enrollmentId());
-        }
-
-        // Đủ đúng một giả định cho mỗi lượt chưa có kết quả; không chấp nhận ID ngoài kỳ hoặc điểm thật.
-        if (!assumptions.keySet().equals(adjustableEnrollmentIds))
-            throw invalid("assumptions", "Phải gửi đúng các lượt chưa có kết quả của kỳ được chọn.");
-        for (var assumption : assumptions.entrySet()) {
-            if (assumption.getValue() == null
-                    || allowedGrades.stream().noneMatch(grade -> grade.compareTo(assumption.getValue()) == 0))
-                throw invalid("assumptions", "Điểm giả định phải thuộc thang điểm đang áp dụng.");
-        }
+        validateAssumptionsForSemester(attemptsThroughSemester, semesterId, assumptions, allowedGrades);
 
         var projectedGrades = new ArrayList<GradedAttempt>();
         var projectedSemesterGrades = new ArrayList<GradedAttempt>();
@@ -87,6 +72,27 @@ public final class GpaSimulationPolicy {
                 historyComplete ? AcademicPerformancePolicy.calculateGpa(latestGrades) : null,
                 historyComplete ? AcademicPerformancePolicy.calculateAccumulatedCredits(latestGrades) : null,
                 semesterCredits);
+    }
+
+    private static void validateAssumptionsForSemester(
+            List<Attempt> attemptsThroughSemester,
+            Long semesterId,
+            Map<Long, BigDecimal> assumptions,
+            Collection<BigDecimal> allowedGrades) {
+        Set<Long> adjustableEnrollmentIds = new HashSet<>();
+        for (var attempt : attemptsThroughSemester) {
+            if (semesterId.equals(attempt.semesterId()) && !attempt.hasPublishedGrade())
+                adjustableEnrollmentIds.add(attempt.enrollmentId());
+        }
+
+        // Đủ đúng một giả định cho mỗi lượt chưa có kết quả; không chấp nhận ID ngoài kỳ hoặc điểm thật.
+        if (!assumptions.keySet().equals(adjustableEnrollmentIds))
+            throw invalid("assumptions", "Phải gửi đúng các lượt chưa có kết quả của kỳ được chọn.");
+        for (var assumption : assumptions.entrySet()) {
+            if (assumption.getValue() == null
+                    || allowedGrades.stream().noneMatch(grade -> grade.compareTo(assumption.getValue()) == 0))
+                throw invalid("assumptions", "Điểm giả định phải thuộc thang điểm đang áp dụng.");
+        }
     }
 
     private static GpaSimulationException invalid(String field, String message) {

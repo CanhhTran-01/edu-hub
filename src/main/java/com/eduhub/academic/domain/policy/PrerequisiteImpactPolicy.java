@@ -31,23 +31,9 @@ public final class PrerequisiteImpactPolicy {
             int maximumPathLength) {
         boolean consistent = isAcyclic(prerequisitesBySubjectId);
         boolean completeGraph = graphComplete && consistent;
-        var requirements = prerequisitesBySubjectId.getOrDefault(subjectId, List.of()).stream()
-                .distinct()
-                .sorted()
-                .map(prerequisiteId -> new Requirement(
-                        prerequisiteId,
-                        passedBeforeSemester.contains(prerequisiteId)
-                                ? Boolean.TRUE
-                                : historyComplete ? Boolean.FALSE : null))
-                .toList();
-        var entryStatus =
-                requirements.stream().anyMatch(requirement -> Boolean.FALSE.equals(requirement.passedBeforeSemester()))
-                        ? AcademicRequirementStatus.BLOCKED
-                        : !completeGraph
-                                        || requirements.stream()
-                                                .anyMatch(requirement -> requirement.passedBeforeSemester() == null)
-                                ? AcademicRequirementStatus.INSUFFICIENT_DATA
-                                : AcademicRequirementStatus.SATISFIED;
+        var requirements = listEntryRequirements(
+                prerequisitesBySubjectId.getOrDefault(subjectId, List.of()), passedBeforeSemester, historyComplete);
+        var entryStatus = evaluateEntryRequirements(requirements, completeGraph);
         if (passedThroughSemester.contains(subjectId))
             return new Analysis(
                     entryStatus,
@@ -67,11 +53,59 @@ public final class PrerequisiteImpactPolicy {
                     false,
                     false);
 
+        var affected = findAffectedPaths(
+                subjectId,
+                prerequisitesBySubjectId,
+                passedThroughSemester,
+                historyComplete && completeGraph,
+                maximumPaths,
+                maximumPathLength);
+        var impactStatus = !historyComplete || !completeGraph || affected.limited()
+                ? AcademicRequirementStatus.INSUFFICIENT_DATA
+                : affected.paths().isEmpty() ? AcademicRequirementStatus.SATISFIED : AcademicRequirementStatus.BLOCKED;
+        return new Analysis(entryStatus, requirements, true, impactStatus, affected.paths(), true, affected.limited());
+    }
+
+    private static List<Requirement> listEntryRequirements(
+            List<Long> prerequisiteIds, Set<Long> passedBeforeSemester, boolean historyComplete) {
+        return prerequisiteIds.stream()
+                .distinct()
+                .sorted()
+                .map(prerequisiteId -> new Requirement(
+                        prerequisiteId,
+                        passedBeforeSemester.contains(prerequisiteId)
+                                ? Boolean.TRUE
+                                : historyComplete ? Boolean.FALSE : null))
+                .toList();
+    }
+
+    private static AcademicRequirementStatus evaluateEntryRequirements(
+            List<Requirement> requirements, boolean completeGraph) {
+        if (requirements.stream().anyMatch(requirement -> Boolean.FALSE.equals(requirement.passedBeforeSemester())))
+            return AcademicRequirementStatus.BLOCKED;
+        if (!completeGraph || requirements.stream().anyMatch(requirement -> requirement.passedBeforeSemester() == null))
+            return AcademicRequirementStatus.INSUFFICIENT_DATA;
+        return AcademicRequirementStatus.SATISFIED;
+    }
+
+    private static Map<Long, Set<Long>> indexDependentsByPrerequisiteId(
+            Map<Long, List<Long>> prerequisitesBySubjectId) {
         var dependentsByPrerequisiteId = new TreeMap<Long, Set<Long>>();
         prerequisitesBySubjectId.forEach(
                 (dependentId, prerequisites) -> prerequisites.forEach(prerequisiteId -> dependentsByPrerequisiteId
                         .computeIfAbsent(prerequisiteId, ignored -> new TreeSet<>())
                         .add(dependentId)));
+        return dependentsByPrerequisiteId;
+    }
+
+    private static AffectedPaths findAffectedPaths(
+            Long subjectId,
+            Map<Long, List<Long>> prerequisitesBySubjectId,
+            Set<Long> passedThroughSemester,
+            boolean dataComplete,
+            int maximumPaths,
+            int maximumPathLength) {
+        var dependentsByPrerequisiteId = indexDependentsByPrerequisiteId(prerequisitesBySubjectId);
         var pendingPaths = new ArrayDeque<List<Long>>();
         pendingPaths.add(List.of(subjectId));
         Set<Long> visited = new HashSet<>();
@@ -93,16 +127,13 @@ public final class PrerequisiteImpactPolicy {
                 var immutablePath = List.copyOf(extendedPath);
                 affectedPaths.add(new DependencyPath(
                         immutablePath,
-                        historyComplete && completeGraph
+                        dataComplete
                                 ? AcademicRequirementStatus.BLOCKED
                                 : AcademicRequirementStatus.INSUFFICIENT_DATA));
                 pendingPaths.add(immutablePath);
             }
         }
-        var impactStatus = !historyComplete || !completeGraph || limited
-                ? AcademicRequirementStatus.INSUFFICIENT_DATA
-                : affectedPaths.isEmpty() ? AcademicRequirementStatus.SATISFIED : AcademicRequirementStatus.BLOCKED;
-        return new Analysis(entryStatus, requirements, true, impactStatus, List.copyOf(affectedPaths), true, limited);
+        return new AffectedPaths(List.copyOf(affectedPaths), limited);
     }
 
     public static boolean isAcyclic(Map<Long, List<Long>> prerequisitesBySubjectId) {
@@ -131,4 +162,6 @@ public final class PrerequisiteImpactPolicy {
         }
         return visitedCount == dependencyCounts.size();
     }
+
+    private record AffectedPaths(List<DependencyPath> paths, boolean limited) {}
 }

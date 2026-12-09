@@ -45,7 +45,7 @@ public class StudentAcademicQueryService {
     private final Clock clock;
 
     public StudentAcademicOverviewResponse findMyAcademicOverview(Jwt principal) {
-        StudentAcademicProfileResponse student = requireStudent(principal);
+        StudentAcademicProfileResponse student = requireStudentProfile(principal);
         StudentLearningHistoryResponse history = studentRecords.findLearningHistory(student.studentId());
         Map<Long, SemesterResponse> semestersById = loadSemesters(history);
         var currentSemester = academicCalendar.findCurrentSemester().orElse(null);
@@ -68,9 +68,7 @@ public class StudentAcademicQueryService {
                 .findCurriculum(student.majorId(), student.cohortId(), student.trainingType())
                 .orElse(null);
 
-        // TODO(ACADEMIC_WARNING_EVALUATION): Scheduler sẽ xét/cập nhật cảnh báo theo quy chế khi có đủ nguồn điểm.
-        //  GET chỉ trả trạng thái/lý do People đã lưu, không đánh giá hoặc ghi dữ liệu.
-
+        // TODO: sau này sẽ có Scheduler xét/cập nhật cảnh báo theo quy chế, tại đây chỉ lấy dữ liệu ra
         return new StudentAcademicOverviewResponse(
                 student,
                 currentSemester,
@@ -89,12 +87,7 @@ public class StudentAcademicQueryService {
 
     /** Đọc diễn biến từ kết quả thật, loại kỳ tương lai và không xét cảnh báo trong thao tác đọc. */
     public AcademicProgressResponse findMyAcademicProgress(Jwt principal) {
-        if (principal == null) throw new StudentAcademicException(ErrorCode.UNAUTHENTICATED);
-        if (!AccessTokenPurpose.ACCESS.name().equals(principal.getClaim(AccessTokenPurpose.CLAIM_NAME)))
-            throw new StudentAcademicException(ErrorCode.FIRST_LOGIN_REQUIRED);
-        var user = identityFacade.requireCurrentUser(principal);
-        if (!RoleName.STUDENT.name().equals(user.getRole())) throw new StudentAcademicException(ErrorCode.UNAUTHORIZED);
-        var student = peopleFacade.findStudentByUserId(user.getId());
+        var student = requireStudentForProgress(principal);
         var history = studentRecords.findLearningHistory(student.studentId());
         var semestersById = loadSemesters(history);
         LocalDate today = LocalDate.now(clock);
@@ -102,41 +95,9 @@ public class StudentAcademicQueryService {
                 .filter(course ->
                         !semestersById.get(course.semesterId()).getStartDate().isAfter(today))
                 .toList();
-        var coursesBySemester =
-                observedCourses.stream().collect(Collectors.groupingBy(LearningRecordResponse::semesterId));
-        var semesterProgress = sortedSemesters(semestersById.values()).stream()
-                .filter(semester -> coursesBySemester.containsKey(semester.getId()))
-                .map(semester -> {
-                    var courses = coursesBySemester.get(semester.getId());
-                    var grades = gradedAttempts(courses);
-                    return new AcademicProgressResponse.SemesterProgressResponse(
-                            semester.getId(),
-                            semester.getSemesterName(),
-                            semester.getStartDate(),
-                            semester.getEndDate().isBefore(today),
-                            grades.size() == courses.size(),
-                            courses.size(),
-                            grades.size(),
-                            registeredCredits(courses),
-                            AcademicPerformancePolicy.calculateGradedCredits(grades),
-                            AcademicPerformancePolicy.calculateGpa(grades));
-                })
-                .toList();
+        var semesterProgress = summarizeSemesterProgress(observedCourses, semestersById.values(), today);
         var latestGrades = AcademicPerformancePolicy.selectLatestAttemptsBySubject(gradedAttempts(observedCourses));
-        var coursesById = observedCourses.stream()
-                .collect(Collectors.toMap(LearningRecordResponse::enrollmentId, Function.identity()));
-        var failedCourses = latestGrades.stream()
-                .filter(attempt -> !attempt.passed())
-                .map(attempt -> coursesById.get(attempt.enrollmentId()))
-                .sorted(Comparator.comparing(LearningRecordResponse::subjectCode)
-                        .thenComparing(LearningRecordResponse::enrollmentId))
-                .map(course -> new AcademicProgressResponse.FailedCourseResponse(
-                        course.enrollmentId(),
-                        course.subjectId(),
-                        course.subjectCode(),
-                        course.subjectName(),
-                        course.credits()))
-                .toList();
+        var failedCourses = listFailedCoursesFromLatestAttempts(observedCourses, latestGrades);
         int retakenSubjects = AcademicPerformancePolicy.countSubjectsWithMultipleAttempts(
                 observedCourses.stream().map(LearningRecordResponse::subjectId).toList());
         var completedSemesters = semesterProgress.stream()
@@ -171,10 +132,50 @@ public class StudentAcademicQueryService {
                         + "Khoảng thiếu tín chỉ chỉ đối chiếu ngưỡng, không xác định kế hoạch còn lại hoặc kết luận cảnh báo/tốt nghiệp.");
     }
 
-    // Lấy bảng điểm
+    private List<AcademicProgressResponse.SemesterProgressResponse> summarizeSemesterProgress(
+            List<LearningRecordResponse> observedCourses, Collection<SemesterResponse> semesters, LocalDate today) {
+        var coursesBySemester =
+                observedCourses.stream().collect(Collectors.groupingBy(LearningRecordResponse::semesterId));
+        return sortedSemesters(semesters).stream()
+                .filter(semester -> coursesBySemester.containsKey(semester.getId()))
+                .map(semester -> {
+                    var courses = coursesBySemester.get(semester.getId());
+                    var grades = gradedAttempts(courses);
+                    return new AcademicProgressResponse.SemesterProgressResponse(
+                            semester.getId(),
+                            semester.getSemesterName(),
+                            semester.getStartDate(),
+                            semester.getEndDate().isBefore(today),
+                            grades.size() == courses.size(),
+                            courses.size(),
+                            grades.size(),
+                            registeredCredits(courses),
+                            AcademicPerformancePolicy.calculateGradedCredits(grades),
+                            AcademicPerformancePolicy.calculateGpa(grades));
+                })
+                .toList();
+    }
+
+    private List<AcademicProgressResponse.FailedCourseResponse> listFailedCoursesFromLatestAttempts(
+            List<LearningRecordResponse> observedCourses, List<GradedAttempt> latestGrades) {
+        var coursesByEnrollmentId = observedCourses.stream()
+                .collect(Collectors.toMap(LearningRecordResponse::enrollmentId, Function.identity()));
+        return latestGrades.stream()
+                .filter(attempt -> !attempt.passed())
+                .map(attempt -> coursesByEnrollmentId.get(attempt.enrollmentId()))
+                .sorted(Comparator.comparing(LearningRecordResponse::subjectCode)
+                        .thenComparing(LearningRecordResponse::enrollmentId))
+                .map(course -> new AcademicProgressResponse.FailedCourseResponse(
+                        course.enrollmentId(),
+                        course.subjectId(),
+                        course.subjectCode(),
+                        course.subjectName(),
+                        course.credits()))
+                .toList();
+    }
+
     public StudentTranscriptResponse findMyTranscript(Jwt principal, Long semesterId) {
-        var student = requireStudent(principal);
-        if (semesterId != null && semesterId <= 0) throw new StudentAcademicException(ErrorCode.VALIDATION_ERROR);
+        var student = requireStudentProfile(principal);
         var history = studentRecords.findLearningHistory(student.studentId());
         var semestersById = loadSemesters(history);
         if (semesterId != null) semestersById.put(semesterId, academicCalendar.findSemester(semesterId));
@@ -204,9 +205,7 @@ public class StudentAcademicQueryService {
         return new StudentTranscriptResponse(history.historyComplete(), history.scopeNotice(), groups);
     }
 
-    public StudentSemesterRegistrationResponse findMySemsterRegistrations(Jwt principal, Long semesterId) {
-        if (principal == null) throw new StudentAcademicException(ErrorCode.UNAUTHENTICATED);
-        if (semesterId == null) throw new StudentAcademicException(ErrorCode.VALIDATION_ERROR);
+    public StudentSemesterRegistrationResponse findMySemesterRegistrations(Jwt principal, long semesterId) {
         var transcript = findMyTranscript(principal, semesterId);
         var semesterTranscript = transcript.semesters().getFirst();
         return new StudentSemesterRegistrationResponse(
@@ -217,13 +216,24 @@ public class StudentAcademicQueryService {
                 semesterTranscript.courses());
     }
 
-    private StudentAcademicProfileResponse requireStudent(Jwt principal) {
-        if (principal == null) throw new StudentAcademicException(ErrorCode.UNAUTHENTICATED);
-        if (!AccessTokenPurpose.ACCESS.name().equals(principal.getClaim(AccessTokenPurpose.CLAIM_NAME)))
-            throw new StudentAcademicException(ErrorCode.FIRST_LOGIN_REQUIRED);
+    private StudentAcademicProfileResponse requireStudentProfile(Jwt principal) {
+        requireAccessPrincipal(principal);
         // TODO(AUTHORIZATION): Bổ sung quyền gọi khi triển khai phân quyền; không nhận danh tính từ query/path.
         return peopleFacade.findStudentByUserId(
                 identityFacade.requireCurrentUser(principal).getId());
+    }
+
+    private StudentAcademicProfileResponse requireStudentForProgress(Jwt principal) {
+        requireAccessPrincipal(principal);
+        var user = identityFacade.requireCurrentUser(principal);
+        if (!RoleName.STUDENT.name().equals(user.getRole())) throw new StudentAcademicException(ErrorCode.UNAUTHORIZED);
+        return peopleFacade.findStudentByUserId(user.getId());
+    }
+
+    private void requireAccessPrincipal(Jwt principal) {
+        if (principal == null) throw new StudentAcademicException(ErrorCode.UNAUTHENTICATED);
+        if (!AccessTokenPurpose.ACCESS.name().equals(principal.getClaim(AccessTokenPurpose.CLAIM_NAME)))
+            throw new StudentAcademicException(ErrorCode.FIRST_LOGIN_REQUIRED);
     }
 
     private Map<Long, SemesterResponse> loadSemesters(StudentLearningHistoryResponse history) {

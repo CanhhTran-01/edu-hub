@@ -8,17 +8,20 @@ import com.eduhub.academic.domain.enums.GraduationGoalStatus;
 import com.eduhub.academic.domain.policy.AcademicPerformancePolicy;
 import com.eduhub.academic.domain.policy.AcademicPerformancePolicy.GradedAttempt;
 import com.eduhub.academic.domain.policy.GraduationGoalPolicy;
+import com.eduhub.curriculum.api.dto.response.StudentCurriculumResponse;
 import com.eduhub.curriculum.api.dto.response.StudentCurriculumResponse.PlannedSubjectResponse;
 import com.eduhub.curriculum.application.facade.CurriculumFacade;
 import com.eduhub.curriculum.domain.enums.SubjectType;
 import com.eduhub.enrollment.api.dto.response.CourseGradeScaleResponse;
 import com.eduhub.enrollment.api.dto.response.PassedSubjectSemesterResponse;
+import com.eduhub.enrollment.api.dto.response.StudentLearningHistoryResponse;
 import com.eduhub.enrollment.api.dto.response.StudentLearningHistoryResponse.LearningRecordResponse;
 import com.eduhub.enrollment.application.facade.EnrollmentFacade;
 import com.eduhub.enrollment.domain.enums.EnrollmentStatus;
 import com.eduhub.identity.application.facade.IdentityFacade;
 import com.eduhub.identity.domain.enums.AccessTokenPurpose;
 import com.eduhub.identity.domain.enums.RoleName;
+import com.eduhub.people.api.dto.response.StudentAcademicProfileResponse;
 import com.eduhub.people.application.facade.PeopleFacade;
 import com.eduhub.scheduling.api.dto.response.SemesterResponse;
 import com.eduhub.scheduling.application.facade.SchedulingFacade;
@@ -41,8 +44,6 @@ import org.springframework.transaction.annotation.*;
 @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
 public class StudentGraduationGoalService {
     private static final int MAXIMUM_CURRICULUM_SUBJECTS = 2000;
-    // TODO(GRADUATION_REQUIREMENTS): Bổ sung xét nhóm tự chọn, chứng chỉ và tương đương sau khi có quy chế/dữ liệu
-    //  chính thức. Hiện chỉ kết luận GPA trên kế hoạch đã xác định, không thay việc xét đủ điều kiện tốt nghiệp.
     private static final String ANALYSIS_SCOPE = "Chỉ xét GPA trên kế hoạch này theo dữ liệu hiện hành; "
             + "không xác nhận nhóm tự chọn, chứng chỉ, công nhận tương đương hoặc thời điểm tốt nghiệp. "
             + "Mốc trung bình là cận toán học; từng môn vẫn phải đạt mức điểm hợp lệ và hoàn thành tiên quyết.";
@@ -55,18 +56,44 @@ public class StudentGraduationGoalService {
     private final Clock clock;
 
     public GraduationGoalResponse analyzeMyGraduationGoal(Jwt principal, GraduationGoalRequest request) {
+        var student = requireStudentForGraduationAnalysis(principal);
+        var history = studentRecords.findLearningHistory(student.studentId());
+        var curriculum = curriculumFacade
+                .findCurriculum(student.majorId(), student.cohortId(), student.trainingType())
+                .orElse(null);
+        var response = initializeGraduationResponse(student, history, curriculum, request);
+        if (!history.historyComplete() || curriculum == null)
+            return response.message("Chưa đủ lịch sử toàn khóa hoặc CTĐT để phân tích mục tiêu tốt nghiệp.")
+                    .build();
+
+        var historyForGraduation = loadGraduationHistory(student.studentId(), history);
+        if (historyForGraduation.isEmpty())
+            return response.message("Thiếu mốc kỳ của lịch sử học tập; chưa thể chọn đúng lượt tính GPA.")
+                    .build();
+        var graduationHistory = historyForGraduation.orElseThrow();
+        response.cumulativeGpa(AcademicPerformancePolicy.calculateGpa(graduationHistory.latestGrades()))
+                .currentGradedCredits(
+                        AcademicPerformancePolicy.calculateGradedCredits(graduationHistory.latestGrades()));
+
+        return analyzeCurriculumPlan(
+                curriculum, request, history.enrollments(), graduationHistory, student.targetGpa(), response);
+    }
+
+    private StudentAcademicProfileResponse requireStudentForGraduationAnalysis(Jwt principal) {
         if (principal == null) throw new StudentAcademicException(ErrorCode.UNAUTHENTICATED);
         if (!AccessTokenPurpose.ACCESS.name().equals(principal.getClaim(AccessTokenPurpose.CLAIM_NAME)))
             throw new StudentAcademicException(ErrorCode.FIRST_LOGIN_REQUIRED);
         var user = identityFacade.requireCurrentUser(principal);
         if (!RoleName.STUDENT.name().equals(user.getRole())) throw new StudentAcademicException(ErrorCode.UNAUTHORIZED);
-        validateRequest(request);
-        var student = peopleFacade.findStudentByUserId(user.getId());
-        var history = studentRecords.findLearningHistory(student.studentId());
-        var curriculum = curriculumFacade
-                .findCurriculum(student.majorId(), student.cohortId(), student.trainingType())
-                .orElse(null);
-        var response = GraduationGoalResponse.builder()
+        return peopleFacade.findStudentByUserId(user.getId());
+    }
+
+    private GraduationGoalResponse.GraduationGoalResponseBuilder initializeGraduationResponse(
+            StudentAcademicProfileResponse student,
+            StudentLearningHistoryResponse history,
+            StudentCurriculumResponse curriculum,
+            GraduationGoalRequest request) {
+        return GraduationGoalResponse.builder()
                 .status(GraduationGoalStatus.DATA_INCOMPLETE)
                 .curriculumId(curriculum == null ? null : curriculum.curriculumId())
                 .historyComplete(history.historyComplete())
@@ -79,11 +106,10 @@ public class StudentGraduationGoalService {
                 .remainingCourses(List.of())
                 .scopeNotice(Objects.requireNonNullElse(history.scopeNotice(), "") + " " + ANALYSIS_SCOPE)
                 .calculatedAt(LocalDateTime.now(clock));
-        if (!history.historyComplete() || curriculum == null)
-            return response.message("Chưa đủ lịch sử toàn khóa hoặc CTĐT để phân tích mục tiêu tốt nghiệp.")
-                    .build();
+    }
 
-        var passedSubjectSemesters = studentRecords.findPassedSubjectSemesters(student.studentId());
+    private Optional<GraduationHistory> loadGraduationHistory(Long studentId, StudentLearningHistoryResponse history) {
+        var passedSubjectSemesters = studentRecords.findPassedSubjectSemesters(studentId);
         var semesterIds = history.enrollments().stream()
                 .map(LearningRecordResponse::semesterId)
                 .collect(Collectors.toSet());
@@ -92,8 +118,7 @@ public class StudentGraduationGoalService {
                 .collect(Collectors.toMap(SemesterResponse::getId, Function.identity()));
         if (!semestersById.keySet().containsAll(semesterIds)
                 || semestersById.values().stream().anyMatch(semester -> semester.getStartDate() == null))
-            return response.message("Thiếu mốc kỳ của lịch sử học tập; chưa thể chọn đúng lượt tính GPA.")
-                    .build();
+            return Optional.empty();
         LocalDate today = LocalDate.now(clock);
         var observedCourses = history.enrollments().stream()
                 .filter(course ->
@@ -123,22 +148,20 @@ public class StudentGraduationGoalService {
                         course.status() == EnrollmentStatus.COMPLETED))
                 .toList();
         var latestGrades = AcademicPerformancePolicy.selectLatestAttemptsBySubject(gradedAttempts);
-        response.cumulativeGpa(AcademicPerformancePolicy.calculateGpa(latestGrades))
-                .currentGradedCredits(AcademicPerformancePolicy.calculateGradedCredits(latestGrades));
+        return Optional.of(new GraduationHistory(gradedAttempts, latestGrades, passedThroughToday));
+    }
 
+    private GraduationGoalResponse analyzeCurriculumPlan(
+            StudentCurriculumResponse curriculum,
+            GraduationGoalRequest request,
+            List<LearningRecordResponse> enrollments,
+            GraduationHistory graduationHistory,
+            BigDecimal targetGpa,
+            GraduationGoalResponse.GraduationGoalResponseBuilder response) {
         var subjects = curriculum.semesters().stream()
                 .flatMap(semester -> semester.subjects().stream())
                 .toList();
-        if (subjects.size() > MAXIMUM_CURRICULUM_SUBJECTS
-                || curriculum.requiredGraduationCredits() <= 0
-                || subjects.stream()
-                        .anyMatch(subject ->
-                                subject.subjectId() == null || subject.credits() <= 0 || subject.subjectType() == null)
-                || subjects.stream()
-                                .map(PlannedSubjectResponse::subjectId)
-                                .distinct()
-                                .count()
-                        != subjects.size())
+        if (!canAnalyzeCurriculum(subjects, curriculum.requiredGraduationCredits()))
             return response.message("CTĐT thiếu, trùng học phần hoặc vượt phạm vi phân tích khả dụng.")
                     .build();
         var electives = subjects.stream()
@@ -149,31 +172,60 @@ public class StudentGraduationGoalService {
                 .map(subject -> new ElectiveCourseResponse(
                         subject.subjectId(), subject.subjectCode(), subject.subjectName(), subject.credits()))
                 .toList());
+        var selectedElectiveIds = applyElectiveSelection(request, curriculum.curriculumId(), electives, response);
+        if (selectedElectiveIds.isEmpty()) return response.build();
+
+        var remainingPlan =
+                planRemainingCourses(subjects, enrollments, graduationHistory, selectedElectiveIds.orElseThrow());
+        if (remainingPlan.incompleteReason() != null)
+            return response.message(remainingPlan.incompleteReason()).build();
+
+        response.remainingCourses(remainingPlan.courses());
+        return evaluateGraduationTarget(
+                targetGpa,
+                remainingPlan.courses(),
+                graduationHistory,
+                curriculum.requiredGraduationCredits(),
+                !electives.isEmpty(),
+                response);
+    }
+
+    private boolean canAnalyzeCurriculum(List<PlannedSubjectResponse> subjects, int requiredCredits) {
+        return subjects.size() <= MAXIMUM_CURRICULUM_SUBJECTS
+                && requiredCredits > 0
+                && subjects.stream()
+                        .allMatch(subject ->
+                                subject.subjectId() != null && subject.credits() > 0 && subject.subjectType() != null)
+                && subjects.stream()
+                                .map(PlannedSubjectResponse::subjectId)
+                                .distinct()
+                                .count()
+                        == subjects.size();
+    }
+
+    private Optional<Set<Long>> applyElectiveSelection(
+            GraduationGoalRequest request,
+            Long curriculumId,
+            List<PlannedSubjectResponse> electives,
+            GraduationGoalResponse.GraduationGoalResponseBuilder response) {
         if (request.expectedCurriculumId() != null
-                && !request.expectedCurriculumId().equals(curriculum.curriculumId()))
-            return response.status(GraduationGoalStatus.NEEDS_CLARIFICATION)
+                && !request.expectedCurriculumId().equals(curriculumId)) {
+            response.status(GraduationGoalStatus.NEEDS_CLARIFICATION)
                     .message(
-                            "CTĐT đã thay đổi từ lần phân tích trước. Hãy xác nhận lại kế hoạch tự chọn cho CTĐT hiện tại.")
-                    .build();
+                            "CTĐT đã thay đổi từ lần phân tích trước. Hãy xác nhận lại kế hoạch tự chọn cho CTĐT hiện tại.");
+            return Optional.empty();
+        }
 
         var selectedElectiveIds = new LinkedHashSet<Long>();
         for (String reference : request.electiveCourseReferences()) {
             checkInterrupted();
-            String normalizedReference = TextsNormalizer.normalizeKey(reference);
-            var matches = electives.stream()
-                    .filter(subject -> normalizedReference.equals(TextsNormalizer.normalizeKey(subject.subjectCode()))
-                            || normalizedReference.equals(TextsNormalizer.normalizeKey(subject.subjectName())))
-                    .toList();
-            if (matches.isEmpty())
-                matches = electives.stream()
-                        .filter(subject -> TextsNormalizer.normalizeKey(subject.subjectName())
-                                .contains(normalizedReference))
-                        .toList();
-            if (matches.size() != 1)
-                return response.status(GraduationGoalStatus.NEEDS_CLARIFICATION)
+            var matches = findElectiveMatches(electives, reference);
+            if (matches.size() != 1) {
+                response.status(GraduationGoalStatus.NEEDS_CLARIFICATION)
                         .message("Chưa xác định duy nhất môn tự chọn '" + reference
-                                + "'. Hãy dùng mã trong danh sách tự chọn.")
-                        .build();
+                                + "'. Hãy dùng mã trong danh sách tự chọn.");
+                return Optional.empty();
+            }
             selectedElectiveIds.add(matches.getFirst().subjectId());
         }
         response.electiveCourseReferences(electives.stream()
@@ -182,17 +234,39 @@ public class StudentGraduationGoalService {
                         .toList())
                 .pendingElectiveCourseReferences(List.of())
                 .electiveSelectionConfirmed(request.electiveSelectionConfirmed());
-        if (!electives.isEmpty() && !request.electiveSelectionConfirmed())
-            return response.status(GraduationGoalStatus.NEEDS_CLARIFICATION)
+        if (!electives.isEmpty() && !request.electiveSelectionConfirmed()) {
+            response.status(GraduationGoalStatus.NEEDS_CLARIFICATION)
                     .message(
                             "CTĐT có học phần tự chọn. Hãy nêu toàn bộ môn tự chọn dự định học và xác nhận tập này; "
-                                    + "có thể xác nhận không chọn thêm môn nào. Backend không mặc định phải học toàn bộ danh mục.")
-                    .build();
+                                    + "có thể xác nhận không chọn thêm môn nào. Backend không mặc định phải học toàn bộ danh mục.");
+            return Optional.empty();
+        }
+        return Optional.of(selectedElectiveIds);
+    }
 
-        var latestBySubject =
-                latestGrades.stream().collect(Collectors.toMap(GradedAttempt::subjectId, Function.identity()));
+    private List<PlannedSubjectResponse> findElectiveMatches(List<PlannedSubjectResponse> electives, String reference) {
+        String normalizedReference = TextsNormalizer.normalizeKey(reference);
+        var matches = electives.stream()
+                .filter(subject -> normalizedReference.equals(TextsNormalizer.normalizeKey(subject.subjectCode()))
+                        || normalizedReference.equals(TextsNormalizer.normalizeKey(subject.subjectName())))
+                .toList();
+        if (matches.isEmpty())
+            matches = electives.stream()
+                    .filter(subject ->
+                            TextsNormalizer.normalizeKey(subject.subjectName()).contains(normalizedReference))
+                    .toList();
+        return matches;
+    }
+
+    private RemainingPlan planRemainingCourses(
+            List<PlannedSubjectResponse> subjects,
+            List<LearningRecordResponse> enrollments,
+            GraduationHistory graduationHistory,
+            Set<Long> selectedElectiveIds) {
+        var latestBySubject = graduationHistory.latestGrades().stream()
+                .collect(Collectors.toMap(GradedAttempt::subjectId, Function.identity()));
         // Lượt đã đăng ký cho kỳ sắp tới là một phần kế hoạch thật, dù kết quả kỳ tương lai vẫn bị loại khỏi GPA nền.
-        var pendingBySubject = history.enrollments().stream()
+        var pendingBySubject = enrollments.stream()
                 .filter(course -> course.status() == EnrollmentStatus.REGISTERED)
                 .collect(Collectors.groupingBy(LearningRecordResponse::subjectId));
         var subjectsById =
@@ -201,9 +275,9 @@ public class StudentGraduationGoalService {
                 || pendingBySubject.values().stream()
                         .anyMatch(courses ->
                                 courses.size() != 1 || courses.getFirst().courseScore4() != null))
-            return response.message(
-                            "Lượt đang học không khớp duy nhất với CTĐT/kết quả; cần đối soát trước khi lập kế hoạch.")
-                    .build();
+            return new RemainingPlan(
+                    List.of(),
+                    "Lượt đang học không khớp duy nhất với CTĐT/kết quả; cần đối soát trước khi lập kế hoạch.");
         var remainingCourses = new ArrayList<RemainingCourseResponse>();
         for (var subject : subjects.stream()
                 .sorted(Comparator.comparing(PlannedSubjectResponse::subjectCode))
@@ -213,9 +287,9 @@ public class StudentGraduationGoalService {
             var pending = pendingBySubject.getOrDefault(subject.subjectId(), List.of());
             if (previous != null && previous.passed()) {
                 if (!pending.isEmpty())
-                    return response.message(
-                                    "Có lượt đang học lại môn đã đạt; hệ thống chưa hỗ trợ kế hoạch cải thiện điểm.")
-                            .build();
+                    return new RemainingPlan(
+                            List.of(),
+                            "Có lượt đang học lại môn đã đạt; hệ thống chưa hỗ trợ kế hoạch cải thiện điểm.");
                 continue;
             }
             boolean belongsToPlan = subject.subjectType() == SubjectType.REQUIRED
@@ -223,28 +297,42 @@ public class StudentGraduationGoalService {
                     || !pending.isEmpty();
             if (!belongsToPlan) continue;
             // Kết quả đã ẩn vẫn có thể chặn đăng ký lại; không tự đề xuất học cải thiện trái quy tắc đăng ký.
-            if (passedThroughToday.contains(subject.subjectId()))
-                return response.message(
-                                "Môn đã có kết quả đạt trong lịch sử nhưng thiếu lượt tính GPA tương ứng; cần đối soát dữ liệu trước.")
-                        .build();
+            if (graduationHistory.passedThroughToday().contains(subject.subjectId()))
+                return new RemainingPlan(
+                        List.of(),
+                        "Môn đã có kết quả đạt trong lịch sử nhưng thiếu lượt tính GPA tương ứng; cần đối soát dữ liệu trước.");
             var registered = pending.isEmpty() ? null : pending.getFirst();
-            remainingCourses.add(new RemainingCourseResponse(
-                    subject.subjectId(),
-                    subject.subjectCode(),
-                    subject.subjectName(),
-                    subject.subjectType().name(),
-                    registered == null ? subject.credits() : registered.credits(),
-                    registered == null ? null : registered.enrollmentId(),
-                    previous == null ? null : previous.enrollmentId(),
-                    previous == null ? null : previous.credits(),
-                    previous == null ? null : previous.courseScore4()));
+            remainingCourses.add(toRemainingCourse(subject, registered, previous));
         }
-        response.remainingCourses(List.copyOf(remainingCourses));
-        if (student.targetGpa() == null)
+        return new RemainingPlan(List.copyOf(remainingCourses), null);
+    }
+
+    private RemainingCourseResponse toRemainingCourse(
+            PlannedSubjectResponse subject, LearningRecordResponse registered, GradedAttempt previous) {
+        return new RemainingCourseResponse(
+                subject.subjectId(),
+                subject.subjectCode(),
+                subject.subjectName(),
+                subject.subjectType().name(),
+                registered == null ? subject.credits() : registered.credits(),
+                registered == null ? null : registered.enrollmentId(),
+                previous == null ? null : previous.enrollmentId(),
+                previous == null ? null : previous.credits(),
+                previous == null ? null : previous.courseScore4());
+    }
+
+    private GraduationGoalResponse evaluateGraduationTarget(
+            BigDecimal targetGpa,
+            List<RemainingCourseResponse> remainingCourses,
+            GraduationHistory graduationHistory,
+            int requiredGraduationCredits,
+            boolean hasElectives,
+            GraduationGoalResponse.GraduationGoalResponseBuilder response) {
+        if (targetGpa == null)
             return response.status(GraduationGoalStatus.TARGET_NOT_SET)
                     .message("Chưa đặt GPA mục tiêu tốt nghiệp. Hãy cập nhật targetGpa tại Profile.")
                     .build();
-        if (student.targetGpa().signum() < 0 || student.targetGpa().compareTo(BigDecimal.valueOf(4)) > 0)
+        if (targetGpa.signum() < 0 || targetGpa.compareTo(BigDecimal.valueOf(4)) > 0)
             return response.message("Mục tiêu GPA đã lưu nằm ngoài thang hệ bốn; cần cập nhật Profile.")
                     .build();
         var gradeScale = gradeScaleFacade.findCurrentGradeScale();
@@ -253,18 +341,26 @@ public class StudentGraduationGoalService {
                 .max(BigDecimal::compareTo)
                 .orElseThrow();
         var analysis = GraduationGoalPolicy.analyze(
-                gradedAttempts,
+                graduationHistory.gradedAttempts(),
                 remainingCourses.stream()
                         .map(course -> new GraduationGoalPolicy.RemainingCourse(course.subjectId(), course.credits()))
                         .toList(),
-                student.targetGpa(),
+                targetGpa,
                 maximumGrade4);
         response.remainingCredits(analysis.remainingCredits())
                 .projectedGradedCredits(analysis.projectedGradedCredits())
                 .maximumGrade4(maximumGrade4);
-        if (analysis.projectedPassedCredits() < curriculum.requiredGraduationCredits())
+        return buildGraduationProjectionResponse(response, analysis, requiredGraduationCredits, hasElectives);
+    }
+
+    private GraduationGoalResponse buildGraduationProjectionResponse(
+            GraduationGoalResponse.GraduationGoalResponseBuilder response,
+            GraduationGoalPolicy.GoalAnalysis analysis,
+            int requiredGraduationCredits,
+            boolean hasElectives) {
+        if (analysis.projectedPassedCredits() < requiredGraduationCredits)
             return response.status(
-                            electives.isEmpty()
+                            !hasElectives
                                     ? GraduationGoalStatus.DATA_INCOMPLETE
                                     : GraduationGoalStatus.NEEDS_CLARIFICATION)
                     .message(
@@ -290,14 +386,10 @@ public class StudentGraduationGoalService {
                 .build();
     }
 
-    private void validateRequest(GraduationGoalRequest request) {
-        if (request == null
-                || request.electiveCourseReferences() == null
-                || request.electiveCourseReferences().size() > GraduationGoalRequest.MAXIMUM_ELECTIVE_REFERENCES
-                || request.electiveCourseReferences().stream()
-                        .anyMatch(reference -> reference == null || reference.isBlank() || reference.length() > 255))
-            throw new StudentAcademicException(ErrorCode.VALIDATION_ERROR);
-    }
+    private record GraduationHistory(
+            List<GradedAttempt> gradedAttempts, List<GradedAttempt> latestGrades, Set<Long> passedThroughToday) {}
+
+    private record RemainingPlan(List<RemainingCourseResponse> courses, String incompleteReason) {}
 
     private void checkInterrupted() {
         if (Thread.currentThread().isInterrupted()) throw new CancellationException();

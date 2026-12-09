@@ -10,6 +10,7 @@ import com.eduhub.academic.api.dto.request.GpaSimulationRequest;
 import com.eduhub.academic.api.dto.response.GpaSimulationPreviewResponse;
 import com.eduhub.academic.api.dto.response.GpaSimulationSnapshotResponse;
 import com.eduhub.academic.application.exception.GpaSimulationException;
+import com.eduhub.academic.application.validation.AcademicRequestValidator;
 import com.eduhub.academic.domain.enums.*;
 import com.eduhub.academic.domain.enums.CourseGradeComparison;
 import com.eduhub.academic.domain.enums.GpaGoalStatus;
@@ -17,10 +18,13 @@ import com.eduhub.academic.domain.policy.GpaSimulationPolicy;
 import com.eduhub.academic.infrastructure.config.GpaGoalSolverSettings;
 import com.eduhub.scheduling.api.dto.response.SemesterResponse;
 import com.eduhub.shared.exception.ErrorCode;
+import jakarta.validation.Validation;
+import jakarta.validation.ValidatorFactory;
 import java.math.BigDecimal;
 import java.time.*;
 import java.util.*;
 import java.util.stream.Collectors;
+import org.junit.jupiter.api.AutoClose;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -31,7 +35,12 @@ class StudentGpaGoalServiceTest {
     StudentGpaSimulationService simulation = mock(StudentGpaSimulationService.class);
     GpaGoalSolverSettings settings = new GpaGoalSolverSettings();
     Clock clock = Clock.fixed(Instant.parse("2026-11-27T00:00:00Z"), ZoneId.of("Asia/Ho_Chi_Minh"));
-    StudentGpaGoalService service = new StudentGpaGoalService(simulation, settings, clock);
+
+    @AutoClose
+    static final ValidatorFactory validatorFactory = Validation.buildDefaultValidatorFactory();
+
+    StudentGpaGoalService service = new StudentGpaGoalService(
+            simulation, settings, clock, new AcademicRequestValidator(validatorFactory.getValidator()));
     Jwt principal = Jwt.withTokenValue("token")
             .header("alg", "HS256")
             .subject("student")
