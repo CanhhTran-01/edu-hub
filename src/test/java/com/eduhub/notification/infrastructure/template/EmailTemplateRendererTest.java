@@ -115,13 +115,4 @@ class EmailTemplateRendererTest {
                 .contains("truy cập hệ thống của nhà trường")
                 .doesNotContain("example.com", "null");
     }
-
-    @Test
-    void requiresAnAccountTemplateTypeInsteadOfInferringFromUsername() {
-        var command = SendAccountEmailRequest.builder()
-                .username("CNTT080101")
-                .temporaryPassword("12345")
-                .build();
-        assertThatThrownBy(() -> renderer.renderAccountEmail(command)).isInstanceOf(IllegalArgumentException.class);
-    }
 }

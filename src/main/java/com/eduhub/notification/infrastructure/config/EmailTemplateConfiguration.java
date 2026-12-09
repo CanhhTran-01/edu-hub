@@ -13,16 +13,17 @@ public class EmailTemplateConfiguration {
     @Bean("notificationEmailTemplateEngine")
     public TemplateEngine notificationEmailTemplateEngine() {
         TemplateEngine templateEngine = new TemplateEngine();
-        templateEngine.addTemplateResolver(createTemplateResolver(TemplateMode.HTML, "mail/*.html", 1));
-        templateEngine.addTemplateResolver(createTemplateResolver(TemplateMode.TEXT, "mail/*.txt", 2));
+        templateEngine.addTemplateResolver(
+                createTemplateResolver(TemplateMode.HTML, Set.of("email/*.html", "fragments/*.html"), 1));
+        templateEngine.addTemplateResolver(createTemplateResolver(TemplateMode.TEXT, Set.of("email-text/*.txt"), 2));
         return templateEngine;
     }
 
     private ClassLoaderTemplateResolver createTemplateResolver(
-            TemplateMode templateMode, String resolvablePattern, int resolverOrder) {
+            TemplateMode templateMode, Set<String> resolvablePatterns, int resolverOrder) {
         var templateResolver = new ClassLoaderTemplateResolver();
         templateResolver.setPrefix("templates/");
-        templateResolver.setResolvablePatterns(Set.of(resolvablePattern));
+        templateResolver.setResolvablePatterns(resolvablePatterns);
         templateResolver.setTemplateMode(templateMode);
         templateResolver.setCharacterEncoding(StandardCharsets.UTF_8.name());
         templateResolver.setOrder(resolverOrder);

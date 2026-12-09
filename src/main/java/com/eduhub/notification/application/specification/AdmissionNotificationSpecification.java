@@ -1,6 +1,5 @@
 package com.eduhub.notification.application.specification;
 
-import com.eduhub.notification.domain.enums.*;
 import com.eduhub.notification.domain.enums.NotificationDeliveryState;
 import com.eduhub.notification.domain.enums.NotificationStatus;
 import com.eduhub.notification.domain.model.QueuedAdmissionNotification;

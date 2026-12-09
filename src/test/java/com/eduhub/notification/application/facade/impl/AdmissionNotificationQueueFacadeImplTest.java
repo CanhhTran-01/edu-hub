@@ -8,6 +8,7 @@ import com.eduhub.notification.api.dto.request.QueueAdmissionNotificationRequest
 import com.eduhub.notification.api.dto.request.SearchAdmissionNotificationsRequest;
 import com.eduhub.notification.api.dto.response.AdmissionNotificationResponse;
 import com.eduhub.notification.application.event.AdmissionNotificationQueued;
+import com.eduhub.notification.application.service.QueuedAdmissionNotificationQueryService;
 import com.eduhub.notification.domain.enums.AdmissionNotificationKind;
 import com.eduhub.notification.domain.enums.NotificationDeliveryState;
 import com.eduhub.notification.domain.enums.NotificationStatus;
@@ -17,6 +18,7 @@ import com.eduhub.people.application.facade.PeopleFacade;
 import com.eduhub.people.application.facade.dto.AdmissionStudentInfo;
 import com.eduhub.shared.config.TimeConfig;
 import com.eduhub.shared.systemconfig.SystemConfigTestData;
+import com.eduhub.shared.systemconfig.application.service.SystemConfigService;
 import com.eduhub.shared.systemconfig.domain.enums.SystemConfigKey;
 import java.time.Clock;
 import java.time.Instant;
@@ -37,8 +39,12 @@ class AdmissionNotificationQueueFacadeImplTest {
             mock(QueuedAdmissionNotificationRepository.class);
     private final ApplicationEventPublisher events = mock(ApplicationEventPublisher.class);
     private final PeopleFacade.Admission people = mock(PeopleFacade.Admission.class);
-    private final AdmissionNotificationQueueFacadeImpl facade = new AdmissionNotificationQueueFacadeImpl(
-            notifications, events, CLOCK, SystemConfigTestData.configuredService(), people);
+    private final AdmissionNotificationQueueFacadeImpl facade = createFacade(SystemConfigTestData.configuredService());
+
+    private AdmissionNotificationQueueFacadeImpl createFacade(SystemConfigService systemConfigService) {
+        var queryService = new QueuedAdmissionNotificationQueryService(notifications, systemConfigService, people);
+        return new AdmissionNotificationQueueFacadeImpl(notifications, events, CLOCK, queryService);
+    }
 
     @BeforeEach
     void assignId() {
@@ -185,13 +191,8 @@ class AdmissionNotificationQueueFacadeImplTest {
 
     @Test
     void reportsPausedDispatchWithoutTreatingPendingMailAsComplete() {
-        var pausedFacade = new AdmissionNotificationQueueFacadeImpl(
-                notifications,
-                events,
-                CLOCK,
-                SystemConfigTestData.configuredService(
-                        java.util.Map.of(SystemConfigKey.ADMISSION_NOTIFICATIONS_ENABLED, "false")),
-                people);
+        var pausedFacade = createFacade(SystemConfigTestData.configuredService(
+                java.util.Map.of(SystemConfigKey.ADMISSION_NOTIFICATIONS_ENABLED, "false")));
         when(notifications.countDeliveryStates(List.of(2L)))
                 .thenReturn(List.of(deliveryCount(NotificationStatus.PENDING, 0, 1)));
         var progress = pausedFacade.getNotificationProgress(7L, List.of(2L), false, true);

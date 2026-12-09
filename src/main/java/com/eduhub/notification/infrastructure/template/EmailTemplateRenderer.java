@@ -25,28 +25,13 @@ public class EmailTemplateRenderer {
         this.systemConfigService = systemConfigService;
     }
 
+    /** Dựng email tài khoản từ request đã được facade kiểm tra. */
     public RenderedEmail renderAccountEmail(SendAccountEmailRequest request) {
-        validateAccountEmailRequest(request);
         return renderEmailTemplate(request.templateType(), request.username(), request.temporaryPassword());
     }
 
     public RenderedEmail renderAdmissionConfirmationEmail(SendAdmissionConfirmationEmailRequest request) {
         return renderEmailTemplate(EmailTemplateType.ADMISSION_CONFIRMED, request.username(), null);
-    }
-
-    private void validateAccountEmailRequest(SendAccountEmailRequest request) {
-        if (request.templateType() != EmailTemplateType.ACCOUNT_CREATED
-                && request.templateType() != EmailTemplateType.PASSWORD_RESET) {
-            throw new IllegalArgumentException("Account email requires an explicit account template type");
-        }
-
-        if (request.temporaryPassword() == null || request.temporaryPassword().isBlank()) {
-            throw new IllegalArgumentException("Temporary password is required");
-        }
-
-        if (request.templateType() == EmailTemplateType.ACCOUNT_CREATED && trimToNull(request.username()) == null) {
-            throw new IllegalArgumentException("New account email requires a username");
-        }
     }
 
     private RenderedEmail renderEmailTemplate(
@@ -60,8 +45,9 @@ public class EmailTemplateRenderer {
         return RenderedEmail.builder()
                 .subject(mailConfiguration.getString(MAIL_BRAND_NAME) + " - " + templateDefinition.subjectTitle())
                 .htmlBody(
-                        templateEngine.process("mail/" + templateDefinition.templateName() + ".html", templateContext))
-                .textBody(templateEngine.process("mail/" + templateDefinition.templateName() + ".txt", templateContext))
+                        templateEngine.process("email/" + templateDefinition.templateName() + ".html", templateContext))
+                .textBody(templateEngine.process(
+                        "email-text/" + templateDefinition.templateName() + ".txt", templateContext))
                 .build();
     }
 

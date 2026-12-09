@@ -12,6 +12,7 @@ import java.time.LocalDateTime;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.springframework.data.domain.Pageable;
+import org.springframework.transaction.UnexpectedRollbackException;
 
 class AdmissionNotificationDispatchServiceTest {
 
@@ -42,6 +43,22 @@ class AdmissionNotificationDispatchServiceTest {
         deliveryOrder.verify(notificationSender).sendScheduledAttempt(1L);
         deliveryOrder.verify(notificationSender).sendScheduledAttempt(2L);
         verify(notificationSender, never()).sendInitialAttempt(anyLong());
+    }
+
+    @Test
+    void continuesWithNextNotificationWhenAScheduledAttemptRollsBack() {
+        when(notificationRepository.findDueNotificationIds(
+                        anyList(), any(LocalDateTime.class), eq(4), any(Pageable.class)))
+                .thenReturn(List.of(1L, 2L));
+        doThrow(new UnexpectedRollbackException("Transaction rolled back"))
+                .when(notificationSender)
+                .sendScheduledAttempt(1L);
+
+        dispatchService.sendDueNotifications();
+
+        var deliveryOrder = inOrder(notificationSender);
+        deliveryOrder.verify(notificationSender).sendScheduledAttempt(1L);
+        deliveryOrder.verify(notificationSender).sendScheduledAttempt(2L);
     }
 
     @Test

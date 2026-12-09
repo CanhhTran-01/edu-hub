@@ -7,6 +7,7 @@ import com.eduhub.notification.application.facade.NotificationFacade;
 import com.eduhub.notification.infrastructure.mail.SmtpEmailSender;
 import com.eduhub.notification.infrastructure.template.EmailTemplateRenderer;
 import com.eduhub.notification.infrastructure.template.RenderedEmail;
+import jakarta.validation.Validator;
 import java.util.function.Supplier;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -26,9 +27,15 @@ public class ImmediateEmailNotificationFacadeImpl implements NotificationFacade.
 
     private final SmtpEmailSender smtpEmailSender;
     private final EmailTemplateRenderer templateRenderer;
+    private final Validator validator;
 
     @Override
     public EmailDeliveryResponse sendAccountEmail(SendAccountEmailRequest request) {
+        // Các caller dựng DTO nội bộ nên facade phải kích hoạt Bean Validation trước khi render.
+        if (request == null || !validator.validate(request).isEmpty()) {
+            log.warn("Notification account email request failed validation");
+            return buildTemplateRenderFailure();
+        }
         return renderAndSendEmail(request.recipient(), () -> templateRenderer.renderAccountEmail(request));
     }
 
@@ -54,14 +61,18 @@ public class ImmediateEmailNotificationFacadeImpl implements NotificationFacade.
             log.warn(
                     "Notification email rendering failed: failureType={}",
                     exception.getClass().getSimpleName());
-            return EmailDeliveryResponse.builder()
-                    .sent(false)
-                    .error("EMAIL_TEMPLATE_RENDER_FAILED")
-                    .build();
+            return buildTemplateRenderFailure();
         }
 
         // tiến hành gửi
         return sendRenderedEmail(recipientEmail, renderedEmail);
+    }
+
+    private EmailDeliveryResponse buildTemplateRenderFailure() {
+        return EmailDeliveryResponse.builder()
+                .sent(false)
+                .error("EMAIL_TEMPLATE_RENDER_FAILED")
+                .build();
     }
 
     private EmailDeliveryResponse sendRenderedEmail(String recipientEmail, RenderedEmail renderedEmail) {

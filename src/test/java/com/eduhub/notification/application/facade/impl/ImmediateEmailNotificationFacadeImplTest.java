@@ -10,15 +10,25 @@ import com.eduhub.notification.domain.enums.EmailTemplateType;
 import com.eduhub.notification.infrastructure.mail.SmtpEmailSender;
 import com.eduhub.notification.infrastructure.template.EmailTemplateRenderer;
 import com.eduhub.notification.infrastructure.template.RenderedEmail;
+import jakarta.validation.Validation;
+import jakarta.validation.ValidatorFactory;
+import java.util.stream.Stream;
+import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.NullSource;
 import org.springframework.mail.MailSendException;
 
 class ImmediateEmailNotificationFacadeImplTest {
+    private static final ValidatorFactory VALIDATOR_FACTORY = Validation.buildDefaultValidatorFactory();
+    private static final String RECIPIENT_EMAIL = "student@example.com";
+
     private final SmtpEmailSender mail = mock(SmtpEmailSender.class);
     private final EmailTemplateRenderer templates = mock(EmailTemplateRenderer.class);
     private final ImmediateEmailNotificationFacadeImpl facade =
-            new ImmediateEmailNotificationFacadeImpl(mail, templates);
+            new ImmediateEmailNotificationFacadeImpl(mail, templates, VALIDATOR_FACTORY.getValidator());
     private final RenderedEmail accountEmail = RenderedEmail.builder()
             .subject("Thông tin tài khoản")
             .textBody("Thông tin tài khoản")
@@ -29,6 +39,11 @@ class ImmediateEmailNotificationFacadeImplTest {
             .textBody("Dùng mật khẩu hiện tại")
             .htmlBody("<p>Dùng mật khẩu hiện tại</p>")
             .build();
+
+    @AfterAll
+    static void closeValidatorFactory() {
+        VALIDATOR_FACTORY.close();
+    }
 
     @BeforeEach
     void renderedContent() {
@@ -84,5 +99,27 @@ class ImmediateEmailNotificationFacadeImplTest {
         assertThat(result.sent()).isFalse();
         assertThat(result.error()).isEqualTo("EMAIL_TEMPLATE_RENDER_FAILED");
         verifyNoInteractions(mail);
+    }
+
+    @ParameterizedTest(name = "[{index}] từ chối request email tài khoản không hợp lệ")
+    @NullSource
+    @MethodSource("invalidAccountEmailRequests")
+    void rejectsInvalidAccountEmailBeforeRenderingOrSending(SendAccountEmailRequest request) {
+        var delivery = facade.sendAccountEmail(request);
+
+        assertThat(delivery.sent()).isFalse();
+        assertThat(delivery.error()).isEqualTo("EMAIL_TEMPLATE_RENDER_FAILED");
+        verifyNoInteractions(templates, mail);
+    }
+
+    private static Stream<SendAccountEmailRequest> invalidAccountEmailRequests() {
+        return Stream.of(
+                new SendAccountEmailRequest(RECIPIENT_EMAIL, "CNTT080101", "temporary", null),
+                new SendAccountEmailRequest(
+                        RECIPIENT_EMAIL, "CNTT080101", "temporary", EmailTemplateType.ADMISSION_CONFIRMED),
+                new SendAccountEmailRequest(RECIPIENT_EMAIL, null, "temporary", EmailTemplateType.ACCOUNT_CREATED),
+                new SendAccountEmailRequest(RECIPIENT_EMAIL, "\u2003", "temporary", EmailTemplateType.ACCOUNT_CREATED),
+                new SendAccountEmailRequest(RECIPIENT_EMAIL, null, null, EmailTemplateType.PASSWORD_RESET),
+                new SendAccountEmailRequest(RECIPIENT_EMAIL, null, "\u2003", EmailTemplateType.PASSWORD_RESET));
     }
 }
