@@ -15,6 +15,7 @@ import com.eduhub.aiassistant.application.exception.AiAssistantException;
 import com.eduhub.aiassistant.application.port.AiAdvisorModelPort.ConversationExchange;
 import com.eduhub.aiassistant.application.port.KnowledgeChunkPort;
 import com.eduhub.aiassistant.application.port.KnowledgeChunkPort.RetrievedChunk;
+import com.eduhub.aiassistant.application.validation.AiAssistantRequestValidator;
 import com.eduhub.aiassistant.domain.enums.*;
 import com.eduhub.aiassistant.domain.enums.ChatMessageRole;
 import com.eduhub.aiassistant.domain.model.*;
@@ -32,6 +33,8 @@ import com.eduhub.enrollment.domain.enums.MinimumExamScoreStatus;
 import com.eduhub.identity.api.dto.response.UserInfoResponse;
 import com.eduhub.scheduling.api.dto.response.SemesterResponse;
 import com.eduhub.shared.exception.ErrorCode;
+import jakarta.validation.Validation;
+import jakarta.validation.ValidatorFactory;
 import java.math.BigDecimal;
 import java.time.*;
 import java.util.*;
@@ -46,6 +49,8 @@ import org.springframework.security.oauth2.jwt.Jwt;
 import tools.jackson.databind.json.JsonMapper;
 
 class ChatHistoryServiceTest {
+    private static final ValidatorFactory VALIDATOR_FACTORY = Validation.buildDefaultValidatorFactory();
+
     AiAccessService accessService = mock(AiAccessService.class);
     ChatSessionRepository sessions = mock(ChatSessionRepository.class);
     ChatMessageRepository messages = mock(ChatMessageRepository.class);
@@ -57,7 +62,16 @@ class ChatHistoryServiceTest {
             JsonMapper.builder().findAndAddModules().build());
     Clock clock = Clock.fixed(Instant.parse("2026-11-18T17:00:00Z"), ZoneId.of("Asia/Ho_Chi_Minh"));
     ChatHistoryService service = new ChatHistoryService(
-            accessService, sessions, messages, references, chunks, properties, tokenCounter, clock, codec);
+            accessService,
+            sessions,
+            messages,
+            references,
+            chunks,
+            properties,
+            tokenCounter,
+            clock,
+            codec,
+            new AiAssistantRequestValidator(VALIDATOR_FACTORY.getValidator()));
     Jwt principal = Jwt.withTokenValue("token")
             .header("alg", "HS256")
             .subject("student")
@@ -70,6 +84,11 @@ class ChatHistoryServiceTest {
         properties.setFallbackMessage("Chưa đủ căn cứ.");
         when(accessService.requireStudent(principal))
                 .thenReturn(UserInfoResponse.builder().id(7L).build());
+    }
+
+    @AfterAll
+    static void closeValidatorFactory() {
+        VALIDATOR_FACTORY.close();
     }
 
     @Test

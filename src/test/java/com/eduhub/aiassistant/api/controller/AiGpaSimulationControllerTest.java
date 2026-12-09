@@ -95,7 +95,7 @@ class AiGpaSimulationControllerTest {
                         "Nhận xét tạm thời."));
         mvc.perform(post("/api/v1/ai/what-if/analyze")
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content(body("{\"enrollmentId\":11,\"grade4\":2.5}")))
+                        .content(body("{\"enrollmentId\":11,\"grade4\":2.500}")))
                 .andExpect(status().isOk())
                 .andExpect(header().string("Cache-Control", "no-store"))
                 .andExpect(jsonPath("$.data.comment").value("Nhận xét tạm thời."))
@@ -116,7 +116,9 @@ class AiGpaSimulationControllerTest {
                 "{\"enrollmentId\":11,\"grade4\":null}",
                 "{\"enrollmentId\":11,\"grade4\":true}",
                 "{\"enrollmentId\":11,\"grade4\":2,\"locked\":true}",
-                "{\"enrollmentId\":11,\"grade4\":4.1}"
+                "{\"enrollmentId\":11,\"grade4\":4.1}",
+                "{\"enrollmentId\":0,\"grade4\":2}",
+                "{\"enrollmentId\":11,\"grade4\":2.501}"
             })
     void rejectsCoercibleOrUnknownAssumptionFields(String assumption) throws Exception {
         mvc.perform(post("/api/v1/ai/what-if/preview")
@@ -138,6 +140,18 @@ class AiGpaSimulationControllerTest {
                         .content(request))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.errors[0].field").value(field));
+        verifyNoInteractions(service);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"preview", "analyze", "analyze/stream"})
+    void rejectsMalformedSnapshotReferenceAtEveryWhatIfEndpoint(String endpoint) throws Exception {
+        mvc.perform(post("/api/v1/ai/what-if/" + endpoint)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"snapshotRef\":\"old\",\"assumptions\":[]}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value(1001))
+                .andExpect(jsonPath("$.errors[0].field").value("snapshotRef"));
         verifyNoInteractions(service);
     }
 

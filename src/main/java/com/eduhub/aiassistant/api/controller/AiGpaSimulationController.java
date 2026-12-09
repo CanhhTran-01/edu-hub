@@ -13,6 +13,7 @@ import com.eduhub.aiassistant.infrastructure.config.AiAdvisorProperties;
 import com.eduhub.shared.common.ApiResponse;
 import com.eduhub.shared.common.ApiResponseFactory;
 import com.eduhub.shared.exception.ErrorCode;
+import jakarta.validation.Valid;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.time.Duration;
@@ -61,7 +62,7 @@ public class AiGpaSimulationController {
 
     @PostMapping("/preview")
     public ResponseEntity<ApiResponse<GpaSimulationPreviewResponse>> previewMyGpa(
-            @AuthenticationPrincipal Jwt principal, @RequestBody GpaSimulationRequest request) {
+            @AuthenticationPrincipal Jwt principal, @Valid @RequestBody GpaSimulationRequest request) {
         return ResponseEntity.ok()
                 .cacheControl(CacheControl.noStore())
                 .body(apiResponseFactory.success(simulationService.previewMyGpa(principal, request)));
@@ -69,7 +70,7 @@ public class AiGpaSimulationController {
 
     @PostMapping("/analyze")
     public ResponseEntity<ApiResponse<GpaSimulationCommentResponse>> analyzeMySimulation(
-            @AuthenticationPrincipal Jwt principal, @RequestBody GpaSimulationRequest request) {
+            @AuthenticationPrincipal Jwt principal, @Valid @RequestBody GpaSimulationRequest request) {
         return ResponseEntity.ok()
                 .cacheControl(CacheControl.noStore())
                 .body(apiResponseFactory.success(simulationService.analyzeMySimulation(principal, request)));
@@ -77,7 +78,7 @@ public class AiGpaSimulationController {
 
     @PostMapping(value = "/analyze/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
     public ResponseEntity<SseEmitter> streamSimulationComment(
-            @AuthenticationPrincipal Jwt principal, @RequestBody GpaSimulationRequest request) {
+            @AuthenticationPrincipal Jwt principal, @Valid @RequestBody GpaSimulationRequest request) {
         var emitter = new SseEmitter(properties
                 .getExecutionTimeout()
                 .plus(SSE_COMPLETION_GRACE_PERIOD)

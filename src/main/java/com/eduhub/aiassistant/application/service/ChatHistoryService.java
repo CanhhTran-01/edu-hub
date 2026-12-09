@@ -13,6 +13,7 @@ import com.eduhub.aiassistant.application.port.AiAdvisorModelPort.ConversationEx
 import com.eduhub.aiassistant.application.port.KnowledgeChunkPort;
 import com.eduhub.aiassistant.application.port.KnowledgeChunkPort.RetrievedChunk;
 import com.eduhub.aiassistant.application.specification.ChatSessionSpecification;
+import com.eduhub.aiassistant.application.validation.AiAssistantRequestValidator;
 import com.eduhub.aiassistant.domain.enums.*;
 import com.eduhub.aiassistant.domain.enums.ChatMessageRole;
 import com.eduhub.aiassistant.domain.model.*;
@@ -57,6 +58,7 @@ public class ChatHistoryService {
     private final AiTokenCounter tokenCounter;
     private final Clock clock;
     private final AdvisorMessageContentCodec contentCodec;
+    private final AiAssistantRequestValidator requestValidator;
 
     public record ConversationContext(
             Long sessionId,
@@ -100,7 +102,8 @@ public class ChatHistoryService {
 
     public PageResponse<ChatSessionSummaryResponse> getAllSessions(Jwt principal, SearchChatSessionsRequest request) {
         Long userId = accessService.requireStudent(principal).getId();
-        validateSessionSearchRequest(request);
+        requestValidator.validateRequest(request);
+        validateSessionSearchDates(request.getFromDate(), request.getToDate());
         var sessions = sessionRepository.findAll(
                 ChatSessionSpecification.ownedSessions(
                         userId, request.getKeyword(), request.getFromDate(), request.getToDate()),
@@ -128,14 +131,9 @@ public class ChatHistoryService {
                 .build();
     }
 
-    private void validateSessionSearchRequest(SearchChatSessionsRequest request) {
-        if (request.getPage() < 0
-                || request.getSize() < 1
-                || request.getSize() > 100
-                || (request.getFromDate() != null
-                        && request.getToDate() != null
-                        && request.getFromDate().isAfter(request.getToDate()))
-                || (request.getToDate() != null && request.getToDate().getYear() >= 9999)) {
+    private void validateSessionSearchDates(LocalDate fromDate, LocalDate toDate) {
+        // Truy vấn dùng ngày sau toDate làm cận trên loại trừ, nên phải giữ giới hạn năm.
+        if (toDate != null && (toDate.getYear() >= 9999 || (fromDate != null && fromDate.isAfter(toDate)))) {
             throw new AiAssistantException(ErrorCode.VALIDATION_ERROR);
         }
     }
@@ -163,13 +161,7 @@ public class ChatHistoryService {
     @Transactional
     public ChatSessionSummaryResponse renameSession(Jwt principal, String sessionId, RenameChatSessionRequest request) {
         Long userId = accessService.requireStudent(principal).getId();
-        if (request == null
-                || request.getTitle() == null
-                || request.getTitle().isBlank()
-                || request.getTitle().length() > 255) {
-            throw new AiAssistantException(
-                    ErrorCode.VALIDATION_ERROR, "title", "Tiêu đề hội thoại phải có từ 1 đến 255 ký tự");
-        }
+        requestValidator.validateRequest(request, "title", "Tiêu đề hội thoại phải có từ 1 đến 255 ký tự");
         ChatSession session = lockOwnedSession(sessionId, userId);
         // Cùng khóa với ghim/xóa và lưu lượt chat; giữ mốc tin nhắn để lượt đang chạy vẫn tiếp tục hợp lệ.
         session.updateTitle(request.getTitle());
@@ -181,9 +173,7 @@ public class ChatHistoryService {
     public ChatSessionSummaryResponse updateSessionPin(
             Jwt principal, String sessionId, UpdateChatSessionPinRequest request) {
         Long userId = accessService.requireStudent(principal).getId();
-        if (request == null || request.getPinned() == null) {
-            throw new AiAssistantException(ErrorCode.VALIDATION_ERROR, "pinned", "Trạng thái ghim không được để trống");
-        }
+        requestValidator.validateRequest(request, "pinned", "Trạng thái ghim không được để trống");
         ChatSession session = lockOwnedSession(sessionId, userId);
         // Chỉ sửa instance đang được quản lý; gửi lại cùng trạng thái không tạo thay đổi dữ liệu.
         session.updatePinned(request.getPinned());

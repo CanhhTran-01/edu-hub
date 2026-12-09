@@ -1,6 +1,5 @@
 package com.eduhub.aiassistant.application.service;
 
-import com.eduhub.aiassistant.api.dto.request.*;
 import com.eduhub.aiassistant.api.dto.request.SearchKnowledgeSourcesRequest;
 import com.eduhub.aiassistant.api.dto.request.UploadKnowledgeSourceRequest;
 import com.eduhub.aiassistant.api.dto.response.KnowledgeSourceDownloadResponse;
@@ -8,6 +7,7 @@ import com.eduhub.aiassistant.api.dto.response.KnowledgeSourceResponse;
 import com.eduhub.aiassistant.application.exception.AiAssistantException;
 import com.eduhub.aiassistant.application.port.KnowledgeChunkPort;
 import com.eduhub.aiassistant.application.specification.KnowledgeSourceSpecification;
+import com.eduhub.aiassistant.application.validation.AiAssistantRequestValidator;
 import com.eduhub.aiassistant.domain.enums.KnowledgeSourceStatus;
 import com.eduhub.aiassistant.domain.model.KnowledgeSource;
 import com.eduhub.aiassistant.domain.repository.KnowledgeSourceRepository;
@@ -25,6 +25,7 @@ import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.multipart.MultipartFile;
 
 /** Quản trị nguồn; trạng thái PROCESSING lưu trong DB đồng thời là công việc chờ worker nhận sau commit. */
 @Service
@@ -36,17 +37,15 @@ public class KnowledgeSourceService {
     private final KnowledgeChunkPort chunkPort;
     private final AiRagProperties properties;
     private final Clock clock;
+    private final AiAssistantRequestValidator requestValidator;
 
     @Transactional
     public KnowledgeSourceResponse upload(Jwt principal, UploadKnowledgeSourceRequest request) {
         Long actorId = accessService.requireAcademicAdmin(principal).getId();
-        validateUpload(request);
-        byte[] originalFile;
-        try {
-            originalFile = request.getFile().getBytes();
-        } catch (IOException exception) {
-            throw new AiAssistantException(ErrorCode.INVALID_AI_DOCUMENT);
-        }
+        requestValidator.validateRequest(request);
+        validateUploadFile(request.getFile());
+        validateSourceEffectivePeriod(request.getEffectiveDate(), request.getExpiryDate());
+        byte[] originalFile = readOriginalFile(request.getFile());
         String fileHash = hashFile(originalFile);
         sourceRepository.findByFileHashAndDeletedFalse(fileHash).ifPresent(existingSource -> {
             throw new AiAssistantException(
@@ -54,14 +53,7 @@ public class KnowledgeSourceService {
                     "file",
                     "Tệp đã tồn tại ở nguồn #" + existingSource.getId() + ": " + existingSource.getTitle());
         });
-        if (request.getPrevSourceId() != null) {
-            KnowledgeSource previousSource = lockSource(request.getPrevSourceId());
-            if (previousSource.getStatus() == KnowledgeSourceStatus.PROCESSING
-                    || previousSource.getStatus() == KnowledgeSourceStatus.FAILED
-                    || hasNewerSource(previousSource.getId())) {
-                throw new AiAssistantException(ErrorCode.KNOWLEDGE_SOURCE_STATE_INVALID);
-            }
-        }
+        if (request.getPrevSourceId() != null) lockAndValidatePredecessorForUpload(request.getPrevSourceId());
         // PROCESSING và tệp gốc cùng transaction; worker chỉ nhìn thấy nguồn sau commit.
         KnowledgeSource source = saveProcessingSource(actorId, request, fileHash, originalFile);
         // TODO(AUDIT_LOG): Lưu kết quả sau commit khi có audit; không lưu hash hoặc nội dung tệp vào log.
@@ -72,7 +64,7 @@ public class KnowledgeSourceService {
     @Transactional(readOnly = true)
     public PageResponse<KnowledgeSourceResponse> findSources(Jwt principal, SearchKnowledgeSourcesRequest request) {
         accessService.requireAcademicAdmin(principal);
-        validatePage(request.getPage(), request.getSize());
+        requestValidator.validateRequest(request);
         var sources = sourceRepository.findAll(
                 KnowledgeSourceSpecification.matches(request.getKeyword(), request.getStatus()),
                 PageRequest.of(request.getPage(), request.getSize(), Sort.by(Sort.Direction.DESC, "id")));
@@ -210,32 +202,42 @@ public class KnowledgeSourceService {
                 LocalDate.now(clock), LocalDateTime.ofInstant(clock.instant(), ZoneOffset.UTC));
     }
 
-    private void validateUpload(UploadKnowledgeSourceRequest request) {
-        if (request == null
-                || request.getFile() == null
-                || request.getFile().isEmpty()
-                || request.getFile().getOriginalFilename() == null
-                || request.getTitle() == null
-                || request.getTitle().isBlank()
-                || request.getTitle().length() > 255
-                || request.getDocumentType() == null
-                || request.getDocumentType().isBlank()
-                || request.getDocumentType().length() > 50
-                || request.getEffectiveDate() == null
-                || (request.getPrevSourceId() != null && request.getPrevSourceId() <= 0)) {
+    private void validateUploadFile(MultipartFile file) {
+        String originalFilename = file.getOriginalFilename();
+        if (file.isEmpty() || originalFilename == null) {
             throw new AiAssistantException(ErrorCode.VALIDATION_ERROR);
         }
-        String filename = request.getFile().getOriginalFilename().trim().toLowerCase(Locale.ROOT);
+        String filename = originalFilename.trim().toLowerCase(Locale.ROOT);
         if (filename.length() > 255
                 || !(filename.endsWith(".pdf") || filename.endsWith(".docx") || filename.endsWith(".txt"))) {
             throw new AiAssistantException(ErrorCode.INVALID_AI_DOCUMENT);
         }
-        if (request.getFile().getSize() > properties.getMaxFileSize().toBytes()) {
+        if (file.getSize() > properties.getMaxFileSize().toBytes()) {
             throw new AiAssistantException(ErrorCode.AI_DOCUMENT_TOO_LARGE);
         }
-        if (request.getExpiryDate() != null && request.getExpiryDate().isBefore(request.getEffectiveDate())) {
+    }
+
+    private void validateSourceEffectivePeriod(LocalDate effectiveDate, LocalDate expiryDate) {
+        if (expiryDate != null && expiryDate.isBefore(effectiveDate)) {
             throw new AiAssistantException(
                     ErrorCode.VALIDATION_ERROR, "expiryDate", "Ngày hết hiệu lực không được trước ngày hiệu lực");
+        }
+    }
+
+    private byte[] readOriginalFile(MultipartFile file) {
+        try {
+            return file.getBytes();
+        } catch (IOException exception) {
+            throw new AiAssistantException(ErrorCode.INVALID_AI_DOCUMENT);
+        }
+    }
+
+    private void lockAndValidatePredecessorForUpload(Long previousSourceId) {
+        KnowledgeSource previousSource = lockSource(previousSourceId);
+        if (previousSource.getStatus() == KnowledgeSourceStatus.PROCESSING
+                || previousSource.getStatus() == KnowledgeSourceStatus.FAILED
+                || hasNewerSource(previousSource.getId())) {
+            throw new AiAssistantException(ErrorCode.KNOWLEDGE_SOURCE_STATE_INVALID);
         }
     }
 
@@ -245,10 +247,6 @@ public class KnowledgeSourceService {
         } catch (NoSuchAlgorithmException exception) {
             throw new AiAssistantException(ErrorCode.AI_SERVICE_UNAVAILABLE);
         }
-    }
-
-    private void validatePage(int page, int size) {
-        if (page < 0 || size < 1 || size > 100) throw new AiAssistantException(ErrorCode.VALIDATION_ERROR);
     }
 
     private KnowledgeSourceResponse response(KnowledgeSource source) {

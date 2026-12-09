@@ -7,12 +7,15 @@ import static org.mockito.Mockito.*;
 import com.eduhub.aiassistant.api.dto.request.UploadKnowledgeSourceRequest;
 import com.eduhub.aiassistant.application.exception.AiAssistantException;
 import com.eduhub.aiassistant.application.port.KnowledgeChunkPort;
+import com.eduhub.aiassistant.application.validation.AiAssistantRequestValidator;
 import com.eduhub.aiassistant.domain.enums.KnowledgeSourceStatus;
 import com.eduhub.aiassistant.domain.model.KnowledgeSource;
 import com.eduhub.aiassistant.domain.repository.KnowledgeSourceRepository;
 import com.eduhub.aiassistant.infrastructure.config.AiRagProperties;
 import com.eduhub.identity.api.dto.response.UserInfoResponse;
 import com.eduhub.shared.exception.ErrorCode;
+import jakarta.validation.Validation;
+import jakarta.validation.ValidatorFactory;
 import java.time.*;
 import java.util.*;
 import org.junit.jupiter.api.*;
@@ -23,12 +26,20 @@ import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.security.oauth2.jwt.Jwt;
 
 class KnowledgeSourceServiceTest {
+    private static final ValidatorFactory VALIDATOR_FACTORY = Validation.buildDefaultValidatorFactory();
+
     AiAccessService accessService = mock(AiAccessService.class);
     KnowledgeSourceRepository sources = mock(KnowledgeSourceRepository.class);
     KnowledgeChunkPort chunks = mock(KnowledgeChunkPort.class);
     AiRagProperties properties = new AiRagProperties();
     Clock clock = Clock.fixed(Instant.parse("2026-11-18T17:00:00Z"), ZoneId.of("Asia/Ho_Chi_Minh"));
-    KnowledgeSourceService service = new KnowledgeSourceService(accessService, sources, chunks, properties, clock);
+    KnowledgeSourceService service = new KnowledgeSourceService(
+            accessService,
+            sources,
+            chunks,
+            properties,
+            clock,
+            new AiAssistantRequestValidator(VALIDATOR_FACTORY.getValidator()));
     Jwt principal =
             Jwt.withTokenValue("token").header("alg", "HS256").subject("admin").build();
 
@@ -36,6 +47,31 @@ class KnowledgeSourceServiceTest {
     void authenticate() {
         when(accessService.requireAcademicAdmin(principal))
                 .thenReturn(UserInfoResponse.builder().id(7L).build());
+    }
+
+    @AfterAll
+    static void closeValidatorFactory() {
+        VALIDATOR_FACTORY.close();
+    }
+
+    @Test
+    void rejectsInvalidUploadMetadataAndEffectivePeriodBeforeAccessingSources() {
+        var invalidMetadata = uploadRequest();
+        invalidMetadata.setPrevSourceId(0L);
+        assertThatThrownBy(() -> service.upload(principal, invalidMetadata))
+                .isInstanceOfSatisfying(AiAssistantException.class, exception -> {
+                    assertThat(exception.getErrorCode()).isEqualTo(ErrorCode.VALIDATION_ERROR);
+                    assertThat(exception.getFieldErrors()).isEmpty();
+                });
+
+        var invalidPeriod = uploadRequest();
+        invalidPeriod.setExpiryDate(invalidPeriod.getEffectiveDate().minusDays(1));
+        assertThatThrownBy(() -> service.upload(principal, invalidPeriod))
+                .isInstanceOfSatisfying(AiAssistantException.class, exception -> {
+                    assertThat(exception.getErrorCode()).isEqualTo(ErrorCode.VALIDATION_ERROR);
+                    assertThat(exception.getFieldErrors().getFirst().getField()).isEqualTo("expiryDate");
+                });
+        verifyNoInteractions(sources, chunks);
     }
 
     @Test

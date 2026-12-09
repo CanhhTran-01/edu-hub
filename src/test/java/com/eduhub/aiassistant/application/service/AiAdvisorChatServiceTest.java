@@ -24,6 +24,7 @@ import com.eduhub.aiassistant.application.port.*;
 import com.eduhub.aiassistant.application.port.AiAdvisorModelPort;
 import com.eduhub.aiassistant.application.port.KnowledgeChunkPort;
 import com.eduhub.aiassistant.application.service.AdvisorChatExecution.ModelUsage;
+import com.eduhub.aiassistant.application.validation.AiAssistantRequestValidator;
 import com.eduhub.aiassistant.domain.enums.AdvisorRequestState;
 import com.eduhub.aiassistant.infrastructure.adapter.AiTokenCounter;
 import com.eduhub.aiassistant.infrastructure.adapter.OllamaChatModelCatalog;
@@ -38,11 +39,14 @@ import com.eduhub.people.application.facade.PeopleFacade;
 import com.eduhub.scheduling.api.dto.response.SemesterResponse;
 import com.eduhub.shared.exception.ErrorCode;
 import com.eduhub.shared.outbox.TelemetryEvent;
+import jakarta.validation.Validation;
+import jakarta.validation.ValidatorFactory;
 import java.math.BigDecimal;
 import java.time.*;
 import java.util.*;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.Semaphore;
+import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -54,6 +58,8 @@ import org.springframework.scheduling.TaskScheduler;
 import org.springframework.security.oauth2.jwt.Jwt;
 
 class AiAdvisorChatServiceTest {
+    private static final ValidatorFactory VALIDATOR_FACTORY = Validation.buildDefaultValidatorFactory();
+
     AiAccessService access = mock(AiAccessService.class);
     ChatHistoryService history = mock(ChatHistoryService.class);
     AiAdvisorModelPort model = mock(AiAdvisorModelPort.class);
@@ -116,6 +122,7 @@ class AiAdvisorChatServiceTest {
                 .execute(any(Runnable.class));
         service = new AiAdvisorChatService(
                 access,
+                new AiAssistantRequestValidator(VALIDATOR_FACTORY.getValidator()),
                 history,
                 model,
                 new AiUsageTelemetryPublisher(telemetryEvents, peopleAcademic),
@@ -128,6 +135,33 @@ class AiAdvisorChatServiceTest {
                 executor,
                 scheduler,
                 capacity);
+    }
+
+    @AfterAll
+    static void closeValidatorFactory() {
+        VALIDATOR_FACTORY.close();
+    }
+
+    @Test
+    void rejectsInvalidDirectChatRequestsBeforeLookingUpConversationOrModel() {
+        var missingRequestId = request();
+        missingRequestId.setClientRequestId(null);
+        var blankMessage = request();
+        blankMessage.setMessage("\u2003");
+        var oversizedMessage = request();
+        oversizedMessage.setMessage("a".repeat(2001));
+        var oversizedSessionId = request();
+        oversizedSessionId.setSessionId("1".repeat(21));
+
+        for (var invalidRequest :
+                Arrays.asList(null, missingRequestId, blankMessage, oversizedMessage, oversizedSessionId)) {
+            assertThatThrownBy(() -> service.prepareChat(principal, invalidRequest))
+                    .isInstanceOfSatisfying(AiAssistantException.class, exception -> {
+                        assertThat(exception.getErrorCode()).isEqualTo(ErrorCode.VALIDATION_ERROR);
+                        assertThat(exception.getFieldErrors()).isEmpty();
+                    });
+        }
+        verifyNoInteractions(history, modelCatalog, limiter);
     }
 
     @Test
