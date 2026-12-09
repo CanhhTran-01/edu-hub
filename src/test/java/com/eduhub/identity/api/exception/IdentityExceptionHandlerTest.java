@@ -89,13 +89,14 @@ class IdentityExceptionHandlerTest {
     void missingPrincipalProducesModuleAuthenticationError() throws Exception {
         doThrow(new IdentityAuthenticationException(ErrorCode.UNAUTHENTICATED))
                 .when(authService)
-                .logout(isNull(), eq("refresh"));
+                .logout(isNull(), any());
         mvc.perform(post("/api/v1/auth/logout")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"refreshToken\":\"refresh\"}"))
                 .andExpect(status().isUnauthorized())
                 .andExpect(jsonPath("$.code").value(4000));
-        verify(authService).logout(null, "refresh");
+        verify(authService)
+                .logout(isNull(), argThat(request -> request.getRefreshToken().equals("refresh")));
     }
 
     @Test
@@ -105,21 +106,23 @@ class IdentityExceptionHandlerTest {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"refreshToken\":\"refresh\"}"))
                 .andExpect(status().isOk());
-        verify(authService).logout(same(authenticatedJwt), eq("refresh"));
+        verify(authService).logout(same(authenticatedJwt), argThat(request -> request.getRefreshToken()
+                .equals("refresh")));
     }
 
     @Test
     void rawBearerHeaderDoesNotSupplyPrincipalWithoutSecurityContext() throws Exception {
         doThrow(new IdentityAuthenticationException(ErrorCode.UNAUTHENTICATED))
                 .when(authService)
-                .logout(isNull(), eq("refresh"));
+                .logout(isNull(), any());
         mvc.perform(post("/api/v1/auth/logout")
                         .header("Authorization", "Bearer not-authenticated")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"refreshToken\":\"refresh\"}"))
                 .andExpect(status().isUnauthorized())
                 .andExpect(jsonPath("$.code").value(4000));
-        verify(authService).logout(null, "refresh");
+        verify(authService)
+                .logout(isNull(), argThat(request -> request.getRefreshToken().equals("refresh")));
     }
 
     private Jwt authenticate() {
@@ -166,6 +169,18 @@ class IdentityExceptionHandlerTest {
                         .content("{\"refreshToken\":\" \"}"))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.code").value(1001));
+        verifyNoInteractions(authService);
+    }
+
+    @Test
+    void logoutReportsBlankRefreshTokenAsAFieldErrorBeforeCallingTheService() throws Exception {
+        authenticate();
+        mvc.perform(post("/api/v1/auth/logout")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"refreshToken\":\" \"}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value(1001))
+                .andExpect(jsonPath("$.errors[0].field").value("refreshToken"));
         verifyNoInteractions(authService);
     }
 

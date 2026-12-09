@@ -7,6 +7,7 @@ import static org.mockito.Mockito.*;
 
 import com.eduhub.identity.api.dto.request.ChangePasswordRequest;
 import com.eduhub.identity.api.dto.request.LoginRequest;
+import com.eduhub.identity.api.dto.request.LogoutRequest;
 import com.eduhub.identity.api.dto.request.RefreshTokenRequest;
 import com.eduhub.identity.application.exception.IdentityAuthenticationException;
 import com.eduhub.identity.application.exception.PasswordValidationException;
@@ -24,12 +25,15 @@ import com.eduhub.shared.exception.ErrorCode;
 import com.eduhub.shared.systemconfig.SystemConfigTestData;
 import com.eduhub.shared.systemconfig.application.service.SystemConfigService;
 import com.eduhub.shared.systemconfig.domain.enums.SystemConfigKey;
+import jakarta.validation.Validation;
+import jakarta.validation.ValidatorFactory;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Optional;
+import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -49,6 +53,7 @@ import org.springframework.transaction.support.SimpleTransactionStatus;
 
 class AuthApplicationServiceTest {
 
+    private static final ValidatorFactory VALIDATOR_FACTORY = Validation.buildDefaultValidatorFactory();
     private static final Clock CLOCK = Clock.fixed(
             Instant.parse("2026-11-18T17:30:00Z"),
             new TimeConfig().applicationClock().getZone());
@@ -70,13 +75,38 @@ class AuthApplicationServiceTest {
             authenticationManager,
             systemConfigService,
             mock(PeopleFacade.LoginProfile.class),
-            CLOCK);
+            CLOCK,
+            VALIDATOR_FACTORY.getValidator());
     private final Jwt authenticatedJwt = Jwt.withTokenValue("unit-token")
             .header("alg", "HS256")
             .subject("account")
             .claim("uid", 7L)
             .claim("sid", 9L)
             .build();
+
+    @AfterAll
+    static void closeValidatorFactory() {
+        VALIDATOR_FACTORY.close();
+    }
+
+    @Test
+    void rejectsInvalidLogoutRequestsBeforeOpeningATransaction() {
+        assertThatThrownBy(() -> service.logout(authenticatedJwt, null))
+                .isInstanceOfSatisfying(
+                        IdentityAuthenticationException.class,
+                        exception -> assertThat(exception.getErrorCode()).isEqualTo(ErrorCode.UNAUTHENTICATED));
+        assertThatThrownBy(() -> service.logout(authenticatedJwt, logoutRequest(" ")))
+                .isInstanceOfSatisfying(
+                        IdentityAuthenticationException.class,
+                        exception -> assertThat(exception.getErrorCode()).isEqualTo(ErrorCode.UNAUTHENTICATED));
+        verifyNoInteractions(transactionManager, users, refreshTokens);
+    }
+
+    private LogoutRequest logoutRequest(String refreshToken) {
+        LogoutRequest request = new LogoutRequest();
+        request.setRefreshToken(refreshToken);
+        return request;
+    }
 
     @BeforeEach
     void transactions() {
@@ -128,7 +158,7 @@ class AuthApplicationServiceTest {
         RefreshToken session = session(7L, 9L);
         session.setRevoked(alreadyRevoked);
         allowLogout(session);
-        service.logout(authenticatedJwt, "refresh-token");
+        service.logout(authenticatedJwt, logoutRequest("refresh-token"));
         assertThat(session.isRevoked()).isTrue();
         verify(refreshTokens).save(session);
         verify(transactionManager).commit(any());
@@ -143,7 +173,7 @@ class AuthApplicationServiceTest {
     void logoutRejectsRefreshTokenOfAnotherUserOrSession(boolean differentUser) {
         RefreshToken session = differentUser ? session(8L, 9L) : session(7L, 10L);
         allowLogout(session);
-        assertThatThrownBy(() -> service.logout(authenticatedJwt, "refresh-token"))
+        assertThatThrownBy(() -> service.logout(authenticatedJwt, logoutRequest("refresh-token")))
                 .isInstanceOfSatisfying(
                         IdentityAuthenticationException.class,
                         exception -> assertThat(exception.getErrorCode()).isEqualTo(ErrorCode.UNAUTHENTICATED));
@@ -158,7 +188,7 @@ class AuthApplicationServiceTest {
         RefreshToken session = session(7L, 9L);
         session.setExpiresAt(LocalDateTime.now(CLOCK).minusMinutes(1));
         allowLogout(session);
-        assertThatThrownBy(() -> service.logout(authenticatedJwt, "refresh-token"))
+        assertThatThrownBy(() -> service.logout(authenticatedJwt, logoutRequest("refresh-token")))
                 .isInstanceOf(IdentityAuthenticationException.class);
         assertThat(session.isRevoked()).isFalse();
         verify(refreshTokens, never()).save(any());
@@ -166,7 +196,7 @@ class AuthApplicationServiceTest {
 
     @Test
     void logoutWithoutPrincipalFailsBeforeTransactionOrDatabaseAccess() {
-        assertThatThrownBy(() -> service.logout(null, "refresh-token"))
+        assertThatThrownBy(() -> service.logout(null, logoutRequest("refresh-token")))
                 .isInstanceOfSatisfying(
                         IdentityAuthenticationException.class,
                         exception -> assertThat(exception.getErrorCode()).isEqualTo(ErrorCode.UNAUTHENTICATED));
@@ -323,7 +353,7 @@ class AuthApplicationServiceTest {
         activeToken.setTokenFamilyId(previousToken.getTokenFamilyId());
         when(refreshTokens.findByTokenFamilyIdAndRevokedFalse(previousToken.getTokenFamilyId()))
                 .thenReturn(List.of(activeToken));
-        service.logout(authenticatedJwt, "refresh-token");
+        service.logout(authenticatedJwt, logoutRequest("refresh-token"));
         assertThat(activeToken.isRevoked()).isTrue();
         verify(refreshTokens, never()).findByUser_IdAndRevokedFalse(any());
     }

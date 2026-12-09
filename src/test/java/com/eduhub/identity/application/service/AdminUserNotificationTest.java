@@ -57,7 +57,8 @@ class AdminUserNotificationTest {
             immediateEmailNotifications,
             new BCryptPasswordEncoder(4),
             mock(PeopleFacade.AccountProfile.class),
-            CLOCK);
+            CLOCK,
+            mock(jakarta.validation.Validator.class));
     private User target;
 
     @BeforeEach

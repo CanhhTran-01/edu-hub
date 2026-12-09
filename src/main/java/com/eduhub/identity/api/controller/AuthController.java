@@ -43,7 +43,7 @@ public class AuthController {
     @PostMapping("/logout")
     public ApiResponse<Void> logout(
             @AuthenticationPrincipal Jwt authenticatedJwt, @Valid @RequestBody LogoutRequest request) {
-        authService.logout(authenticatedJwt, request.getRefreshToken());
+        authService.logout(authenticatedJwt, request);
         return apiResponseFactory.successWithMessage("Đăng xuất thành công");
     }
 

@@ -7,8 +7,6 @@ import com.eduhub.shared.exception.ErrorCode;
 
 /** Quy tắc khóa/mở khóa/reset; service cung cấp trạng thái và số admin sau khi đã giữ khóa cần thiết. */
 public final class UserAccountAdministrationPolicy {
-    private static final int MAXIMUM_LOCK_REASON_LENGTH = 500;
-
     private UserAccountAdministrationPolicy() {}
 
     public static void validateTargetAccountStatus(UserStatus targetStatus) {
@@ -25,12 +23,6 @@ public final class UserAccountAdministrationPolicy {
                 && RoleName.SYSTEM_ADMIN.name().equals(actorRoleName)
                 && activeSystemAdminCount <= 1) {
             throw new IdentityAccountException(ErrorCode.UNAUTHORIZED);
-        }
-    }
-
-    public static void validateLockReason(String reason) {
-        if (reason == null || reason.isBlank() || reason.length() > MAXIMUM_LOCK_REASON_LENGTH) {
-            throw new IdentityAccountException(ErrorCode.VALIDATION_ERROR);
         }
     }
 }

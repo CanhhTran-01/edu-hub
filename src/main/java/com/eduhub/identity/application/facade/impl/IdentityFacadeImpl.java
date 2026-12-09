@@ -23,6 +23,7 @@ import com.eduhub.notification.application.facade.NotificationFacade;
 import com.eduhub.notification.domain.enums.EmailTemplateType;
 import com.eduhub.shared.common.TextsNormalizer;
 import com.eduhub.shared.exception.ErrorCode;
+import jakarta.validation.Validator;
 import java.time.Clock;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
@@ -51,23 +52,21 @@ public class IdentityFacadeImpl implements IdentityFacade {
     private final PasswordEncoder encoder;
     private final PasswordSettings passwordSettings;
     private final Clock clock;
+    private final Validator requestValidator;
 
     @Override
     @Transactional
     public Long createLecturerAccountWithoutNotification(CreateLecturerAccountRequest request) {
-        if (users.existsByUsername(request.username())) {
-            throw new IdentityAccountException(ErrorCode.DUPLICATE_LECTURER_CODE);
-        }
-        Role role = roles.findByRoleNameAndDeletedFalse(RoleName.LECTURER.name())
-                .orElseThrow(() -> new IdentityAccountException(ErrorCode.VALIDATION_ERROR));
-        return saveInitialAccount(request.username(), request.email(), role).getId();
+        requireValidAccountCreationRequest(request);
+        return createInitialAccount(
+                request.username(), request.email(), RoleName.LECTURER, ErrorCode.DUPLICATE_LECTURER_CODE);
     }
 
     @Override
     @Transactional(readOnly = true)
     public AccountNotificationResponse sendLecturerAccountNotification(Long userId) {
 
-        User account = user(userId);
+        User account = requireAccountById(userId);
 
         // Kiểm tra loại tài khoản nhận thông báo, không phải quyền của người gọi.
         if (account.isDeleted()
@@ -86,13 +85,15 @@ public class IdentityFacadeImpl implements IdentityFacade {
     @Override
     @Transactional
     public Long createStudentAccountWithoutNotification(CreateStudentAccountRequest request) {
-        return createStudentAccountRecord(request);
+        requireValidAccountCreationRequest(request);
+        return createInitialAccount(
+                request.username(), request.email(), RoleName.STUDENT, ErrorCode.DUPLICATE_STUDENT_CODE);
     }
 
     @Override
     public AccountNotificationResponse sendStudentAccountNotification(Long userId) {
 
-        User user = user(userId);
+        User user = requireAccountById(userId);
 
         if (!user.isFirstLogin()) {
             return new AccountNotificationResponse(userId, false, "ACCOUNT_ALREADY_ACTIVATED");
@@ -126,7 +127,7 @@ public class IdentityFacadeImpl implements IdentityFacade {
     @Override
     @Transactional(readOnly = true)
     public UserInfoResponse requireCurrentUser(Jwt authenticatedJwt) {
-        return response(currentUserAuthenticationService.requireCurrentUser(authenticatedJwt));
+        return toUserInfoResponse(currentUserAuthenticationService.requireCurrentUser(authenticatedJwt));
     }
 
     @Override
@@ -173,7 +174,7 @@ public class IdentityFacadeImpl implements IdentityFacade {
 
     @Override
     public StudentAccountResponse getStudentAccount(Long userId) {
-        User account = user(userId);
+        User account = requireAccountById(userId);
         if (account.isDeleted()
                 || !RoleName.STUDENT.name().equals(account.getRole().getRoleName())) {
             throw new IdentityAccountException(ErrorCode.USER_NOT_FOUND);
@@ -206,19 +207,19 @@ public class IdentityFacadeImpl implements IdentityFacade {
         return new AccountNotificationResponse(userId, delivery.sent(), delivery.error());
     }
 
-    private Long createStudentAccountRecord(CreateStudentAccountRequest request) {
-
-        if (users.existsByUsername(request.username())) {
-            throw new IdentityAccountException(ErrorCode.DUPLICATE_STUDENT_CODE);
+    private void requireValidAccountCreationRequest(Object request) {
+        if (request == null || !requestValidator.validate(request).isEmpty()) {
+            throw new IdentityAccountException(ErrorCode.VALIDATION_ERROR);
         }
-
-        Role role = roles.findByRoleNameAndDeletedFalse(RoleName.STUDENT.name())
-                .orElseThrow(() -> new IdentityAccountException(ErrorCode.VALIDATION_ERROR));
-
-        return saveInitialAccount(request.username(), request.email(), role).getId();
     }
 
-    private User saveInitialAccount(String username, String email, Role role) {
+    private Long createInitialAccount(String username, String email, RoleName roleName, ErrorCode duplicateCodeError) {
+        if (users.existsByUsername(username)) {
+            throw new IdentityAccountException(duplicateCodeError);
+        }
+        Role role = roles.findByRoleNameAndDeletedFalse(roleName.name())
+                .orElseThrow(() -> new IdentityAccountException(ErrorCode.VALIDATION_ERROR));
+
         User user = new User();
 
         user.setUsername(username);
@@ -229,7 +230,7 @@ public class IdentityFacadeImpl implements IdentityFacade {
         user.setStatus(UserStatus.ACTIVE);
         user.setFirstLogin(true);
 
-        return users.save(user);
+        return users.save(user).getId();
     }
 
     @Override
@@ -237,11 +238,11 @@ public class IdentityFacadeImpl implements IdentityFacade {
         return users.existsByUsername(username);
     }
 
-    private User user(Long id) {
-        return users.findById(id).orElseThrow(() -> new IdentityAccountException(ErrorCode.USER_NOT_FOUND));
+    private User requireAccountById(Long userId) {
+        return users.findById(userId).orElseThrow(() -> new IdentityAccountException(ErrorCode.USER_NOT_FOUND));
     }
 
-    private UserInfoResponse response(User user) {
+    private UserInfoResponse toUserInfoResponse(User user) {
         return UserInfoResponse.builder()
                 .id(user.getId())
                 .username(user.getUsername())

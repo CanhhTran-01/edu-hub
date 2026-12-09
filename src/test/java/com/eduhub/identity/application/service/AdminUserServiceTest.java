@@ -22,11 +22,14 @@ import com.eduhub.people.api.dto.response.AccountProfileContactResponse;
 import com.eduhub.people.application.facade.PeopleFacade;
 import com.eduhub.shared.config.TimeConfig;
 import com.eduhub.shared.exception.ErrorCode;
+import jakarta.validation.Validation;
+import jakarta.validation.ValidatorFactory;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Optional;
+import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -44,6 +47,7 @@ import org.springframework.security.oauth2.jwt.JwtEncoder;
 
 class AdminUserServiceTest {
 
+    private static final ValidatorFactory VALIDATOR_FACTORY = Validation.buildDefaultValidatorFactory();
     private static final Clock CLOCK = Clock.fixed(
             Instant.parse("2026-11-18T17:30:00Z"),
             new TimeConfig().applicationClock().getZone());
@@ -66,7 +70,8 @@ class AdminUserServiceTest {
             immediateEmailNotifications,
             passwordEncoder,
             accountProfiles,
-            CLOCK);
+            CLOCK,
+            VALIDATOR_FACTORY.getValidator());
     private final Jwt authenticatedJwt = Jwt.withTokenValue("unit-token")
             .header("alg", "HS256")
             .subject("admin")
@@ -77,6 +82,28 @@ class AdminUserServiceTest {
     private User actorUser;
     private User targetUser;
     private RefreshToken actorSession;
+
+    @AfterAll
+    static void closeValidatorFactory() {
+        VALIDATOR_FACTORY.close();
+    }
+
+    @Test
+    void validatesPaginationAndLockReasonForDirectCallsBeforeAnyRepositoryAccess() {
+        SearchUserAccountsRequest searchRequest = new SearchUserAccountsRequest();
+        searchRequest.setPage(-1);
+        assertThatThrownBy(() -> adminUserService.searchUserAccounts(authenticatedJwt, searchRequest))
+                .isInstanceOfSatisfying(
+                        IdentityAccountException.class,
+                        exception -> assertThat(exception.getErrorCode()).isEqualTo(ErrorCode.VALIDATION_ERROR));
+
+        assertThatThrownBy(() ->
+                        adminUserService.lockUserAccount(authenticatedJwt, 2L, new LockUserRequest("x".repeat(501))))
+                .isInstanceOfSatisfying(
+                        IdentityAccountException.class,
+                        exception -> assertThat(exception.getErrorCode()).isEqualTo(ErrorCode.VALIDATION_ERROR));
+        verifyNoInteractions(userRepository, refreshTokenRepository, roleRepository);
+    }
 
     @BeforeEach
     void setUp() {

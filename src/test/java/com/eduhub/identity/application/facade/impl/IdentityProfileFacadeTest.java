@@ -53,7 +53,8 @@ class IdentityProfileFacadeTest {
             mock(NotificationFacade.ImmediateEmail.class),
             mock(PasswordEncoder.class),
             new PasswordSettings("12345"),
-            CLOCK);
+            CLOCK,
+            mock(jakarta.validation.Validator.class));
     User user;
     RefreshToken session;
     Jwt authenticatedJwt = principal(7L);

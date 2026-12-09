@@ -4,6 +4,7 @@ import static com.eduhub.shared.systemconfig.domain.enums.SystemConfigKey.*;
 
 import com.eduhub.identity.api.dto.request.ChangePasswordRequest;
 import com.eduhub.identity.api.dto.request.LoginRequest;
+import com.eduhub.identity.api.dto.request.LogoutRequest;
 import com.eduhub.identity.api.dto.request.RefreshTokenRequest;
 import com.eduhub.identity.api.dto.response.LoginResponse;
 import com.eduhub.identity.api.dto.response.RefreshTokenResponse;
@@ -21,6 +22,7 @@ import com.eduhub.people.application.facade.PeopleFacade;
 import com.eduhub.shared.exception.ErrorCode;
 import com.eduhub.shared.systemconfig.api.dto.response.SystemConfigSnapshotResponse;
 import com.eduhub.shared.systemconfig.application.service.SystemConfigService;
+import jakarta.validation.Validator;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -52,6 +54,7 @@ public class AuthApplicationService {
     private final SystemConfigService systemConfigService;
     private final PeopleFacade.LoginProfile loginProfiles;
     private final Clock clock;
+    private final Validator requestValidator;
 
     private record LoginAttempt(LoginResponse response, ErrorCode error) {}
 
@@ -111,11 +114,7 @@ public class AuthApplicationService {
     }
 
     public RefreshTokenResponse refreshTokens(RefreshTokenRequest request) {
-        if (request == null
-                || request.getRefreshToken() == null
-                || request.getRefreshToken().isBlank()) {
-            throw new IdentityAuthenticationException(ErrorCode.UNAUTHENTICATED);
-        }
+        requireValidSessionRequest(request);
         String tokenHash = tokenService.hash(request.getRefreshToken());
         RefreshAttempt attempt = new TransactionTemplate(transactionManager)
                 .execute(status -> rotateRefreshTokenInTransaction(tokenHash));
@@ -154,9 +153,7 @@ public class AuthApplicationService {
         // 4. Phát hiện tái sử dụng token đã bị thu hồi và vô hiệu hóa toàn bộ token family.
         // Trả về lỗi thay vì ném exception để việc thu hồi token không bị rollback.
         if (currentToken.isRevoked()) {
-            refreshTokenRepository
-                    .findByTokenFamilyIdAndRevokedFalse(currentToken.getTokenFamilyId())
-                    .forEach(token -> token.setRevoked(true));
+            revokeRefreshTokenFamily(currentToken);
             return new RefreshAttempt(null, ErrorCode.UNAUTHENTICATED);
         }
 
@@ -167,6 +164,10 @@ public class AuthApplicationService {
             throw new IdentityAuthenticationException(ErrorCode.UNAUTHENTICATED);
         }
 
+        return new RefreshAttempt(issueReplacementTokenPair(user, currentToken, issuedAt), null);
+    }
+
+    private RefreshTokenResponse issueReplacementTokenPair(User user, RefreshToken currentToken, Instant issuedAt) {
         // 6. Xoay refresh token: tạo token mới cùng token family và thời hạn, đồng thời thu hồi token cũ.
         var authenticationConfiguration = systemConfigService.getSnapshot();
         String refreshToken = tokenService.newRefreshToken();
@@ -185,49 +186,60 @@ public class AuthApplicationService {
         if (expiresAt.isAfter(sessionExpiresAt)) expiresAt = sessionExpiresAt;
 
         // 8. Phát hành access token mới và trả về cặp token cùng thời hạn hiệu lực.
-        return new RefreshAttempt(
-                RefreshTokenResponse.builder()
-                        .accessToken(tokenService.generateAccessToken(user, nextToken.getId(), issuedAt, expiresAt))
-                        .refreshToken(refreshToken)
-                        .expiresIn(Duration.between(issuedAt, expiresAt).toSeconds())
-                        // TokenService đọc firstLogin/role hiện tại trong DB; refresh không nâng quyền JWT hạn chế.
-                        .requirePasswordChange(user.isFirstLogin())
-                        .build(),
-                null);
+        return RefreshTokenResponse.builder()
+                .accessToken(tokenService.generateAccessToken(user, nextToken.getId(), issuedAt, expiresAt))
+                .refreshToken(refreshToken)
+                .expiresIn(Duration.between(issuedAt, expiresAt).toSeconds())
+                // TokenService đọc firstLogin/role hiện tại trong DB; refresh không nâng quyền JWT hạn chế.
+                .requirePasswordChange(user.isFirstLogin())
+                .build();
     }
 
-    public void logout(Jwt authenticatedJwt, String refreshToken) {
-
+    public void logout(Jwt authenticatedJwt, LogoutRequest request) {
         TokenService.TokenClaims claims = tokenService.requireAuthenticatedClaims(authenticatedJwt);
+        requireValidSessionRequest(request);
 
-        new TransactionTemplate(transactionManager).executeWithoutResult(status -> {
-            userRepository
-                    .findByIdIncludingDeletedForUpdate(claims.userId())
-                    .orElseThrow(() -> new IdentityAuthenticationException(ErrorCode.UNAUTHENTICATED));
-            RefreshToken token = refreshTokenRepository
-                    .findByTokenHashForUpdate(tokenService.hash(refreshToken))
-                    .orElseThrow(() -> new IdentityAuthenticationException(ErrorCode.UNAUTHENTICATED));
+        new TransactionTemplate(transactionManager)
+                .executeWithoutResult(status -> revokeLogoutSession(claims, request.getRefreshToken()));
+    }
 
-            if (!LocalDateTime.now(clock).isBefore(token.getExpiresAt())) {
-                throw new IdentityAuthenticationException(ErrorCode.UNAUTHENTICATED);
-            }
-            if (!token.getId().equals(claims.sessionId())
-                    || !token.getUser().getId().equals(claims.userId())) {
-                throw new IdentityAuthenticationException(ErrorCode.UNAUTHENTICATED);
-            }
+    private void requireValidSessionRequest(Object request) {
+        if (request == null || !requestValidator.validate(request).isEmpty()) {
+            throw new IdentityAuthenticationException(ErrorCode.UNAUTHENTICATED);
+        }
+    }
 
-            token.setRevoked(true);
-            refreshTokenRepository.save(token);
-            // Logout bằng cặp token cũ còn hạn cũng chấm dứt các token đã xoay trong cùng phiên, không ảnh hưởng phiên
-            // khác.
-            refreshTokenRepository
-                    .findByTokenFamilyIdAndRevokedFalse(token.getTokenFamilyId())
-                    .forEach(session -> session.setRevoked(true));
+    private void revokeLogoutSession(TokenService.TokenClaims claims, String refreshToken) {
+        userRepository
+                .findByIdIncludingDeletedForUpdate(claims.userId())
+                .orElseThrow(() -> new IdentityAuthenticationException(ErrorCode.UNAUTHENTICATED));
+        RefreshToken token = refreshTokenRepository
+                .findByTokenHashForUpdate(tokenService.hash(refreshToken))
+                .orElseThrow(() -> new IdentityAuthenticationException(ErrorCode.UNAUTHENTICATED));
 
-            // TODO(ACCESS_TOKEN_REVOCATION): Cân nhắc phát jti và lưu jti bị thu hồi vào Redis với TTL còn lại;
-            //  kiểm tra danh sách thu hồi trong xác thực JWT.
-            //  Hiện tại logout chỉ revoke refresh token, access token còn hạn vẫn hợp lệ.
-        });
+        if (!LocalDateTime.now(clock).isBefore(token.getExpiresAt())) {
+            throw new IdentityAuthenticationException(ErrorCode.UNAUTHENTICATED);
+        }
+        if (!token.getId().equals(claims.sessionId())
+                || !token.getUser().getId().equals(claims.userId())) {
+            throw new IdentityAuthenticationException(ErrorCode.UNAUTHENTICATED);
+        }
+
+        token.setRevoked(true);
+        refreshTokenRepository.save(token);
+        // Logout bằng cặp token cũ còn hạn cũng chấm dứt các token đã xoay trong cùng phiên, không ảnh hưởng phiên
+        // khác.
+        revokeRefreshTokenFamily(token);
+
+        // TODO(ACCESS_TOKEN_REVOCATION): Cân nhắc phát jti và lưu jti bị thu hồi vào Redis với TTL còn lại;
+        //  kiểm tra danh sách thu hồi trong xác thực JWT.
+        //  Hiện tại logout chỉ revoke refresh token, access token còn hạn vẫn hợp lệ.
+    }
+
+    private void revokeRefreshTokenFamily(RefreshToken token) {
+        refreshTokenRepository
+                .findByTokenFamilyIdAndRevokedFalse(token.getTokenFamilyId())
+                .forEach(session -> session.setRevoked(true));
     }
 
     public void changePassword(Jwt authenticatedJwt, ChangePasswordRequest request) {
@@ -236,9 +248,8 @@ public class AuthApplicationService {
 
         // Giữ khóa User đến khi cập nhật mật khẩu, lịch sử và mọi refresh token hoàn tất.
         // Lỗi sai mật khẩu được trả khỏi callback để commit bộ đếm trước khi trả lỗi cho client.
-        ErrorCode error = new TransactionTemplate(transactionManager).execute(status -> {
-            return updatePasswordInTransaction(claims, request);
-        });
+        ErrorCode error = new TransactionTemplate(transactionManager)
+                .execute(status -> updatePasswordInTransaction(claims, request));
 
         if (error != null) throw new IdentityAuthenticationException(error);
     }
@@ -292,7 +303,7 @@ public class AuthApplicationService {
                 .status(user.getStatus().name())
                 .build();
 
-        LoginResponse response = LoginResponse.builder()
+        return LoginResponse.builder()
                 .accessToken(tokenService.generateAccessToken(
                         user,
                         session.getId(),
@@ -305,24 +316,19 @@ public class AuthApplicationService {
                 .user(info)
                 .requirePasswordChange(user.isFirstLogin())
                 .build();
-
-        return response;
     }
 
     private String findLoginProfileFullName(User user, CustomUserDetail principal) {
         // Chỉ tải loại hồ sơ tương ứng sau khi xác thực thành công; thiếu hồ sơ vẫn được đăng nhập.
-        String fullName =
-                switch (RoleName.valueOf(principal.getRole())) {
-                    case STUDENT -> loginProfiles
-                            .findStudentFullNameByUserId(user.getId())
-                            .orElse(null);
-                    case LECTURER -> loginProfiles
-                            .findLecturerFullNameByUserId(user.getId())
-                            .orElse(null);
-                    case ACADEMIC_ADMIN, SYSTEM_ADMIN -> null;
-                };
-
-        return fullName;
+        return switch (RoleName.valueOf(principal.getRole())) {
+            case STUDENT -> loginProfiles
+                    .findStudentFullNameByUserId(user.getId())
+                    .orElse(null);
+            case LECTURER -> loginProfiles
+                    .findLecturerFullNameByUserId(user.getId())
+                    .orElse(null);
+            case ACADEMIC_ADMIN, SYSTEM_ADMIN -> null;
+        };
     }
 
     private ErrorCode updatePasswordInTransaction(TokenService.TokenClaims claims, ChangePasswordRequest request) {
@@ -355,11 +361,15 @@ public class AuthApplicationService {
         }
 
         validateNewPassword(user, request, authenticationConfiguration);
+        saveChangedPasswordAndRevokeSessions(user, request.getNewPassword(), now);
+        return null;
+    }
 
+    private void saveChangedPasswordAndRevokeSessions(User user, String newPassword, LocalDateTime changedAt) {
         // Mật khẩu tạm sau cấp/reset không được đẩy vào lịch sử mật khẩu chính thức.
         if (!user.isFirstLogin()) user.setPreviousPasswordHash(user.getPasswordHash());
-        user.setPasswordHash(passwordEncoder.encode(request.getNewPassword()));
-        user.setPasswordChangedAt(now);
+        user.setPasswordHash(passwordEncoder.encode(newPassword));
+        user.setPasswordChangedAt(changedAt);
         user.setFirstLogin(false);
         user.setFailedLoginCount(0);
         user.setLockedUntil(null);
@@ -368,8 +378,6 @@ public class AuthApplicationService {
 
         // thu hồi toàn bộ refresh token còn hiệu lực của một user
         refreshTokenRepository.findByUser_IdAndRevokedFalse(user.getId()).forEach(session -> session.setRevoked(true));
-
-        return null;
 
         // NOTE: Thu hồi cả refresh token hiện tại và các phiên khác; FE phải xóa hai token và đăng nhập lại.
         // Access token đã phát vẫn hợp lệ đến exp theo quyết định hiện tại, kể cả JWT hạn chế first-login;

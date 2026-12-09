@@ -22,6 +22,7 @@ import com.eduhub.people.application.facade.PeopleFacade;
 import com.eduhub.shared.common.PageResponse;
 import com.eduhub.shared.exception.ErrorCode;
 import com.eduhub.shared.mapper.PageMapper;
+import jakarta.validation.Validator;
 import java.time.Clock;
 import java.time.LocalDateTime;
 import java.util.Optional;
@@ -50,14 +51,12 @@ public class AdminUserService {
     private final PasswordEncoder passwordEncoder;
     private final PeopleFacade.AccountProfile accountProfiles;
     private final Clock clock;
+    private final Validator requestValidator;
 
     @Transactional(readOnly = true)
     public PageResponse<UserAccountSummaryResponse> searchUserAccounts(
             Jwt authenticatedJwt, SearchUserAccountsRequest request) {
-        if (request.getPage() < 0 || request.getSize() < 1) {
-            throw new IdentityAccountException(ErrorCode.VALIDATION_ERROR);
-        }
-
+        requireValidAccountRequest(request);
         currentUserAuthenticationService.requireCurrentUser(authenticatedJwt);
 
         Pageable pageable = PageRequest.of(
@@ -85,6 +84,11 @@ public class AdminUserService {
 
         // Chỉ đọc loại hồ sơ phù hợp role theo User ID; thiếu hồ sơ không làm mất thông tin tài khoản.
         Optional<AccountProfileContactResponse> profileContact = findAccountProfileContact(targetUser);
+        return toUserAccountDetailResponse(targetUser, profileContact);
+    }
+
+    private UserAccountDetailResponse toUserAccountDetailResponse(
+            User targetUser, Optional<AccountProfileContactResponse> profileContact) {
         LocalDateTime evaluatedAt = LocalDateTime.now(clock);
 
         return UserAccountDetailResponse.builder()
@@ -113,11 +117,11 @@ public class AdminUserService {
     public void lockUserAccount(Jwt authenticatedJwt, Long userId, LockUserRequest request) {
 
         tokenService.requireAuthenticatedClaims(authenticatedJwt);
-        UserAccountAdministrationPolicy.validateLockReason(request.reason());
+        requireValidAccountRequest(request);
 
-        lockSystemAdminStatusChanges();
+        lockSystemAdminRoleForStatusChange();
 
-        AccountAdministrationContext accountContext = requireAccountAdministrationContext(authenticatedJwt, userId);
+        AccountAdministrationContext accountContext = lockTargetAccountAndRequireActor(authenticatedJwt, userId);
         User actorUser = accountContext.actorUser();
         User targetUser = accountContext.targetUser();
         UserAccountAdministrationPolicy.validateTargetAccountStatus(targetUser.getStatus());
@@ -146,9 +150,9 @@ public class AdminUserService {
     public void unlockUserAccount(Jwt authenticatedJwt, Long userId) {
 
         tokenService.requireAuthenticatedClaims(authenticatedJwt);
-        lockSystemAdminStatusChanges();
+        lockSystemAdminRoleForStatusChange();
 
-        AccountAdministrationContext accountContext = requireAccountAdministrationContext(authenticatedJwt, userId);
+        AccountAdministrationContext accountContext = lockTargetAccountAndRequireActor(authenticatedJwt, userId);
         User targetUser = accountContext.targetUser();
         UserAccountAdministrationPolicy.validateTargetAccountStatus(targetUser.getStatus());
 
@@ -166,8 +170,9 @@ public class AdminUserService {
 
     @Transactional
     public void resetUserPassword(Jwt authenticatedJwt, Long userId) {
-
-        AccountAdministrationContext accountContext = requireAccountAdministrationContext(authenticatedJwt, userId);
+        // Chặn principal thiếu/sai claims trước truy vấn, đây không phải giải mã lại JWT.
+        tokenService.requireAuthenticatedClaims(authenticatedJwt);
+        AccountAdministrationContext accountContext = lockTargetAccountAndRequireActor(authenticatedJwt, userId);
         User targetUser = accountContext.targetUser();
         UserAccountAdministrationPolicy.validateTargetAccountStatus(targetUser.getStatus());
 
@@ -176,16 +181,7 @@ public class AdminUserService {
         }
 
         String temporaryPassword = tokenService.generateTemporaryPassword();
-
-        // Khóa cùng User như đổi mật khẩu để không ghi đè lịch sử khi hai thao tác chạy đồng thời.
-        // Reset liên tiếp chỉ thay mật khẩu tạm, vẫn giữ mật khẩu chính thức gần nhất.
-        if (!targetUser.isFirstLogin()) targetUser.setPreviousPasswordHash(targetUser.getPasswordHash());
-        targetUser.setPasswordHash(passwordEncoder.encode(temporaryPassword));
-        targetUser.setFirstLogin(true);
-        targetUser.setPasswordChangedAt(LocalDateTime.now(clock));
-        // Reset gỡ khóa tạm để dùng mật khẩu mới, nhưng giữ nguyên LOCKED nếu đã bị khóa thủ công.
-        targetUser.setLockedUntil(null);
-        targetUser.setFailedLoginCount(0);
+        applyTemporaryPassword(targetUser, temporaryPassword);
 
         // Chỉ revoke refresh token; access token đã phát vẫn được Resource Server chấp nhận đến exp.
         revokeUserSessions(targetUser.getId());
@@ -193,17 +189,7 @@ public class AdminUserService {
         // TODO(ACCESS_TOKEN_REVOCATION): Đồng bộ với đổi mật khẩu/logout khi triển khai thu hồi jti bằng Redis;
         //  hiện không kiểm tra phiên DB trên mọi API nên chưa bảo đảm kết thúc ngay toàn bộ truy cập cũ.
 
-        var emailDelivery = immediateEmailNotifications.sendAccountEmail(SendAccountEmailRequest.builder()
-                .recipient(targetUser.getEmail())
-                .username(targetUser.getUsername())
-                .temporaryPassword(temporaryPassword)
-                .templateType(EmailTemplateType.PASSWORD_RESET)
-                .build());
-        if (!emailDelivery.sent()) {
-            log.error("Gửi email reset mật khẩu thất bại: targetUserId={}", userId);
-            throw new IdentityAccountException(ErrorCode.PASSWORD_EMAIL_FAILED);
-            // NOTE: Gửi đồng bộ trong transaction; lỗi gửi/render phải rollback mật khẩu, lịch sử và revoke phiên.
-        }
+        sendPasswordResetEmail(targetUser, temporaryPassword);
 
         // TODO(NOTIFICATION_DELIVERY): Khi có cơ chế giao nhận phù hợp, xử lý trường hợp SMTP đã gửi nhưng
         //  transaction commit thất bại; rollback DB hiện không thể thu hồi email đã gửi. Chưa chuyển reset sang queue.
@@ -215,7 +201,39 @@ public class AdminUserService {
                 userId);
     }
 
-    private void lockSystemAdminStatusChanges() {
+    private void requireValidAccountRequest(Object request) {
+        if (request == null || !requestValidator.validate(request).isEmpty()) {
+            throw new IdentityAccountException(ErrorCode.VALIDATION_ERROR);
+        }
+    }
+
+    private void applyTemporaryPassword(User targetUser, String temporaryPassword) {
+        // Khóa cùng User như đổi mật khẩu để không ghi đè lịch sử khi hai thao tác chạy đồng thời.
+        // Reset liên tiếp chỉ thay mật khẩu tạm, vẫn giữ mật khẩu chính thức gần nhất.
+        if (!targetUser.isFirstLogin()) targetUser.setPreviousPasswordHash(targetUser.getPasswordHash());
+        targetUser.setPasswordHash(passwordEncoder.encode(temporaryPassword));
+        targetUser.setFirstLogin(true);
+        targetUser.setPasswordChangedAt(LocalDateTime.now(clock));
+        // Reset gỡ khóa tạm để dùng mật khẩu mới, nhưng giữ nguyên LOCKED nếu đã bị khóa thủ công.
+        targetUser.setLockedUntil(null);
+        targetUser.setFailedLoginCount(0);
+    }
+
+    private void sendPasswordResetEmail(User targetUser, String temporaryPassword) {
+        var emailDelivery = immediateEmailNotifications.sendAccountEmail(SendAccountEmailRequest.builder()
+                .recipient(targetUser.getEmail())
+                .username(targetUser.getUsername())
+                .temporaryPassword(temporaryPassword)
+                .templateType(EmailTemplateType.PASSWORD_RESET)
+                .build());
+        if (!emailDelivery.sent()) {
+            log.error("Gửi email reset mật khẩu thất bại: targetUserId={}", targetUser.getId());
+            throw new IdentityAccountException(ErrorCode.PASSWORD_EMAIL_FAILED);
+            // NOTE: Gửi đồng bộ trong transaction; lỗi gửi/render phải rollback mật khẩu, lịch sử và revoke phiên.
+        }
+    }
+
+    private void lockSystemAdminRoleForStatusChange() {
 
         // Khóa chung trước User, giữ đến hết transaction để hai admin không cùng đếm 2 rồi cùng tự khóa.
         // TODO: Mọi UC vô hiệu hóa/xóa/đổi role SYSTEM_ADMIN bổ sung sau này phải tuân theo cùng khóa này.
@@ -226,10 +244,7 @@ public class AdminUserService {
                         "Thiếu vai trò SYSTEM_ADMIN để bảo vệ thao tác thay đổi trạng thái tài khoản"));
     }
 
-    private AccountAdministrationContext requireAccountAdministrationContext(Jwt authenticatedJwt, Long userId) {
-        // Chặn principal thiếu/sai claims trước truy vấn, đây không phải giải mã lại JWT.
-        tokenService.requireAuthenticatedClaims(authenticatedJwt);
-
+    private AccountAdministrationContext lockTargetAccountAndRequireActor(Jwt authenticatedJwt, Long userId) {
         // tải lên tài khoản cần lock và tài khoản actor
         Optional<User> lockedTargetUser = userRepository.findByIdForUpdate(userId);
         User actorUser = currentUserAuthenticationService.requireCurrentUser(authenticatedJwt);

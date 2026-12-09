@@ -6,6 +6,7 @@ import static org.mockito.Mockito.*;
 
 import com.eduhub.identity.api.dto.request.CreateLecturerAccountRequest;
 import com.eduhub.identity.api.dto.request.CreateStudentAccountRequest;
+import com.eduhub.identity.application.exception.IdentityAccountException;
 import com.eduhub.identity.application.service.CurrentUserAuthenticationService;
 import com.eduhub.identity.domain.enums.UserStatus;
 import com.eduhub.identity.domain.model.Role;
@@ -19,9 +20,13 @@ import com.eduhub.notification.api.dto.response.EmailDeliveryResponse;
 import com.eduhub.notification.application.facade.NotificationFacade;
 import com.eduhub.notification.domain.enums.EmailTemplateType;
 import com.eduhub.shared.config.TimeConfig;
+import com.eduhub.shared.exception.ErrorCode;
+import jakarta.validation.Validation;
+import jakarta.validation.ValidatorFactory;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.Optional;
+import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -30,6 +35,7 @@ import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 
 class IdentityNotificationTest {
 
+    private static final ValidatorFactory VALIDATOR_FACTORY = Validation.buildDefaultValidatorFactory();
     private static final Clock CLOCK = Clock.fixed(
             Instant.parse("2026-11-18T17:30:00Z"),
             new TimeConfig().applicationClock().getZone());
@@ -44,9 +50,30 @@ class IdentityNotificationTest {
             immediateEmailNotifications,
             new BCryptPasswordEncoder(4),
             new PasswordSettings("configured-temp"),
-            CLOCK);
+            CLOCK,
+            VALIDATOR_FACTORY.getValidator());
     private final BCryptPasswordEncoder encoder = new BCryptPasswordEncoder();
     private User user;
+
+    @AfterAll
+    static void closeValidatorFactory() {
+        VALIDATOR_FACTORY.close();
+    }
+
+    @Test
+    void refusesMissingUsernamesBeforeCheckingDuplicatesOrSavingAccounts() {
+        assertThatThrownBy(() -> identity.createStudentAccountWithoutNotification(
+                        new CreateStudentAccountRequest(null, "student@example.com")))
+                .isInstanceOfSatisfying(
+                        IdentityAccountException.class,
+                        exception -> assertThat(exception.getErrorCode()).isEqualTo(ErrorCode.VALIDATION_ERROR));
+        assertThatThrownBy(() ->
+                        identity.createLecturerAccountWithoutNotification(new CreateLecturerAccountRequest(" ", null)))
+                .isInstanceOfSatisfying(
+                        IdentityAccountException.class,
+                        exception -> assertThat(exception.getErrorCode()).isEqualTo(ErrorCode.VALIDATION_ERROR));
+        verifyNoInteractions(users, roles, immediateEmailNotifications);
+    }
 
     @BeforeEach
     void account() {
