@@ -10,6 +10,7 @@ import com.eduhub.admission.application.exception.AdmissionPlanException;
 import com.eduhub.admission.application.exception.AdmissionSpreadsheetException;
 import com.eduhub.shared.common.ApiResponse;
 import com.eduhub.shared.common.ApiResponseFactory;
+import com.eduhub.shared.common.FieldErrorDetail;
 import com.eduhub.shared.exception.BaseException;
 import com.eduhub.shared.exception.ErrorCode;
 import jakarta.servlet.http.HttpServletRequest;
@@ -21,6 +22,7 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.method.annotation.HandlerMethodValidationException;
 
 @RestControllerAdvice(
         assignableTypes = {
@@ -69,6 +71,21 @@ public class AdmissionExceptionHandler {
             AdmissionApplicantException exception, HttpServletRequest request) {
         return ResponseEntity.badRequest()
                 .body(apiResponseFactory.validationError(exception.getErrors(), request.getRequestURI()));
+    }
+
+    @ExceptionHandler(HandlerMethodValidationException.class)
+    public ResponseEntity<ApiResponse<Void>> handleInvalidAdmissionParameters(
+            HandlerMethodValidationException exception, HttpServletRequest request) {
+        // Giữ lỗi theo field của DTO khi MVC kiểm tra cả tham số URL và body trong cùng phương thức.
+        var fieldErrors = exception.getBeanResults().stream()
+                .flatMap(parameterErrors -> parameterErrors.getFieldErrors().stream())
+                .map(fieldError -> new FieldErrorDetail(fieldError.getField(), fieldError.getDefaultMessage()))
+                .toList();
+        return ResponseEntity.badRequest()
+                .body(
+                        fieldErrors.isEmpty()
+                                ? apiResponseFactory.error(ErrorCode.VALIDATION_ERROR, request.getRequestURI())
+                                : apiResponseFactory.validationError(fieldErrors, request.getRequestURI()));
     }
 
     @ExceptionHandler(HttpMessageNotReadableException.class)

@@ -272,15 +272,6 @@ class AdmissionApplicantCorrectionServiceTest {
         verifyNoInteractions(allocationService, planQueryService);
     }
 
-    @Test
-    void rejectsANegativeRevisionBeforeLockingThePlan() {
-        assertThatThrownBy(() -> service.deleteApplicant(7L, 11L, new DeleteAdmissionApplicantRequest(-1L)))
-                .isInstanceOfSatisfying(AdmissionPlanException.class, exception -> assertThat(exception.getErrorCode())
-                        .isEqualTo(ErrorCode.VALIDATION_ERROR));
-
-        verifyNoInteractions(lockService, repository, allocationService, planQueryService);
-    }
-
     private UpdateAdmissionApplicantRequest request() {
         var request = new UpdateAdmissionApplicantRequest();
         request.setExpectedRevision(5L);

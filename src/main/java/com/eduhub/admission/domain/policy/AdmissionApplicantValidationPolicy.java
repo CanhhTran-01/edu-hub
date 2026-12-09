@@ -17,7 +17,7 @@ public class AdmissionApplicantValidationPolicy {
 
     private record ApplicantEmail(@Email String email) {}
 
-    public List<String> validateApplicant(AdmissionApplicant applicant, LocalDate validationDate) {
+    public List<String> collectApplicantValidationErrors(AdmissionApplicant applicant, LocalDate validationDate) {
 
         List<String> validationErrors = new ArrayList<>();
 
@@ -44,17 +44,7 @@ public class AdmissionApplicantValidationPolicy {
             validationErrors.add("Điểm đầu vào bắt buộc, không âm, tối đa 2 chữ số thập phân");
         }
 
-        if (applicant.getEmail() != null
-                && (applicant.getEmail().length() > 255
-                        || !beanValidator
-                                .validate(new ApplicantEmail(applicant.getEmail()))
-                                .isEmpty())) {
-            validationErrors.add("Email sai định dạng");
-        }
-
-        if (applicant.getPhone() != null && !applicant.getPhone().matches("\\+?[0-9 ()-]{7,32}")) {
-            validationErrors.add("Số điện thoại sai định dạng");
-        }
+        collectContactValidationErrors(applicant, validationErrors);
 
         if (applicant.getDateOfBirth() != null && !applicant.getDateOfBirth().isBefore(validationDate)) {
             validationErrors.add("Ngày sinh phải nằm trong quá khứ");
@@ -66,5 +56,19 @@ public class AdmissionApplicantValidationPolicy {
             validationErrors.add("Giới tính không hợp lệ");
 
         return List.copyOf(validationErrors);
+    }
+
+    private void collectContactValidationErrors(AdmissionApplicant applicant, List<String> validationErrors) {
+        if (applicant.getEmail() != null
+                && (applicant.getEmail().length() > 255
+                        || !beanValidator
+                                .validate(new ApplicantEmail(applicant.getEmail()))
+                                .isEmpty())) {
+            validationErrors.add("Email sai định dạng");
+        }
+
+        if (applicant.getPhone() != null && !applicant.getPhone().matches("\\+?[0-9 ()-]{7,32}")) {
+            validationErrors.add("Số điện thoại sai định dạng");
+        }
     }
 }

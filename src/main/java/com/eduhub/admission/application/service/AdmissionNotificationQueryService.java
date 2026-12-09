@@ -43,9 +43,6 @@ public class AdmissionNotificationQueryService {
     public PageResponse<AdmissionNotificationDetailResponse> searchNotifications(
             Long planId, SearchAdmissionNotificationsRequest request) {
         requirePlan(planId);
-        if (request.getPage() < 0 || request.getSize() < 1 || request.getSize() > 100) {
-            throw new AdmissionPlanException(ErrorCode.VALIDATION_ERROR);
-        }
         return notificationQueue.searchNotifications(studentAdmissionRepository.findIdsByPlanId(planId), request);
     }
 

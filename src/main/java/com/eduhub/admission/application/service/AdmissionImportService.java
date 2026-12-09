@@ -59,7 +59,7 @@ public class AdmissionImportService {
         // Lấy dòng cũ của plan, kiểm tra có ai nhập học thành công (ENROLLED) chưa
         List<AdmissionApplicant> existingApplicants =
                 applicantRepository.findByPlan_IdAndDeletedFalseOrderByRowNumber(planId);
-        validateApplicants(plan, importedApplicants);
+        attachPlanAndValidateImportedApplicants(plan, importedApplicants);
         applicantClassificationService.classifyApplicants(importedApplicants);
 
         // File bổ sung không thay thế hoặc cập nhật dòng cũ; đối chiếu CCCD cả với người đã ENROLLED.
@@ -102,7 +102,8 @@ public class AdmissionImportService {
                 .toList());
     }
 
-    private void validateApplicants(AdmissionPlan plan, List<AdmissionApplicant> importedApplicants) {
+    private void attachPlanAndValidateImportedApplicants(
+            AdmissionPlan plan, List<AdmissionApplicant> importedApplicants) {
         // validate các AdmissionApplicant đã parse từ file mới
         // Chốt cùng ngày Việt Nam cho toàn bộ file để không đổi kết quả giữa các dòng khi qua nửa đêm.
         LocalDate validationDate = LocalDate.now(clock);
@@ -112,15 +113,12 @@ public class AdmissionImportService {
 
             if (applicant.getState() == AdmissionApplicantStatus.INVALID) continue;
 
-            List<String> validationErrors = applicantValidationPolicy.validateApplicant(applicant, validationDate);
-            if (!validationErrors.isEmpty())
-                setApplicantStatus(applicant, AdmissionApplicantStatus.INVALID, String.join("; ", validationErrors));
+            List<String> validationErrors =
+                    applicantValidationPolicy.collectApplicantValidationErrors(applicant, validationDate);
+            if (!validationErrors.isEmpty()) {
+                applicant.setState(AdmissionApplicantStatus.INVALID);
+                applicant.setErrorMessage(String.join("; ", validationErrors));
+            }
         }
-    }
-
-    private void setApplicantStatus(
-            AdmissionApplicant applicant, AdmissionApplicantStatus status, String errorMessage) {
-        applicant.setState(status);
-        applicant.setErrorMessage(errorMessage);
     }
 }

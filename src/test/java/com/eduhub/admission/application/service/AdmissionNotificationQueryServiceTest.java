@@ -52,12 +52,13 @@ class AdmissionNotificationQueryServiceTest {
     }
 
     @Test
-    void validatesPagingBeforeCallingNotificationFacade() {
+    void searchesOnlyAdmissionIdsOfTheRequestedPlan() {
         when(plans.findByIdAndDeletedFalse(7L))
                 .thenReturn(Optional.of(AdmissionPlan.builder().build()));
+        when(admissions.findIdsByPlanId(7L)).thenReturn(List.of(11L, 12L));
         var request = new SearchAdmissionNotificationsRequest();
-        request.setSize(101);
-        assertThatThrownBy(() -> service.searchNotifications(7L, request)).isInstanceOf(AdmissionPlanException.class);
-        verifyNoInteractions(notifications);
+        request.setSize(100);
+        service.searchNotifications(7L, request);
+        verify(notifications).searchNotifications(List.of(11L, 12L), request);
     }
 }

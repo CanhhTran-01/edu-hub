@@ -28,7 +28,7 @@ class AdmissionApplicantValidationPolicyTest {
     void allowsMissingOptionalFieldsAndPreservesLeadingCitizenIdZero() {
         AdmissionApplicant applicant = validApplicant();
 
-        assertThat(validationPolicy.validateApplicant(applicant, VALIDATION_DATE))
+        assertThat(validationPolicy.collectApplicantValidationErrors(applicant, VALIDATION_DATE))
                 .isEmpty();
         assertThat(applicant.getCitizenId()).isEqualTo("012345678901");
     }
@@ -38,9 +38,9 @@ class AdmissionApplicantValidationPolicyTest {
         AdmissionApplicant applicant = validApplicant();
         applicant.setDateOfBirth(VALIDATION_DATE);
 
-        assertThat(validationPolicy.validateApplicant(applicant, VALIDATION_DATE))
+        assertThat(validationPolicy.collectApplicantValidationErrors(applicant, VALIDATION_DATE))
                 .containsExactly("Ngày sinh phải nằm trong quá khứ");
-        assertThat(validationPolicy.validateApplicant(applicant, VALIDATION_DATE.plusDays(1)))
+        assertThat(validationPolicy.collectApplicantValidationErrors(applicant, VALIDATION_DATE.plusDays(1)))
                 .isEmpty();
     }
 
@@ -50,7 +50,7 @@ class AdmissionApplicantValidationPolicyTest {
         AdmissionApplicant applicant = validApplicant();
         applicant.setEntranceScore(new BigDecimal(entranceScore));
 
-        assertThat(validationPolicy.validateApplicant(applicant, VALIDATION_DATE))
+        assertThat(validationPolicy.collectApplicantValidationErrors(applicant, VALIDATION_DATE))
                 .containsExactly("Điểm đầu vào bắt buộc, không âm, tối đa 2 chữ số thập phân");
     }
 
@@ -61,7 +61,7 @@ class AdmissionApplicantValidationPolicyTest {
         applicant.setPhone("abc");
         applicant.setGender("UNKNOWN");
 
-        assertThat(validationPolicy.validateApplicant(applicant, VALIDATION_DATE))
+        assertThat(validationPolicy.collectApplicantValidationErrors(applicant, VALIDATION_DATE))
                 .containsExactly("Email sai định dạng", "Số điện thoại sai định dạng", "Giới tính không hợp lệ");
     }
 

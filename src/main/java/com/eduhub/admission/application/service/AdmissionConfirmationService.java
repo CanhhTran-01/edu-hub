@@ -13,6 +13,7 @@ import com.eduhub.admission.domain.repository.AdmissionApplicantRepository;
 import com.eduhub.admission.domain.repository.AdmissionPlanClassRepository;
 import com.eduhub.admission.domain.repository.AdmissionPlanRepository;
 import com.eduhub.people.application.facade.PeopleFacade;
+import com.eduhub.people.application.facade.dto.AdmissionClassInfo;
 import com.eduhub.shared.common.TextsNormalizer;
 import com.eduhub.shared.exception.*;
 import com.eduhub.shared.exception.BaseException;
@@ -45,6 +46,14 @@ public class AdmissionConfirmationService {
         // 1. Chuẩn bị phiên xác nhận, kiểm tra tính hợp lệ và lấy danh sách thí sinh cần nhập học.
         ConfirmationBatch confirmationBatch = executeInTransaction(() -> prepareConfirmationBatch(planId, request));
 
+        enrollPendingApplicants(planId, confirmationBatch);
+
+        // 5. Tổng hợp kết quả, cập nhật trạng thái kế hoạch và kết thúc phiên xác nhận trong transaction riêng.
+        return executeInTransaction(
+                () -> completeConfirmationBatch(planId, confirmationBatch.confirmationToken(), request));
+    }
+
+    private void enrollPendingApplicants(Long planId, ConfirmationBatch confirmationBatch) {
         // 2. Mỗi hồ sơ một transaction: một người lỗi không rollback những người đã nhập học thành công.
         for (Long applicantId : confirmationBatch.applicantIds()) {
             try {
@@ -59,28 +68,7 @@ public class AdmissionConfirmationService {
                     throw exception;
                 }
 
-                // 4. Sử dụng transaction riêng để ghi nhận hồ sơ thất bại.
-                executeInTransaction(() -> {
-                    var plan =
-                            confirmationLease.requireActiveConfirmation(planId, confirmationBatch.confirmationToken());
-                    var applicant = applicantRepository
-                            .findByIdAndDeletedFalse(applicantId)
-                            .orElseThrow(
-                                    () -> new AdmissionEnrollmentException(ErrorCode.ADMISSION_APPLICANT_NOT_FOUND));
-
-                    // Chỉ đánh dấu thất bại đối với hồ sơ vẫn đang chờ nhập học.
-                    if (applicant.isPendingEnrollment()) {
-                        applicant.setState(AdmissionApplicantStatus.FAILED);
-                        applicant.setErrorMessage(
-                                exception instanceof BaseException base
-                                        ? base.getErrorCode().name()
-                                        : "Không thể lưu hồ sơ; có thể thử lại");
-                    }
-
-                    // Gia hạn lease để tiếp tục xử lý các hồ sơ còn lại.
-                    confirmationLease.extendConfirmationLease(plan);
-                    return true;
-                });
+                recordApplicantEnrollmentFailure(planId, confirmationBatch.confirmationToken(), applicantId, exception);
                 log.warn(
                         "Admission row failed: planId={}, applicantId={}, failureType={}",
                         planId,
@@ -88,10 +76,30 @@ public class AdmissionConfirmationService {
                         exception.getClass().getSimpleName());
             }
         }
+    }
 
-        // 5. Tổng hợp kết quả, cập nhật trạng thái kế hoạch và kết thúc phiên xác nhận trong transaction riêng.
-        return executeInTransaction(
-                () -> completeConfirmationBatch(planId, confirmationBatch.confirmationToken(), request));
+    private void recordApplicantEnrollmentFailure(
+            Long planId, String confirmationToken, Long applicantId, RuntimeException exception) {
+        // 4. Sử dụng transaction riêng để ghi nhận hồ sơ thất bại.
+        executeInTransaction(() -> {
+            var plan = confirmationLease.requireActiveConfirmation(planId, confirmationToken);
+            var applicant = applicantRepository
+                    .findByIdAndDeletedFalse(applicantId)
+                    .orElseThrow(() -> new AdmissionEnrollmentException(ErrorCode.ADMISSION_APPLICANT_NOT_FOUND));
+
+            // Chỉ đánh dấu thất bại đối với hồ sơ vẫn đang chờ nhập học.
+            if (applicant.isPendingEnrollment()) {
+                applicant.setState(AdmissionApplicantStatus.FAILED);
+                applicant.setErrorMessage(
+                        exception instanceof BaseException base
+                                ? base.getErrorCode().name()
+                                : "Không thể lưu hồ sơ; có thể thử lại");
+            }
+
+            // Gia hạn lease để tiếp tục xử lý các hồ sơ còn lại.
+            confirmationLease.extendConfirmationLease(plan);
+            return true;
+        });
     }
 
     private ConfirmationBatch prepareConfirmationBatch(Long planId, ConfirmAdmissionEnrollmentRequest request) {
@@ -120,18 +128,7 @@ public class AdmissionConfirmationService {
             throw new AdmissionEnrollmentException(ErrorCode.ADMISSION_INVALID_STATE);
         validateProjectedClassSizes(plan, planApplicants, plannedClasses, request);
 
-        // 5. Lấy danh sách thí sinh chưa nhập học, sắp xếp theo thứ tự lớp, họ tên và mã hồ sơ.
-        Map<Long, Integer> classPositionsById = new HashMap<>();
-        plannedClasses.forEach(plannedClass ->
-                classPositionsById.put(plannedClass.getAdministrativeClassId(), plannedClass.getPosition()));
-        var pendingApplicantIds = planApplicants.stream()
-                .filter(AdmissionApplicant::isPendingEnrollment)
-                .sorted(Comparator.comparingInt((AdmissionApplicant applicant) ->
-                                classPositionsById.get(applicant.getAdministrativeClassId()))
-                        .thenComparing(AdmissionApplicant::getFullName, TextsNormalizer.vietnameseNameOrder())
-                        .thenComparing(AdmissionApplicant::getApplicationCode))
-                .map(AdmissionApplicant::getId)
-                .toList();
+        var pendingApplicantIds = listPendingApplicantIdsInConfirmationOrder(planApplicants, plannedClasses);
 
         // 6. Khởi tạo phiên xác nhận mới, cập nhật trạng thái, tăng revision và gia hạn lease.
         String confirmationToken = UUID.randomUUID().toString();
@@ -141,6 +138,22 @@ public class AdmissionConfirmationService {
         AdmissionPlanPolicy.incrementRevision(plan);
         confirmationLease.extendConfirmationLease(plan);
         return new ConfirmationBatch(confirmationToken, pendingApplicantIds);
+    }
+
+    private List<Long> listPendingApplicantIdsInConfirmationOrder(
+            List<AdmissionApplicant> planApplicants, List<AdmissionPlanClass> plannedClasses) {
+        // 5. Lấy danh sách thí sinh chưa nhập học, sắp xếp theo thứ tự lớp, họ tên và mã hồ sơ.
+        Map<Long, Integer> classPositionsById = new HashMap<>();
+        plannedClasses.forEach(plannedClass ->
+                classPositionsById.put(plannedClass.getAdministrativeClassId(), plannedClass.getPosition()));
+        return planApplicants.stream()
+                .filter(AdmissionApplicant::isPendingEnrollment)
+                .sorted(Comparator.comparingInt((AdmissionApplicant applicant) ->
+                                classPositionsById.get(applicant.getAdministrativeClassId()))
+                        .thenComparing(AdmissionApplicant::getFullName, TextsNormalizer.vietnameseNameOrder())
+                        .thenComparing(AdmissionApplicant::getApplicationCode))
+                .map(AdmissionApplicant::getId)
+                .toList();
     }
 
     private void validateProjectedClassSizes(
@@ -163,41 +176,48 @@ public class AdmissionConfirmationService {
                 .sorted(Comparator.comparing(AdmissionPlanClass::getAdministrativeClassId))
                 .toList()) {
             var administrativeClass = peopleAdmissionFacade.lockClass(plannedClass.getAdministrativeClassId());
-
-            // 3. Kiểm tra dữ liệu lớp có thay đổi so với cấu hình của kế hoạch hay không.
-            if (administrativeClass.isDeleted()
-                    || administrativeClass.getMaxCapacity() != plan.getMaxCapacity()
-                    || administrativeClass.getReserveCapacity() != plan.getReserveCapacity()
-                    || !administrativeClass.getMajorId().equals(plan.getMajorId())
-                    || !administrativeClass.getCohortId().equals(plan.getCohortId()))
-                throw new AdmissionEnrollmentException(ErrorCode.ADMISSION_DATA_CHANGED);
-
-            // 4. Tính sĩ số dự kiến và số lượng thí sinh đã nhập học của từng lớp.
-            long projectedClassSize = planApplicants.stream()
-                    .filter(AdmissionApplicant::isIncludedInPlan)
-                    .filter(applicant -> administrativeClass.getId().equals(applicant.getAdministrativeClassId()))
-                    .count();
-            long enrolledCount = planApplicants.stream()
-                    .filter(applicant -> applicant.getState() == AdmissionApplicantStatus.ENROLLED)
-                    .filter(applicant -> administrativeClass.getId().equals(applicant.getAdministrativeClassId()))
-                    .count();
-
-            // 5. Đảm bảo sĩ số thực tế khớp với số lượng thí sinh đã nhập học trong kế hoạch.
-            if (administrativeClass.getCurrentSize() != enrolledCount)
-                throw new AdmissionEnrollmentException(ErrorCode.ADMISSION_DATA_CHANGED);
-
-            // 6. Không cho phép sĩ số dự kiến vượt quá sức chứa tối đa, kể cả chỉ tiêu dự phòng.
-            if (projectedClassSize > plan.getMaxCapacity() + plan.getReserveCapacity())
-                throw new AdmissionEnrollmentException(ErrorCode.CLASS_CAPACITY_EXCEEDED);
-
-            // 7. Yêu cầu xác nhận khi sử dụng chỉ tiêu dự phòng hoặc khi sĩ số dưới mức tối thiểu.
-            // Trường hợp dưới mức tối thiểu phải cung cấp thêm lý do.
-            if ((projectedClassSize > plan.getMaxCapacity() && !request.acceptReserve())
-                    || (projectedClassSize < plan.getMinCapacity()
-                            && (!request.acceptBelowMinimum()
-                                    || TextsNormalizer.normalizeOptionalText(request.reason()) == null)))
-                throw new AdmissionEnrollmentException(ErrorCode.ADMISSION_WARNING_CONFIRMATION_REQUIRED);
+            validateLockedClassForConfirmation(plan, planApplicants, administrativeClass, request);
         }
+    }
+
+    private void validateLockedClassForConfirmation(
+            AdmissionPlan plan,
+            List<AdmissionApplicant> planApplicants,
+            AdmissionClassInfo administrativeClass,
+            ConfirmAdmissionEnrollmentRequest request) {
+        // 3. Kiểm tra dữ liệu lớp có thay đổi so với cấu hình của kế hoạch hay không.
+        if (administrativeClass.isDeleted()
+                || administrativeClass.getMaxCapacity() != plan.getMaxCapacity()
+                || administrativeClass.getReserveCapacity() != plan.getReserveCapacity()
+                || !administrativeClass.getMajorId().equals(plan.getMajorId())
+                || !administrativeClass.getCohortId().equals(plan.getCohortId()))
+            throw new AdmissionEnrollmentException(ErrorCode.ADMISSION_DATA_CHANGED);
+
+        // 4. Tính sĩ số dự kiến và số lượng thí sinh đã nhập học của từng lớp.
+        long projectedClassSize = planApplicants.stream()
+                .filter(AdmissionApplicant::isIncludedInPlan)
+                .filter(applicant -> administrativeClass.getId().equals(applicant.getAdministrativeClassId()))
+                .count();
+        long enrolledCount = planApplicants.stream()
+                .filter(applicant -> applicant.getState() == AdmissionApplicantStatus.ENROLLED)
+                .filter(applicant -> administrativeClass.getId().equals(applicant.getAdministrativeClassId()))
+                .count();
+
+        // 5. Đảm bảo sĩ số thực tế khớp với số lượng thí sinh đã nhập học trong kế hoạch.
+        if (administrativeClass.getCurrentSize() != enrolledCount)
+            throw new AdmissionEnrollmentException(ErrorCode.ADMISSION_DATA_CHANGED);
+
+        // 6. Không cho phép sĩ số dự kiến vượt quá sức chứa tối đa, kể cả chỉ tiêu dự phòng.
+        if (projectedClassSize > plan.getMaxCapacity() + plan.getReserveCapacity())
+            throw new AdmissionEnrollmentException(ErrorCode.CLASS_CAPACITY_EXCEEDED);
+
+        // 7. Yêu cầu xác nhận khi sử dụng chỉ tiêu dự phòng hoặc khi sĩ số dưới mức tối thiểu.
+        // Trường hợp dưới mức tối thiểu phải cung cấp thêm lý do.
+        if ((projectedClassSize > plan.getMaxCapacity() && !request.acceptReserve())
+                || (projectedClassSize < plan.getMinCapacity()
+                        && (!request.acceptBelowMinimum()
+                                || TextsNormalizer.normalizeOptionalText(request.reason()) == null)))
+            throw new AdmissionEnrollmentException(ErrorCode.ADMISSION_WARNING_CONFIRMATION_REQUIRED);
     }
 
     private AdmissionConfirmationResponse completeConfirmationBatch(

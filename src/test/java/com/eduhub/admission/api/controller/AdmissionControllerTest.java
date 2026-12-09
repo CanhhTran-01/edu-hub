@@ -28,6 +28,7 @@ import java.util.List;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.http.MediaType;
 import org.springframework.mock.web.MockMultipartFile;
@@ -236,7 +237,18 @@ class AdmissionControllerTest {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(body))
                 .andExpect(status().isBadRequest())
-                .andExpect(jsonPath("$.code").value(1001));
+                .andExpect(jsonPath("$.code").value(1001))
+                .andExpect(jsonPath("$.errors[0].field").exists());
+        verifyNoInteractions(allocationService);
+    }
+
+    @Test
+    void rejectsNonPositiveScenarioPlanIdBeforeCallingAllocationService() throws Exception {
+        mvc.perform(post("/api/v1/student-admissions/plans/0/scenario")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"expectedRevision\":3,\"classCount\":2}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value(ErrorCode.VALIDATION_ERROR.getCode()));
         verifyNoInteractions(allocationService);
     }
 
@@ -304,6 +316,18 @@ class AdmissionControllerTest {
                                 && request.hasField("email")
                                 && request.getEmail() == null
                                 && !request.hasField("fullName")));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"{}", "{\"expectedRevision\":null}", "{\"expectedRevision\":-1}"})
+    void rejectsInvalidCorrectionRevisionBeforeCallingCorrectionService(String body) throws Exception {
+        mvc.perform(patch("/api/v1/student-admissions/plans/7/applicants/11")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(body))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value(ErrorCode.VALIDATION_ERROR.getCode()))
+                .andExpect(jsonPath("$.errors[0].field").value("expectedRevision"));
+        verifyNoInteractions(correctionService);
     }
 
     @Test
@@ -404,7 +428,13 @@ class AdmissionControllerTest {
     void validatesNotificationPaginationAndDeliveryState() throws Exception {
         mvc.perform(get("/api/v1/student-admissions/plans/7/notifications/details")
                         .param("size", "101"))
-                .andExpect(status().isBadRequest());
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value(ErrorCode.VALIDATION_ERROR.getCode()))
+                .andExpect(jsonPath("$.errors[0].field").value("size"));
+        mvc.perform(get("/api/v1/student-admissions/plans/7/notifications/details")
+                        .param("page", "-1"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.errors[0].field").value("page"));
         mvc.perform(get("/api/v1/student-admissions/plans/7/notifications/details")
                         .param("deliveryState", "UNKNOWN"))
                 .andExpect(status().isBadRequest());
@@ -467,18 +497,18 @@ class AdmissionControllerTest {
         verify(planning).findPlanByScope(1L, 8L);
     }
 
-    @Test
-    void preservesTheBusinessErrorEnvelopeForModuleExceptions() throws Exception {
-        when(planning.findPlanByScope(0L, 8L)).thenThrow(new AdmissionPlanException(ErrorCode.VALIDATION_ERROR));
-
+    @ParameterizedTest
+    @CsvSource({"0, 8", "1, -1"})
+    void rejectsNonPositiveScopeIdWithTheExistingErrorEnvelope(String majorId, String cohortId) throws Exception {
         mvc.perform(get("/api/v1/student-admissions/plans/by-scope")
-                        .param("majorId", "0")
-                        .param("cohortId", "8"))
+                        .param("majorId", majorId)
+                        .param("cohortId", cohortId))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.success").value(false))
                 .andExpect(jsonPath("$.code").value(ErrorCode.VALIDATION_ERROR.getCode()))
                 .andExpect(jsonPath("$.message").value(ErrorCode.VALIDATION_ERROR.getMessage()))
                 .andExpect(jsonPath("$.path").value("/api/v1/student-admissions/plans/by-scope"))
                 .andExpect(jsonPath("$.stackTrace").doesNotExist());
+        verifyNoInteractions(planning);
     }
 }

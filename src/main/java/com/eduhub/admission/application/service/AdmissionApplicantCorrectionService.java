@@ -49,7 +49,8 @@ public class AdmissionApplicantCorrectionService {
         var proposedApplicant = AdmissionApplicant.builder().build();
         BeanUtils.copyProperties(applicant, proposedApplicant);
         applyRequestedFields(proposedApplicant, request);
-        var validationErrors = validationPolicy.validateApplicant(proposedApplicant, LocalDate.now(clock));
+        var validationErrors =
+                validationPolicy.collectApplicantValidationErrors(proposedApplicant, LocalDate.now(clock));
         if (!validationErrors.isEmpty()) {
             throw new AdmissionApplicantException(
                     ErrorCode.VALIDATION_ERROR,
@@ -97,9 +98,7 @@ public class AdmissionApplicantCorrectionService {
         return planQueryService.buildPlanResponse(plan);
     }
 
-    private AdmissionPlan lockPlanForApplicantCorrection(Long planId, Long expectedRevision) {
-        if (expectedRevision == null || expectedRevision < 0)
-            throw new AdmissionPlanException(ErrorCode.VALIDATION_ERROR);
+    private AdmissionPlan lockPlanForApplicantCorrection(Long planId, long expectedRevision) {
         var plan = planLockService.lockPlanAtRevision(planId, expectedRevision);
         if (plan.getState() == AdmissionPlanStatus.CONFIRMING)
             throw new AdmissionPlanException(ErrorCode.ADMISSION_INVALID_STATE);

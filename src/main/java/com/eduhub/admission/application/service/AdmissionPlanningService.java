@@ -89,6 +89,7 @@ public class AdmissionPlanningService {
         // Chỉ dựng response/kịch bản sau import, không trả phương án rỗng như một bước nghiệp vụ riêng.
         AdmissionPlanResponse importedPlan = importService.importApplicants(
                 plan.getId(), new ImportAdmissionApplicantsRequest(plan.getRevision(), request.file()));
+
         // TODO(AUDIT_LOG): Ghi người lập phương án, ngành/khóa và cấu hình sĩ số sau khi commit.
         log.info(
                 "Created admission plan from file: planId={}, totalStudents={}",
@@ -99,9 +100,6 @@ public class AdmissionPlanningService {
 
     /** Mở lại cùng phương án theo ngành–khóa; không tạo plan từ thao tác GET. */
     public AdmissionPlanLookupResponse findPlanByScope(Long majorId, Long cohortId) {
-        if (majorId == null || majorId <= 0 || cohortId == null || cohortId <= 0) {
-            throw new AdmissionPlanException(ErrorCode.VALIDATION_ERROR);
-        }
         return new AdmissionPlanLookupResponse(
                 majorId,
                 cohortId,

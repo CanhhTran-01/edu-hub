@@ -42,22 +42,7 @@ public class AdmissionClassPreparationService {
         if (occupiedClasses.size() != enrolledCountsByClassId.size()) {
             throw new AdmissionPlanException(ErrorCode.ADMISSION_DATA_CHANGED);
         }
-        List<Integer> targetSizes = capacityPolicy.calculateScenarioClassSizes(
-                plan.getTotalStudents(),
-                occupiedClasses.stream()
-                        .map(plannedClass -> enrolledCountsByClassId
-                                .get(plannedClass.getAdministrativeClassId())
-                                .intValue())
-                        .toList(),
-                classCount,
-                plan.getMinCapacity(),
-                plan.getMaxCapacity(),
-                plan.getReserveCapacity());
-        if (targetSizes.isEmpty())
-            throw new AdmissionApplicantException(
-                    ErrorCode.VALIDATION_ERROR,
-                    List.of(new FieldErrorDetail(
-                            "classCount", "Số lớp không thuộc các kịch bản hiện hành của phương án")));
+        var targetSizes = requireScenarioTargetSizes(plan, occupiedClasses, enrolledCountsByClassId, classCount);
 
         // Khóa khóa học để tuần tự hóa cấp tên lớp giữa các plan và các lần áp dụng kịch bản cùng phạm vi.
         peopleAdmissionFacade.lockCohort(plan.getCohortId());
@@ -81,6 +66,30 @@ public class AdmissionClassPreparationService {
         // TODO(AUDIT_LOG): Ghi kịch bản người dùng chọn, lớp tạo mới và lớp giữ trong plan sau commit;
         // ngoại lệ được chấp nhận lúc xác nhận.
         return selectedClasses;
+    }
+
+    private List<Integer> requireScenarioTargetSizes(
+            AdmissionPlan plan,
+            List<AdmissionPlanClass> occupiedClasses,
+            Map<Long, Long> enrolledCountsByClassId,
+            int classCount) {
+        List<Integer> targetSizes = capacityPolicy.calculateScenarioClassSizes(
+                plan.getTotalStudents(),
+                occupiedClasses.stream()
+                        .map(plannedClass -> enrolledCountsByClassId
+                                .get(plannedClass.getAdministrativeClassId())
+                                .intValue())
+                        .toList(),
+                classCount,
+                plan.getMinCapacity(),
+                plan.getMaxCapacity(),
+                plan.getReserveCapacity());
+        if (targetSizes.isEmpty())
+            throw new AdmissionApplicantException(
+                    ErrorCode.VALIDATION_ERROR,
+                    List.of(new FieldErrorDetail(
+                            "classCount", "Số lớp không thuộc các kịch bản hiện hành của phương án")));
+        return targetSizes;
     }
 
     private List<AdmissionPlanClass> retainRequiredPlanClasses(

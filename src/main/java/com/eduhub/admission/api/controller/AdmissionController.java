@@ -20,6 +20,7 @@ import com.eduhub.shared.common.ApiResponseFactory;
 import com.eduhub.shared.common.FieldErrorDetail;
 import com.eduhub.shared.exception.ErrorCode;
 import jakarta.validation.Valid;
+import jakarta.validation.constraints.Positive;
 import java.util.*;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.*;
@@ -58,7 +59,7 @@ public class AdmissionController {
     // GET không tự tạo plan và không chạy lại phân bổ khi xem các khóa cũ.
     @GetMapping("/student-admissions/plans/by-scope")
     public ApiResponse<AdmissionPlanLookupResponse> findPlanByScope(
-            @RequestParam Long majorId, @RequestParam Long cohortId) {
+            @RequestParam @Positive Long majorId, @RequestParam @Positive Long cohortId) {
         return apiResponseFactory.success(planningService.findPlanByScope(majorId, cohortId));
     }
 
@@ -84,7 +85,7 @@ public class AdmissionController {
     // Revision bảo vệ lựa chọn; nhãn recommended không tự trở thành kịch bản được áp dụng.
     @PostMapping("/student-admissions/plans/{id}/scenario")
     public ApiResponse<AdmissionPlanResponse> applyScenario(
-            @PathVariable("id") Long planId, @Valid @RequestBody ApplyAdmissionScenarioRequest request) {
+            @PathVariable("id") @Positive Long planId, @Valid @RequestBody ApplyAdmissionScenarioRequest request) {
         return apiResponseFactory.success(allocationService.applyScenario(planId, request));
     }
 

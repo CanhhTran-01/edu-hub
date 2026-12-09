@@ -44,7 +44,18 @@ public class SerpentineClassAllocator {
                         .reversed()
                         .thenComparing(AdmissionApplicant::getFullName))
                 .toList();
+        assignApplicantsInSerpentineOrder(applicantsByDescendingScore, classCapacities);
 
+        // Gộp người đã nhập học và người mới phân
+        List<AdmissionApplicant> allApplicants = new ArrayList<>(enrolledApplicants);
+        allApplicants.addAll(applicantsByDescendingScore);
+
+        // tách sinh viên trùng họ tên trong cùng một lớp
+        redistributeDuplicateNames(allApplicants, classCapacities, maximumSameName);
+    }
+
+    private void assignApplicantsInSerpentineOrder(
+            List<AdmissionApplicant> applicantsByDescendingScore, List<AdmissionPlanClass> classCapacities) {
         // thuật toán phân bổ kiểu rắn
         // Ví dụ điểm giảm dần: SV1→A, SV2→B, SV3→C, SV4→C, SV5→B, SV6→A, SV7→A,SV8→B ...
         int[] assignedCountsByClass = new int[classCapacities.size()];
@@ -65,13 +76,6 @@ public class SerpentineClassAllocator {
                 break;
             }
         }
-
-        // Gộp người đã nhập học và người mới phân
-        List<AdmissionApplicant> allApplicants = new ArrayList<>(enrolledApplicants);
-        allApplicants.addAll(applicantsByDescendingScore);
-
-        // tách sinh viên trùng họ tên trong cùng một lớp
-        redistributeDuplicateNames(allApplicants, classCapacities, maximumSameName);
     }
 
     private void redistributeDuplicateNames(
@@ -95,55 +99,69 @@ public class SerpentineClassAllocator {
                 if (!duplicateNameApplicant.isPendingEnrollment())
                     continue; // Vượt giới hạn nhưng đã nhập học thì không được đổi lớp
 
-                // Tìm người để đổi chỗ
-                AdmissionApplicant best = null;
-                BigDecimal smallestScoreDifference = null;
-
-                for (int neighborIndex : new int[] {index - 1, index + 1}) {
-
-                    // Chỉ xét hai lớp lân cận: index - 1 và index + 1
-                    if (neighborIndex < 0 || neighborIndex >= classCapacities.size()) continue;
-
-                    Long neighborClassId = classCapacities.get(neighborIndex).getAdministrativeClassId();
-
-                    // Lớp kề đã đủ 3 người tên này thì bỏ qua, không chuyển sang lớp này
-                    // NOTE: 3 là mặc định; điều kiện thực tế nhận ngưỡng từ bản chụp cấu hình của lần phân bổ.
-                    if (countApplicantsWithName(applicants, neighborClassId, name) >= maximumSameName) continue;
-
-                    for (AdmissionApplicant candidate : findApplicantsInClass(applicants, neighborClassId)) {
-
-                        if (!candidate.isPendingEnrollment())
-                            continue; // Không hoán đổi sinh viên đã hoàn tất nhập học.
-
-                        // ứng viên chuyển sang lớp hiện tại không được làm lớp này vượt giới hạn
-                        String candidateName = TextsNormalizer.normalizeKey(candidate.getFullName());
-                        if (countApplicantsWithName(applicants, classId, candidateName) >= maximumSameName) continue;
-
-                        // Trong các ứng viên hợp lệ, chọn người có chênh lệch điểm nhỏ nhất với duplicate
-                        BigDecimal scoreDifference = duplicateNameApplicant
-                                .getEntranceScore()
-                                .subtract(candidate.getEntranceScore())
-                                .abs();
-
-                        if (smallestScoreDifference == null || scoreDifference.compareTo(smallestScoreDifference) < 0) {
-                            best = candidate;
-                            smallestScoreDifference = scoreDifference;
-                        }
-                    }
-                }
+                var swapCandidate = findClosestScoreSwapCandidate(
+                        applicants, classCapacities, index, duplicateNameApplicant, name, maximumSameName);
 
                 // hoán đổi, Nếu không có best (không ai phù hợp) thì để nguyên, chấp nhận trùng tên.
-                if (best != null) {
+                if (swapCandidate != null) {
                     Long originalClassId = duplicateNameApplicant.getAdministrativeClassId();
-                    duplicateNameApplicant.setAdministrativeClassId(best.getAdministrativeClassId());
-                    best.setAdministrativeClassId(originalClassId);
+                    duplicateNameApplicant.setAdministrativeClassId(swapCandidate.getAdministrativeClassId());
+                    swapCandidate.setAdministrativeClassId(originalClassId);
 
                     countsByNormalizedName.merge(name, -1, Integer::sum); // duplicate rời lớp: -1
                     countsByNormalizedName.merge(
-                            TextsNormalizer.normalizeKey(best.getFullName()), 1, Integer::sum); // best vào lớp: +1
+                            TextsNormalizer.normalizeKey(swapCandidate.getFullName()),
+                            1,
+                            Integer::sum); // best vào lớp: +1
                 }
             }
         }
+    }
+
+    private AdmissionApplicant findClosestScoreSwapCandidate(
+            List<AdmissionApplicant> applicants,
+            List<AdmissionPlanClass> classCapacities,
+            int currentClassIndex,
+            AdmissionApplicant duplicateNameApplicant,
+            String normalizedName,
+            int maximumSameName) {
+        Long classId = classCapacities.get(currentClassIndex).getAdministrativeClassId();
+        // Tìm người để đổi chỗ
+        AdmissionApplicant bestSwapCandidate = null;
+        BigDecimal smallestScoreDifference = null;
+
+        for (int neighborIndex : new int[] {currentClassIndex - 1, currentClassIndex + 1}) {
+
+            // Chỉ xét hai lớp lân cận: index - 1 và index + 1
+            if (neighborIndex < 0 || neighborIndex >= classCapacities.size()) continue;
+
+            Long neighborClassId = classCapacities.get(neighborIndex).getAdministrativeClassId();
+
+            // Lớp kề đã đủ 3 người tên này thì bỏ qua, không chuyển sang lớp này
+            // NOTE: 3 là mặc định; điều kiện thực tế nhận ngưỡng từ bản chụp cấu hình của lần phân bổ.
+            if (countApplicantsWithName(applicants, neighborClassId, normalizedName) >= maximumSameName) continue;
+
+            for (AdmissionApplicant candidate : findApplicantsInClass(applicants, neighborClassId)) {
+
+                if (!candidate.isPendingEnrollment()) continue; // Không hoán đổi sinh viên đã hoàn tất nhập học.
+
+                // ứng viên chuyển sang lớp hiện tại không được làm lớp này vượt giới hạn
+                String candidateName = TextsNormalizer.normalizeKey(candidate.getFullName());
+                if (countApplicantsWithName(applicants, classId, candidateName) >= maximumSameName) continue;
+
+                // Trong các ứng viên hợp lệ, chọn người có chênh lệch điểm nhỏ nhất với duplicate
+                BigDecimal scoreDifference = duplicateNameApplicant
+                        .getEntranceScore()
+                        .subtract(candidate.getEntranceScore())
+                        .abs();
+
+                if (smallestScoreDifference == null || scoreDifference.compareTo(smallestScoreDifference) < 0) {
+                    bestSwapCandidate = candidate;
+                    smallestScoreDifference = scoreDifference;
+                }
+            }
+        }
+        return bestSwapCandidate;
     }
 
     private List<AdmissionApplicant> findApplicantsInClass(List<AdmissionApplicant> applicants, Long classId) {

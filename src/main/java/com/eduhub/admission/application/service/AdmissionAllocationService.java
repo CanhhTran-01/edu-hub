@@ -81,14 +81,6 @@ public class AdmissionAllocationService {
     /** Áp dụng lựa chọn ở revision hiện hành rồi phân phần chờ; Student/User chỉ được ghi lúc xác nhận. */
     @Transactional
     public AdmissionPlanResponse applyScenario(Long planId, ApplyAdmissionScenarioRequest request) {
-        if (planId == null
-                || planId < 1
-                || request == null
-                || request.getExpectedRevision() == null
-                || request.getExpectedRevision() < 0
-                || request.getClassCount() == null
-                || request.getClassCount() < 1
-                || request.getClassCount() > 99) throw new AdmissionPlanException(ErrorCode.VALIDATION_ERROR);
         var plan = planLockService.lockPlanAtRevision(planId, request.getExpectedRevision());
         if (plan.getState() != AdmissionPlanStatus.DRAFT
                 && plan.getState() != AdmissionPlanStatus.CLASSES_READY
@@ -108,6 +100,21 @@ public class AdmissionAllocationService {
         // chuẩn bị dữ liệu: Các “chỗ lớp” của kế hoạch, toàn bộ thí sinh, thí sinh đang chờ, thí sinh đã phân bổ
         var plannedClasses =
                 classPreparationService.prepareClassesForScenario(plan, allApplicants, request.getClassCount());
+        var remainingClassCapacities = calculateRemainingClassCapacities(plannedClasses, enrolledApplicants);
+        // Phân bổ và chuyển trạng thái
+        int maximumSameName = systemConfigService.getSnapshot().getInteger(SystemConfigKey.ADMISSION_MAXIMUM_SAME_NAME);
+        classAllocator.allocateByScore(
+                pendingApplicants, remainingClassCapacities, enrolledApplicants, maximumSameName);
+        plan.setState(AdmissionPlanStatus.PREVIEWED);
+        AdmissionPlanPolicy.incrementRevision(plan);
+        applicantRepository.flush();
+        // Cảnh báo dự phòng/dưới tối thiểu chỉ được chấp nhận bằng request xác nhận của Admin.
+        // TODO(AUDIT_LOG): Ghi người chọn, số lớp và phân bổ theo kịch bản sau khi transaction commit.
+        return planQueryService.buildPlanResponse(plan);
+    }
+
+    private List<AdmissionPlanClass> calculateRemainingClassCapacities(
+            List<AdmissionPlanClass> plannedClasses, List<AdmissionApplicant> enrolledApplicants) {
         List<AdmissionPlanClass> remainingClassCapacities = new ArrayList<>();
         for (AdmissionPlanClass plannedClass : plannedClasses) {
             long enrolledCount = enrolledApplicants.stream()
@@ -120,16 +127,7 @@ public class AdmissionAllocationService {
                     .targetSize(plannedClass.getTargetSize() - (int) enrolledCount)
                     .build());
         }
-        // Phân bổ và chuyển trạng thái
-        int maximumSameName = systemConfigService.getSnapshot().getInteger(SystemConfigKey.ADMISSION_MAXIMUM_SAME_NAME);
-        classAllocator.allocateByScore(
-                pendingApplicants, remainingClassCapacities, enrolledApplicants, maximumSameName);
-        plan.setState(AdmissionPlanStatus.PREVIEWED);
-        AdmissionPlanPolicy.incrementRevision(plan);
-        applicantRepository.flush();
-        // Cảnh báo dự phòng/dưới tối thiểu chỉ được chấp nhận bằng request xác nhận của Admin.
-        // TODO(AUDIT_LOG): Ghi người chọn, số lớp và phân bổ theo kịch bản sau khi transaction commit.
-        return planQueryService.buildPlanResponse(plan);
+        return remainingClassCapacities;
     }
 
     @Transactional
@@ -145,9 +143,24 @@ public class AdmissionAllocationService {
         List<AdmissionPlanClass> plannedClasses = planClassRepository.findByPlan_IdOrderByPosition(planId);
         List<AdmissionApplicant> planApplicants =
                 applicantRepository.findByPlan_IdAndDeletedFalseOrderByRowNumber(planId);
+        int adjustedApplicantCount = applyRequestedAssignments(request.assignments(), planApplicants, plannedClasses);
+        validateAdjustedClassCapacities(plan, planApplicants, plannedClasses);
+
+        AdmissionPlanPolicy.incrementRevision(plan);
+
+        // TODO(AUDIT_LOG): Ghi người điều chỉnh, lớp trước/sau của từng hồ sơ khi transaction đã commit.
+        log.info("Adjusted admission assignment: planId={}, moved={}", planId, adjustedApplicantCount);
+
+        return planQueryService.buildPlanResponse(plan);
+    }
+
+    private int applyRequestedAssignments(
+            List<AdmissionAssignmentRequest> assignments,
+            List<AdmissionApplicant> planApplicants,
+            List<AdmissionPlanClass> plannedClasses) {
         Set<Long> adjustedApplicantIds = new HashSet<>();
 
-        for (AdmissionAssignmentRequest assignment : request.assignments()) {
+        for (AdmissionAssignmentRequest assignment : assignments) {
             // Chống chuyển trùng một người
             if (!adjustedApplicantIds.add(assignment.applicantId()))
                 throw new AdmissionPlanException(ErrorCode.VALIDATION_ERROR);
@@ -169,7 +182,11 @@ public class AdmissionAllocationService {
             // Gán lớp mới ***
             applicant.setAdministrativeClassId(targetClassId);
         }
+        return adjustedApplicantIds.size();
+    }
 
+    private void validateAdjustedClassCapacities(
+            AdmissionPlan plan, List<AdmissionApplicant> planApplicants, List<AdmissionPlanClass> plannedClasses) {
         // Kiểm tra sức chứa sau khi chuyển
         for (AdmissionPlanClass plannedClass : plannedClasses) {
             // rows.stream() trên bộ nhớ Java, không query DB, nên không cần flush khi gán lớp mới (chỗ đánh ***)
@@ -183,12 +200,5 @@ public class AdmissionAllocationService {
                 throw new AdmissionPlanException(ErrorCode.CLASS_CAPACITY_EXCEEDED);
             }
         }
-
-        AdmissionPlanPolicy.incrementRevision(plan);
-
-        // TODO(AUDIT_LOG): Ghi người điều chỉnh, lớp trước/sau của từng hồ sơ khi transaction đã commit.
-        log.info("Adjusted admission assignment: planId={}, moved={}", planId, adjustedApplicantIds.size());
-
-        return planQueryService.buildPlanResponse(plan);
     }
 }
