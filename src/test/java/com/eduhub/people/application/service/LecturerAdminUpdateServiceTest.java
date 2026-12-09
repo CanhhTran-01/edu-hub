@@ -14,6 +14,7 @@ import com.eduhub.identity.application.facade.IdentityFacade;
 import com.eduhub.people.api.dto.request.UpdateLecturerProfileRequest;
 import com.eduhub.people.api.mapper.LecturerResponseMapper;
 import com.eduhub.people.application.exception.LecturerProfileException;
+import com.eduhub.people.application.validation.PeopleRequestValidator;
 import com.eduhub.people.domain.enums.LecturerStatus;
 import com.eduhub.people.domain.model.Faculty;
 import com.eduhub.people.domain.model.Lecturer;
@@ -24,6 +25,7 @@ import com.eduhub.scheduling.application.facade.SchedulingFacade;
 import com.eduhub.shared.common.TextsNormalizer;
 import com.eduhub.shared.config.TimeConfig;
 import com.eduhub.shared.exception.ErrorCode;
+import jakarta.validation.Validation;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -62,7 +64,11 @@ class LecturerAdminUpdateServiceTest {
             new ProfileAccountEmailService(identityFacade),
             new LecturerResponseMapper(),
             teachingAssignments,
-            CLOCK);
+            new PeopleRequestValidator(Validation.byDefaultProvider()
+                    .configure()
+                    .clockProvider(() -> CLOCK)
+                    .buildValidatorFactory()
+                    .getValidator()));
     private final Jwt authenticatedJwt = Jwt.withTokenValue("test-token")
             .header("alg", "HS256")
             .subject("academic-admin")

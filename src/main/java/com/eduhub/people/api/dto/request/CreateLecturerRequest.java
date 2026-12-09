@@ -6,6 +6,7 @@ import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotEmpty;
 import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Positive;
 import java.time.LocalDate;
 import java.util.List;
@@ -35,6 +36,11 @@ public class CreateLecturerRequest {
 
     @jakarta.validation.constraints.Size(max = 255)
     private String citizenId;
+
+    @Pattern(regexp = "[0-9]{12}", message = "CCCD phải gồm đúng 12 chữ số")
+    public String getCitizenId() {
+        return TextsNormalizer.normalizeCitizenId(citizenId);
+    }
 
     @NotNull
     private Long facultyId;

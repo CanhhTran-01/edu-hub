@@ -15,12 +15,14 @@ import com.eduhub.identity.application.facade.IdentityFacade;
 import com.eduhub.people.api.dto.request.CreateStudentRequest;
 import com.eduhub.people.api.mapper.StudentResponseMapper;
 import com.eduhub.people.application.exception.ProfileCreationException;
+import com.eduhub.people.application.validation.PeopleRequestValidator;
 import com.eduhub.people.domain.model.AdministrativeClass;
 import com.eduhub.people.domain.model.Cohort;
 import com.eduhub.people.domain.model.Student;
 import com.eduhub.people.domain.repository.AdministrativeClassRepository;
 import com.eduhub.people.domain.repository.StudentRepository;
 import com.eduhub.shared.exception.ErrorCode;
+import jakarta.validation.Validation;
 import java.time.LocalDate;
 import java.util.Optional;
 import org.junit.jupiter.api.BeforeEach;
@@ -34,6 +36,9 @@ import org.springframework.transaction.support.SimpleTransactionStatus;
 import org.springframework.transaction.support.TransactionTemplate;
 
 class StudentCreationServiceTest {
+    private static final PeopleRequestValidator REQUEST_VALIDATOR =
+            new PeopleRequestValidator(Validation.buildDefaultValidatorFactory().getValidator());
+
     private final StudentRepository studentRepository = mock(StudentRepository.class);
     private final AdministrativeClassRepository classRepository = mock(AdministrativeClassRepository.class);
     private final CurriculumFacade.Majors curriculumMajors = mock(CurriculumFacade.Majors.class);
@@ -60,7 +65,8 @@ class StudentCreationServiceTest {
                 studentCodeGenerator,
                 identityFacade,
                 new TransactionTemplate(transactionManager),
-                new StudentResponseMapper());
+                new StudentResponseMapper(),
+                REQUEST_VALIDATOR);
         Cohort cohort = new Cohort();
         cohort.setId(8L);
         cohort.setCohortCode("CT8");

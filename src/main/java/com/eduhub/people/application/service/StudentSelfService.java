@@ -8,9 +8,11 @@ import com.eduhub.people.api.dto.request.UpdateMyProfileRequest;
 import com.eduhub.people.api.dto.response.StudentResponse;
 import com.eduhub.people.api.mapper.StudentResponseMapper;
 import com.eduhub.people.application.exception.StudentProfileException;
+import com.eduhub.people.application.validation.PeopleRequestValidator;
+import com.eduhub.people.domain.model.AdministrativeClass;
 import com.eduhub.people.domain.model.Student;
-import com.eduhub.people.domain.policy.StudentTargetGpaPolicy;
 import com.eduhub.people.domain.repository.StudentRepository;
+import com.eduhub.shared.common.TextsNormalizer;
 import com.eduhub.shared.exception.ErrorCode;
 import java.math.BigDecimal;
 import java.util.Map;
@@ -30,6 +32,7 @@ public class StudentSelfService {
     private final StudentRepository studentRepository;
     private final CurriculumFacade.ReferenceData curriculumReferenceData;
     private final StudentResponseMapper studentResponseMapper;
+    private final PeopleRequestValidator requestValidator;
 
     public StudentResponse getMyProfile(Jwt authenticatedJwt) {
         UserInfoResponse currentUser = requireCurrentUser(authenticatedJwt);
@@ -50,21 +53,24 @@ public class StudentSelfService {
                 .findMyProfileForUpdate(currentUser.getId())
                 .orElseThrow(() -> new StudentProfileException(ErrorCode.STUDENT_NOT_FOUND));
 
-        if (request.hasTargetGpa()) {
-            StudentTargetGpaPolicy.validateTargetGpa(request.getTargetGpa());
+        requestValidator.validateStudentProfileRequest(request);
+        String accountEmail = updateAccountEmail(currentUser, request);
+        if (applyPersonalProfileChanges(student, request)) {
+            studentRepository.save(student);
+            // TODO(AUDIT_LOG): Bổ sung lại nhật ký cập nhật hồ sơ cá nhân sinh viên sau.
         }
-        if (request.hasSemesterTargetGpa()) {
-            StudentTargetGpaPolicy.validateSemesterTargetGpa(request.getSemesterTargetGpa());
-        }
+        return mapStudentResponse(student, accountEmail);
+    }
 
+    private String updateAccountEmail(UserInfoResponse currentUser, UpdateMyProfileRequest request) {
         // Email hiện tại chỉ thuộc User; response hồ sơ ghép giá trị từ Identity, không lưu bản sao ở Student.
         // Facade tham gia transaction hồ sơ; lỗi cập nhật email phải truyền ra để rollback toàn bộ PATCH.
-        String accountEmail = currentUser.getEmail();
-        if (request.hasEmail()) {
-            identityFacade.updateAccountEmail(currentUser.getId(), request.getEmail());
-            accountEmail = request.getEmail();
-        }
+        if (!request.hasEmail()) return currentUser.getEmail();
+        identityFacade.updateAccountEmail(currentUser.getId(), request.getEmail());
+        return request.getEmail();
+    }
 
+    private boolean applyPersonalProfileChanges(Student student, UpdateMyProfileRequest request) {
         boolean hasChanges = false;
         if (request.hasTargetGpa() && !hasSameTargetGpa(request.getTargetGpa(), student.getTargetGpa())) {
             student.setTargetGpa(request.getTargetGpa());
@@ -76,18 +82,13 @@ public class StudentSelfService {
             hasChanges = true;
         }
         if (request.hasPhone()) {
-            String phone =
-                    request.getPhone() == null ? null : request.getPhone().trim();
+            String phone = TextsNormalizer.trimNullableText(request.getPhone());
             if (!Objects.equals(phone, student.getPhone())) {
                 student.setPhone(phone);
                 hasChanges = true;
             }
         }
-        if (hasChanges) {
-            studentRepository.save(student);
-            // TODO(AUDIT_LOG): Bổ sung lại nhật ký cập nhật hồ sơ cá nhân sinh viên sau.
-        }
-        return mapStudentResponse(student, accountEmail);
+        return hasChanges;
     }
 
     private UserInfoResponse requireCurrentUser(Jwt authenticatedJwt) {
@@ -112,13 +113,10 @@ public class StudentSelfService {
 
     private StudentResponse mapStudentResponse(Student student, String accountEmail) {
         Map<Long, String> majorNamesById = Map.of();
-        if (student.getAdministrativeClass() != null
-                && student.getAdministrativeClass().getMajorId() != null) {
-            Long majorId = student.getAdministrativeClass().getMajorId();
-            if (majorId != null) {
-                majorNamesById = curriculumReferenceData.findMajorsByIds(Set.of(majorId)).stream()
-                        .collect(Collectors.toMap(MajorSimpleResponse::id, MajorSimpleResponse::majorName));
-            }
+        AdministrativeClass administrativeClass = student.getAdministrativeClass();
+        if (administrativeClass != null && administrativeClass.getMajorId() != null) {
+            majorNamesById = curriculumReferenceData.findMajorsByIds(Set.of(administrativeClass.getMajorId())).stream()
+                    .collect(Collectors.toMap(MajorSimpleResponse::id, MajorSimpleResponse::majorName));
         }
         return studentResponseMapper.toStudentResponse(student, majorNamesById, accountEmail);
     }

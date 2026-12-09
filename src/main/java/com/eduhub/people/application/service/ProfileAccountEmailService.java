@@ -3,6 +3,7 @@ package com.eduhub.people.application.service;
 import com.eduhub.identity.api.dto.response.UserAccountEmailResponse;
 import com.eduhub.identity.application.facade.IdentityFacade;
 import java.util.Collection;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.stream.Collectors;
@@ -14,6 +15,10 @@ import org.springframework.stereotype.Service;
 @RequiredArgsConstructor
 public class ProfileAccountEmailService {
     private final IdentityFacade identityFacade;
+
+    public String findEmailByUserId(Long userId) {
+        return userId == null ? null : findEmailsByUserIds(List.of(userId)).get(userId);
+    }
 
     public Map<Long, String> findEmailsByUserIds(Collection<Long> userIds) {
         var linkedUserIds = userIds.stream().filter(Objects::nonNull).collect(Collectors.toSet());

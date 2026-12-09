@@ -12,6 +12,7 @@ import com.eduhub.people.api.dto.request.LecturerSearchRequest;
 import com.eduhub.people.api.mapper.LecturerResponseMapper;
 import com.eduhub.people.application.exception.LecturerProfileException;
 import com.eduhub.people.application.exception.ProfileSearchException;
+import com.eduhub.people.application.validation.PeopleRequestValidator;
 import com.eduhub.people.domain.enums.LecturerStatus;
 import com.eduhub.people.domain.model.Faculty;
 import com.eduhub.people.domain.model.Lecturer;
@@ -23,6 +24,7 @@ import jakarta.persistence.criteria.CriteriaBuilder;
 import jakarta.persistence.criteria.Join;
 import jakarta.persistence.criteria.JoinType;
 import jakarta.persistence.criteria.Root;
+import jakarta.validation.Validation;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
@@ -39,6 +41,9 @@ import org.springframework.data.jpa.domain.Specification;
 import tools.jackson.databind.json.JsonMapper;
 
 class LecturerApplicationServiceTest {
+    private static final PeopleRequestValidator REQUEST_VALIDATOR =
+            new PeopleRequestValidator(Validation.buildDefaultValidatorFactory().getValidator());
+
     private final LecturerRepository lecturerRepository = mock(LecturerRepository.class);
     private final IdentityFacade identityFacade = mock(IdentityFacade.class);
     private final LecturerTeachingSubjectRepository teachingSubjectRepository =
@@ -50,7 +55,8 @@ class LecturerApplicationServiceTest {
             new ProfileAccountEmailService(identityFacade),
             teachingSubjectRepository,
             curriculumTeachingSubjects,
-            new LecturerResponseMapper());
+            new LecturerResponseMapper(),
+            REQUEST_VALIDATOR);
 
     @Test
     void searchGetsCurrentAccountEmailsInOneBatchAndKeepsUnlinkedProfiles() {
@@ -253,7 +259,7 @@ class LecturerApplicationServiceTest {
         when(curriculumTeachingSubjects.findTeachingSubjectsByIds(Set.of(10L)))
                 .thenReturn(List.of(SubjectSimpleResponse.builder().id(10L).build()));
 
-        var response = lecturerApplicationService.findById(1L);
+        var response = lecturerApplicationService.requireLecturerProfile(1L);
 
         assertThat(response.getEmail()).isEqualTo("current@example.com");
         assertThat(response.getStatus()).isEqualTo(LecturerStatus.INACTIVE);
@@ -281,7 +287,7 @@ class LecturerApplicationServiceTest {
         }
         when(lecturerRepository.findByIdAndDeletedFalse(1L)).thenReturn(Optional.of(lecturer));
 
-        var response = lecturerApplicationService.findById(1L);
+        var response = lecturerApplicationService.requireLecturerProfile(1L);
 
         assertThat(response.getFacultyCode()).isNull();
         assertThat(response.getFacultyName()).isEqualTo(hasFaculty ? "Khoa chưa có mã" : null);
@@ -292,7 +298,7 @@ class LecturerApplicationServiceTest {
 
     @Test
     void missingDetailPreservesTheLecturerNotFoundError() {
-        assertThatThrownBy(() -> lecturerApplicationService.findById(1L))
+        assertThatThrownBy(() -> lecturerApplicationService.requireLecturerProfile(1L))
                 .isInstanceOfSatisfying(
                         LecturerProfileException.class,
                         exception -> assertThat(exception.getErrorCode()).isEqualTo(ErrorCode.LECTURER_NOT_FOUND));

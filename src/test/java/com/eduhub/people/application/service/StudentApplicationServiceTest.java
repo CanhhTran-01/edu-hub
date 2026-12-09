@@ -14,6 +14,7 @@ import com.eduhub.identity.application.facade.IdentityFacade;
 import com.eduhub.people.api.dto.request.StudentSearchRequest;
 import com.eduhub.people.api.mapper.StudentResponseMapper;
 import com.eduhub.people.application.exception.ProfileSearchException;
+import com.eduhub.people.application.validation.PeopleRequestValidator;
 import com.eduhub.people.domain.enums.StudentActivityStatus;
 import com.eduhub.people.domain.model.AdministrativeClass;
 import com.eduhub.people.domain.model.Cohort;
@@ -24,6 +25,7 @@ import jakarta.persistence.criteria.CriteriaBuilder;
 import jakarta.persistence.criteria.Join;
 import jakarta.persistence.criteria.JoinType;
 import jakarta.persistence.criteria.Root;
+import jakarta.validation.Validation;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
@@ -46,6 +48,9 @@ import org.springframework.data.jpa.domain.Specification;
 
 @ExtendWith(MockitoExtension.class)
 class StudentApplicationServiceTest {
+    private static final PeopleRequestValidator REQUEST_VALIDATOR =
+            new PeopleRequestValidator(Validation.buildDefaultValidatorFactory().getValidator());
+
     @Mock
     private StudentRepository students;
 
@@ -63,7 +68,11 @@ class StudentApplicationServiceTest {
     @BeforeEach
     void setUp() {
         service = new StudentApplicationService(
-                students, curriculum, studentResponseMapper, new ProfileAccountEmailService(identityFacade));
+                students,
+                curriculum,
+                studentResponseMapper,
+                new ProfileAccountEmailService(identityFacade),
+                REQUEST_VALIDATOR);
     }
 
     @Test
@@ -80,7 +89,7 @@ class StudentApplicationServiceTest {
         when(curriculum.findMajorsByIds(Set.of(2L)))
                 .thenReturn(List.of(new MajorSimpleResponse(2L, "ATTT", "Tên ngành từ Curriculum", null, false)));
 
-        assertThat(service.findById(1L).getMajorName()).isEqualTo("Tên ngành từ Curriculum");
+        assertThat(service.requireStudentProfile(1L).getMajorName()).isEqualTo("Tên ngành từ Curriculum");
     }
 
     @Test
@@ -221,6 +230,6 @@ class StudentApplicationServiceTest {
         when(identityFacade.findAccountEmailsByUserIds(Set.of(101L)))
                 .thenReturn(List.of(new UserAccountEmailResponse(101L, "account@example.com")));
 
-        assertThat(service.findById(1L).getEmail()).isEqualTo("account@example.com");
+        assertThat(service.requireStudentProfile(1L).getEmail()).isEqualTo("account@example.com");
     }
 }

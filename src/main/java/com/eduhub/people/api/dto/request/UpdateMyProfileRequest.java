@@ -19,6 +19,7 @@ import lombok.Getter;
  * Mọi trường khác trong JSON đều bị từ chối (xem rejectUnknownField ở cuối).
  */
 public class UpdateMyProfileRequest {
+    // null biểu thị chưa thiết lập mục tiêu; 0 vẫn là một mục tiêu hợp lệ.
     @Getter
     @DecimalMin(value = "0.0", message = "GPA mục tiêu phải từ 0 đến 4")
     @DecimalMax(value = "4.0", message = "GPA mục tiêu phải từ 0 đến 4")

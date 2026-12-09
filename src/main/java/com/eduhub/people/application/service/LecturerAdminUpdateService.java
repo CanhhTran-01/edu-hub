@@ -7,19 +7,18 @@ import com.eduhub.people.api.dto.request.UpdateLecturerProfileRequest;
 import com.eduhub.people.api.dto.response.LecturerDetailResponse;
 import com.eduhub.people.api.mapper.LecturerResponseMapper;
 import com.eduhub.people.application.exception.LecturerProfileException;
+import com.eduhub.people.application.validation.PeopleRequestValidator;
 import com.eduhub.people.domain.model.Lecturer;
 import com.eduhub.people.domain.model.LecturerTeachingSubject;
-import com.eduhub.people.domain.policy.LecturerProfileUpdatePolicy;
 import com.eduhub.people.domain.repository.LecturerRepository;
 import com.eduhub.people.domain.repository.LecturerTeachingSubjectRepository;
 import com.eduhub.scheduling.application.facade.SchedulingFacade;
 import com.eduhub.shared.common.TextsNormalizer;
 import com.eduhub.shared.exception.ErrorCode;
-import java.time.Clock;
-import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.stream.Collectors;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -39,7 +38,7 @@ public class LecturerAdminUpdateService {
     private final ProfileAccountEmailService profileAccountEmailService;
     private final LecturerResponseMapper lecturerResponseMapper;
     private final SchedulingFacade.TeachingAssignments teachingAssignments;
-    private final Clock clock;
+    private final PeopleRequestValidator requestValidator;
 
     @Transactional
     public LecturerDetailResponse updateLecturerProfile(
@@ -51,15 +50,9 @@ public class LecturerAdminUpdateService {
         var currentUser = identityFacade.requireCurrentUser(authenticatedJwt);
 
         // Chuẩn hóa và kiểm tra toàn bộ đầu vào trước khi thay đổi entity hoặc gọi facade ghi email.
-        String fullName = LecturerProfileUpdatePolicy.normalizeFullName(request.getFullName());
-        String phone = LecturerProfileUpdatePolicy.normalizePhone(request.getPhone());
-        String citizenId = LecturerProfileUpdatePolicy.normalizeCitizenId(request.getCitizenId());
-        String updateReason = LecturerProfileUpdatePolicy.normalizeUpdateReason(request.getReason());
-
+        requestValidator.validateLecturerProfileRequest(request);
         Set<Long> teachingSubjectIds =
-                LecturerProfileUpdatePolicy.normalizeTeachingSubjectIds(request.getTeachingSubjectIds());
-
-        LecturerProfileUpdatePolicy.validateDateOfBirth(request.getDateOfBirth(), LocalDate.now(clock));
+                request.getTeachingSubjectIds() == null ? null : new TreeSet<>(request.getTeachingSubjectIds());
 
         // Mọi cập nhật danh sách môn phải khóa cùng hồ sơ gốc; thứ tự khóa: Lecturer -> môn theo ID -> User.
         // Không join khóa Faculty ở đây vì cập nhật thông tin cá nhân không thay đổi khoa hoặc MSGV.
@@ -70,7 +63,7 @@ public class LecturerAdminUpdateService {
             throw new LecturerProfileException(ErrorCode.USER_NOT_FOUND);
         }
 
-        validateUniqueProfileChanges(lecturerId, citizenId, request.getEmail());
+        validateUniqueProfileChanges(lecturerId, request.getCitizenId(), request.getEmail());
 
         List<LecturerTeachingSubject> existingTeachingLinks =
                 lecturerTeachingSubjectRepository.findByLecturerIdOrderBySubjectIdAsc(lecturerId);
@@ -80,22 +73,18 @@ public class LecturerAdminUpdateService {
 
         requireTeachingSubjectsCoverAssignments(lecturerId, teachingSubjectIds);
 
-        applyLecturerProfileChanges(lecturer, request, fullName, phone, citizenId);
+        applyLecturerProfileChanges(lecturer, request);
         if (teachingSubjectIds != null)
             updateTeachingSubjectLinks(lecturerId, existingTeachingLinks, teachingSubjectIds);
 
-        String accountEmail = lecturer.getUserId() == null
-                ? null
-                : profileAccountEmailService
-                        .findEmailsByUserIds(List.of(lecturer.getUserId()))
-                        .get(lecturer.getUserId());
+        String accountEmail = profileAccountEmailService.findEmailByUserId(lecturer.getUserId());
 
         // TODO(AUDIT_LOG): Khi có audit trail, ghi actor, Lecturer ID, trường thay đổi, môn trước/sau, lý do
         log.info(
                 "Updated lecturer profile: actorId={}, lecturerId={}, reason={}",
                 currentUser.getId(),
                 lecturerId,
-                updateReason);
+                TextsNormalizer.trimNullableText(request.getReason()));
 
         return lecturerResponseMapper.toLecturerDetailResponse(lecturer, accountEmail, teachingSubjects);
     }
@@ -155,17 +144,17 @@ public class LecturerAdminUpdateService {
         if (!changedTeachingLinks.isEmpty()) lecturerTeachingSubjectRepository.saveAll(changedTeachingLinks);
     }
 
-    private void applyLecturerProfileChanges(
-            Lecturer lecturer, UpdateLecturerProfileRequest request, String fullName, String phone, String citizenId) {
+    private void applyLecturerProfileChanges(Lecturer lecturer, UpdateLecturerProfileRequest request) {
         // Email có giá trị mới được ghi vào User trong transaction hiện tại; lỗi phải rollback cả hồ sơ/môn.
         // Bỏ field/null giữ nguyên, chuỗi trắng đã được DTO giữ thành "" để yêu cầu xóa email.
         if (request.getEmail() != null) identityFacade.updateAccountEmail(lecturer.getUserId(), request.getEmail());
 
         // Sửa đúng instance đang quản lý, không dựng lại Lecturer để tránh mất mã/khoa/trạng thái/liên kết User.
-        if (fullName != null) lecturer.setFullName(fullName);
+        if (request.getFullName() != null)
+            lecturer.setFullName(request.getFullName().trim());
         if (request.getDateOfBirth() != null) lecturer.setDateOfBirth(request.getDateOfBirth());
-        if (phone != null) lecturer.setPhone(phone);
-        if (citizenId != null) lecturer.setCitizenId(citizenId);
+        if (request.getPhone() != null) lecturer.setPhone(request.getPhone().trim());
+        if (request.getCitizenId() != null) lecturer.setCitizenId(request.getCitizenId());
 
         lecturerRepository.save(lecturer);
     }

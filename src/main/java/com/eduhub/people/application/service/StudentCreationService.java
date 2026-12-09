@@ -9,11 +9,12 @@ import com.eduhub.people.api.dto.response.CreateStudentResponse;
 import com.eduhub.people.api.dto.response.StudentResponse;
 import com.eduhub.people.api.mapper.StudentResponseMapper;
 import com.eduhub.people.application.exception.ProfileCreationException;
+import com.eduhub.people.application.validation.PeopleRequestValidator;
 import com.eduhub.people.domain.enums.AccountNotificationStatus;
 import com.eduhub.people.domain.enums.StudentActivityStatus;
 import com.eduhub.people.domain.model.AdministrativeClass;
 import com.eduhub.people.domain.model.Student;
-import com.eduhub.people.domain.policy.ProfileCreationPolicy;
+import com.eduhub.people.domain.policy.StudentClassScopePolicy;
 import com.eduhub.people.domain.repository.AdministrativeClassRepository;
 import com.eduhub.people.domain.repository.StudentRepository;
 import com.eduhub.shared.common.TextsNormalizer;
@@ -40,6 +41,7 @@ public class StudentCreationService {
     private final IdentityFacade identityFacade;
     private final TransactionTemplate transactionTemplate;
     private final StudentResponseMapper studentResponseMapper;
+    private final PeopleRequestValidator requestValidator;
 
     private record CreatedStudent(
             StudentResponse student, Long userId, List<String> warnings, boolean hasEmail, String reason) {}
@@ -51,7 +53,8 @@ public class StudentCreationService {
         // TODO(AUTHORIZATION): Khi triển khai phân quyền, giới hạn tạo hồ sơ đơn lẻ cho ACADEMIC_ADMIN.
         var currentUser = identityFacade.requireCurrentUser(authenticatedJwt);
 
-        CreatedStudent createdStudent = transactionTemplate.execute(transactionStatus -> createInTransaction(request));
+        CreatedStudent createdStudent =
+                transactionTemplate.execute(transactionStatus -> createStudentInTransaction(request));
         if (createdStudent == null) throw new ProfileCreationException(ErrorCode.UNEXPECTED_ERROR);
 
         // TODO(AUDIT_LOG): Ghi actor, Student ID, MSSV, lý do và kết quả sau commit vào audit trail khi có hạ tầng.
@@ -84,13 +87,12 @@ public class StudentCreationService {
                 notification.emailError());
     }
 
-    private CreatedStudent createInTransaction(CreateStudentRequest request) {
-
+    private CreatedStudent createStudentInTransaction(CreateStudentRequest request) {
+        requestValidator.validateProfileCreationRequest(request);
         String fullName = request.getFullName().trim();
         String email = TextsNormalizer.normalizeEmail(request.getEmail());
-        String reason = ProfileCreationPolicy.normalizeReason(request.getReason());
 
-        String citizenId = ProfileCreationPolicy.normalizeRequiredCitizenId(request.getCitizenId());
+        String citizenId = request.getCitizenId();
         if (studentRepository.existsByCitizenIdAndDeletedFalse(citizenId)) {
             throw new ProfileCreationException(
                     ErrorCode.DUPLICATE_STUDENT_CITIZEN_ID, "citizenId", "CCCD sinh viên đã tồn tại");
@@ -104,17 +106,7 @@ public class StudentCreationService {
                         "administrativeClassId",
                         "Lớp hành chính không tồn tại hoặc đã bị xóa"));
         var major = curriculumMajors.requireMajor(request.getMajorId());
-        ProfileCreationPolicy.validateStudentClassScope(
-                administrativeClass, request.getMajorId(), request.getCohortId(), request.getTrainingType());
-        if (studentRepository.countByAdministrativeClass_IdAndDeletedFalse(administrativeClass.getId())
-                >= administrativeClass.getMaxCapacity()) {
-            throw new ProfileCreationException(ErrorCode.CLASS_CAPACITY_EXCEEDED);
-        }
-        int studentSequence = studentCodeGenerator.allocateNextStudentSequence(administrativeClass);
-        String studentCode = studentCodeGenerator.generateStudentCode(administrativeClass, studentSequence);
-        if (studentRepository.existsByStudentCode(studentCode) || identityFacade.existsByUsername(studentCode)) {
-            throw new ProfileCreationException(ErrorCode.DUPLICATE_STUDENT_CODE);
-        }
+        String studentCode = allocateStudentCode(request, administrativeClass);
 
         boolean hasPossibleDuplicate = request.getDateOfBirth() != null
                 && studentRepository.existsByFullNameIgnoreCaseAndDateOfBirthAndDeletedFalse(
@@ -132,7 +124,22 @@ public class StudentCreationService {
 
         StudentResponse studentResponse = studentResponseMapper.toStudentResponse(
                 savedStudent, Map.of(request.getMajorId(), major.majorName()), email);
-        return new CreatedStudent(studentResponse, userId, warnings, email != null, reason);
+        return new CreatedStudent(studentResponse, userId, warnings, email != null, request.getReason());
+    }
+
+    private String allocateStudentCode(CreateStudentRequest request, AdministrativeClass administrativeClass) {
+        StudentClassScopePolicy.requireMatchingClassScope(
+                administrativeClass, request.getMajorId(), request.getCohortId(), request.getTrainingType());
+        if (studentRepository.countByAdministrativeClass_IdAndDeletedFalse(administrativeClass.getId())
+                >= administrativeClass.getMaxCapacity()) {
+            throw new ProfileCreationException(ErrorCode.CLASS_CAPACITY_EXCEEDED);
+        }
+        int studentSequence = studentCodeGenerator.allocateNextStudentSequence(administrativeClass);
+        String studentCode = studentCodeGenerator.generateStudentCode(administrativeClass, studentSequence);
+        if (studentRepository.existsByStudentCode(studentCode) || identityFacade.existsByUsername(studentCode)) {
+            throw new ProfileCreationException(ErrorCode.DUPLICATE_STUDENT_CODE);
+        }
+        return studentCode;
     }
 
     private AccountNotificationResponse sendAccountEmail(CreatedStudent createdStudent) {
@@ -156,19 +163,17 @@ public class StudentCreationService {
             String studentCode,
             String fullName,
             String citizenId) {
-        Student student = Student.builder()
+        return Student.builder()
                 .userId(userId)
                 .administrativeClass(administrativeClass)
                 .studentCode(studentCode)
                 .fullName(fullName)
                 .dateOfBirth(request.getDateOfBirth())
-                .gender(request.getGender() == null ? null : request.getGender().trim())
-                .phone(request.getPhone() == null ? null : request.getPhone().trim())
+                .gender(TextsNormalizer.trimNullableText(request.getGender()))
+                .phone(TextsNormalizer.trimNullableText(request.getPhone()))
                 .citizenId(citizenId)
                 .entranceScore(request.getEntranceScore())
                 .activityStatus(StudentActivityStatus.STUDYING)
                 .build();
-
-        return student;
     }
 }

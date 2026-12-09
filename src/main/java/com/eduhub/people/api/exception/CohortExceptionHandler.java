@@ -1,6 +1,7 @@
 package com.eduhub.people.api.exception;
 
 import com.eduhub.people.api.controller.CohortController;
+import com.eduhub.people.api.dto.request.CreateCohortRequest;
 import com.eduhub.people.application.exception.CohortException;
 import com.eduhub.shared.common.ApiResponse;
 import com.eduhub.shared.common.ApiResponseFactory;
@@ -14,6 +15,7 @@ import org.springframework.core.annotation.Order;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
+import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 import tools.jackson.databind.exc.MismatchedInputException;
@@ -61,6 +63,18 @@ public class CohortExceptionHandler {
                 .body(apiResponseFactory.validationError(
                         List.of(new FieldErrorDetail(field, "JSON không hợp lệ hoặc giá trị không đúng định dạng")),
                         request.getRequestURI()));
+    }
+
+    @ExceptionHandler(MethodArgumentNotValidException.class)
+    public ResponseEntity<ApiResponse<Void>> handleInvalidCohortRequest(
+            MethodArgumentNotValidException exception, HttpServletRequest request) {
+        var fieldErrors = exception.getBindingResult().getFieldErrors().stream()
+                .map(fieldError -> new FieldErrorDetail(
+                        CreateCohortRequest.resolveValidationField(fieldError.getField()),
+                        fieldError.getDefaultMessage()))
+                .toList();
+        return ResponseEntity.badRequest()
+                .body(apiResponseFactory.validationError(fieldErrors, request.getRequestURI()));
     }
 
     @ExceptionHandler(DataIntegrityViolationException.class)

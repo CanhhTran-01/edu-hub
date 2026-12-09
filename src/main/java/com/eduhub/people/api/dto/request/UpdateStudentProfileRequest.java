@@ -9,6 +9,7 @@ import jakarta.validation.constraints.DecimalMin;
 import jakarta.validation.constraints.Digits;
 import jakarta.validation.constraints.Email;
 import jakarta.validation.constraints.Past;
+import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
 import java.math.BigDecimal;
 import java.time.LocalDate;
@@ -20,6 +21,7 @@ public class UpdateStudentProfileRequest {
     // TODO: sau này có thể chỉnh thêm fields không cho Admin sửa (chỉ có cá nhân sinh viên mới sửa)
 
     @Size(max = 255, message = "Họ tên tối đa 255 ký tự")
+    @Pattern(regexp = "(?s).*\\P{javaWhitespace}.*", message = "Họ tên không được để trống và tối đa 255 ký tự")
     private String fullName;
 
     @Past(message = "Ngày sinh phải là ngày trong quá khứ")
@@ -32,7 +34,14 @@ public class UpdateStudentProfileRequest {
     @Size(max = 255, message = "Số điện thoại tối đa 255 ký tự")
     private String phone;
 
+    @Pattern(regexp = "[0-9]{12}", message = "CCCD phải gồm đúng 12 chữ số")
     private String citizenId;
+
+    public void setCitizenId(String citizenId) {
+        // PUT giữ nguyên khi nhận null. Chuỗi trắng là giá trị được gửi và phải bị từ chối.
+        String normalizedCitizenId = TextsNormalizer.normalizeCitizenId(citizenId);
+        this.citizenId = citizenId != null && normalizedCitizenId == null ? "" : normalizedCitizenId;
+    }
 
     @DecimalMin(value = "0.0", message = "GPA mục tiêu phải từ 0 đến 4")
     @DecimalMax(value = "4.0", message = "GPA mục tiêu phải từ 0 đến 4")

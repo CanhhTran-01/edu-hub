@@ -14,11 +14,13 @@ import com.eduhub.identity.application.facade.IdentityFacade;
 import com.eduhub.people.api.dto.request.UpdateMyProfileRequest;
 import com.eduhub.people.api.mapper.StudentResponseMapper;
 import com.eduhub.people.application.exception.StudentProfileException;
+import com.eduhub.people.application.validation.PeopleRequestValidator;
 import com.eduhub.people.domain.model.AdministrativeClass;
 import com.eduhub.people.domain.model.Cohort;
 import com.eduhub.people.domain.model.Student;
 import com.eduhub.people.domain.repository.StudentRepository;
 import com.eduhub.shared.exception.ErrorCode;
+import jakarta.validation.Validation;
 import java.math.BigDecimal;
 import java.util.List;
 import java.util.Optional;
@@ -30,11 +32,14 @@ import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.security.oauth2.jwt.Jwt;
 
 class StudentSelfServiceTest {
+    private static final PeopleRequestValidator REQUEST_VALIDATOR =
+            new PeopleRequestValidator(Validation.buildDefaultValidatorFactory().getValidator());
+
     private final IdentityFacade identityFacade = mock(IdentityFacade.class);
     private final StudentRepository studentRepository = mock(StudentRepository.class);
     private final CurriculumFacade.ReferenceData curriculumReferenceData = mock(CurriculumFacade.ReferenceData.class);
     private final StudentSelfService studentSelfService = new StudentSelfService(
-            identityFacade, studentRepository, curriculumReferenceData, new StudentResponseMapper());
+            identityFacade, studentRepository, curriculumReferenceData, new StudentResponseMapper(), REQUEST_VALIDATOR);
     private final Jwt authenticatedJwt = Jwt.withTokenValue("token")
             .header("alg", "HS256")
             .subject("CT080101")

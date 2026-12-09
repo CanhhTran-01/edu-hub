@@ -6,6 +6,7 @@ import jakarta.validation.constraints.DecimalMin;
 import jakarta.validation.constraints.Email;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
 import java.math.BigDecimal;
 import java.time.LocalDate;
@@ -33,9 +34,14 @@ public class CreateStudentRequest {
     @Size(max = 255)
     private String phone;
 
-    @NotBlank
     @Size(max = 32)
     private String citizenId;
+
+    @NotBlank(message = "CCCD là thông tin bắt buộc")
+    @Pattern(regexp = "[0-9]{12}", message = "CCCD phải gồm đúng 12 chữ số")
+    public String getCitizenId() {
+        return TextsNormalizer.normalizeCitizenId(citizenId);
+    }
 
     @NotNull
     private Long majorId;
@@ -51,6 +57,12 @@ public class CreateStudentRequest {
     @DecimalMin("0.0")
     private BigDecimal entranceScore;
 
-    @NotBlank
+    @NotBlank(message = "Lý do bắt buộc và tối đa 500 ký tự")
     private String reason;
+
+    // Giới hạn lý do tạo sinh viên sau khi cắt khoảng trắng, như giá trị dùng để ghi log.
+    @Size(max = 500, message = "Lý do bắt buộc và tối đa 500 ký tự")
+    public String getReason() {
+        return TextsNormalizer.trimNullableText(reason);
+    }
 }

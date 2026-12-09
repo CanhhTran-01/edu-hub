@@ -15,6 +15,7 @@ import com.eduhub.identity.application.facade.IdentityFacade;
 import com.eduhub.people.api.dto.request.UpdateStudentProfileRequest;
 import com.eduhub.people.api.mapper.StudentResponseMapper;
 import com.eduhub.people.application.exception.StudentProfileException;
+import com.eduhub.people.application.validation.PeopleRequestValidator;
 import com.eduhub.people.domain.enums.StudentActivityStatus;
 import com.eduhub.people.domain.model.AdministrativeClass;
 import com.eduhub.people.domain.model.Cohort;
@@ -22,6 +23,7 @@ import com.eduhub.people.domain.model.Student;
 import com.eduhub.people.domain.repository.StudentRepository;
 import com.eduhub.shared.config.TimeConfig;
 import com.eduhub.shared.exception.ErrorCode;
+import jakarta.validation.Validation;
 import java.math.BigDecimal;
 import java.time.Clock;
 import java.time.Instant;
@@ -48,7 +50,11 @@ class StudentAdminUpdateServiceTest {
             new TimeConfig().applicationClock().getZone());
 
     @Spy
-    private Clock clock = CLOCK;
+    private PeopleRequestValidator requestValidator = new PeopleRequestValidator(Validation.byDefaultProvider()
+            .configure()
+            .clockProvider(() -> CLOCK)
+            .buildValidatorFactory()
+            .getValidator());
 
     private final Jwt authenticatedJwt = Jwt.withTokenValue("test-token")
             .header("alg", "HS256")

@@ -28,7 +28,7 @@ public class AdminLecturerController {
     private final LecturerAdminUpdateService lecturerAdminUpdateService;
 
     @GetMapping
-    public ApiResponse<PageResponse<LecturerSimpleResponse>> search(LecturerSearchRequest request) {
+    public ApiResponse<PageResponse<LecturerSimpleResponse>> search(@Valid LecturerSearchRequest request) {
         PageResponse<LecturerSimpleResponse> lecturers = lecturerApplicationService.search(request);
         return apiResponseFactory
                 .<PageResponse<LecturerSimpleResponse>>builder()
@@ -40,7 +40,7 @@ public class AdminLecturerController {
 
     @GetMapping("/{id}")
     public ApiResponse<LecturerDetailResponse> findById(@PathVariable Long id) {
-        return apiResponseFactory.success(lecturerApplicationService.findById(id));
+        return apiResponseFactory.success(lecturerApplicationService.requireLecturerProfile(id));
     }
 
     @PostMapping

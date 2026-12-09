@@ -33,7 +33,7 @@ public class AdminStudentController {
     private final StudentCreationService studentCreationService;
 
     @GetMapping
-    public ApiResponse<PageResponse<StudentResponse>> search(StudentSearchRequest request) {
+    public ApiResponse<PageResponse<StudentResponse>> search(@Valid StudentSearchRequest request) {
         PageResponse<StudentResponse> students = studentApplicationService.search(request);
         return apiResponseFactory
                 .<PageResponse<StudentResponse>>builder()
@@ -45,7 +45,7 @@ public class AdminStudentController {
 
     @GetMapping("/{id}")
     public ApiResponse<StudentResponse> findById(@PathVariable Long id) {
-        return apiResponseFactory.success(studentApplicationService.findById(id));
+        return apiResponseFactory.success(studentApplicationService.requireStudentProfile(id));
     }
 
     @PostMapping

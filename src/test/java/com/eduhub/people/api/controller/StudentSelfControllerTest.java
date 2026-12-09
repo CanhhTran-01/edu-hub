@@ -93,14 +93,14 @@ class StudentSelfControllerTest {
 
     @Test
     void profileByStudentIdUsesTheAdministrativeQueryInsteadOfTheSelfService() throws Exception {
-        when(studentApplicationService.findById(12L))
+        when(studentApplicationService.requireStudentProfile(12L))
                 .thenReturn(StudentResponse.builder().id(12L).build());
 
         mvc.perform(get("/api/v1/students/12"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.id").value(12));
 
-        verify(studentApplicationService).findById(12L);
+        verify(studentApplicationService).requireStudentProfile(12L);
         verifyNoInteractions(service, studentAdminUpdateService);
     }
 

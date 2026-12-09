@@ -10,12 +10,12 @@ import com.eduhub.people.api.dto.response.CreateLecturerResponse;
 import com.eduhub.people.api.dto.response.LecturerDetailResponse;
 import com.eduhub.people.api.mapper.LecturerResponseMapper;
 import com.eduhub.people.application.exception.ProfileCreationException;
+import com.eduhub.people.application.validation.PeopleRequestValidator;
 import com.eduhub.people.domain.enums.AccountNotificationStatus;
 import com.eduhub.people.domain.enums.LecturerStatus;
 import com.eduhub.people.domain.model.Faculty;
 import com.eduhub.people.domain.model.Lecturer;
 import com.eduhub.people.domain.model.LecturerTeachingSubject;
-import com.eduhub.people.domain.policy.ProfileCreationPolicy;
 import com.eduhub.people.domain.repository.FacultyRepository;
 import com.eduhub.people.domain.repository.LecturerRepository;
 import com.eduhub.people.domain.repository.LecturerTeachingSubjectRepository;
@@ -23,6 +23,7 @@ import com.eduhub.shared.common.TextsNormalizer;
 import com.eduhub.shared.exception.ErrorCode;
 import com.eduhub.shared.systemconfig.domain.enums.SystemConfigKey;
 import com.eduhub.shared.systemconfig.domain.policy.CodePrefixMappingPolicy;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 import lombok.RequiredArgsConstructor;
@@ -45,6 +46,7 @@ public class LecturerCreationService {
     private final LecturerTeachingSubjectRepository lecturerTeachingSubjectRepository;
     private final CurriculumFacade.TeachingSubjects curriculumTeachingSubjects;
     private final LecturerResponseMapper lecturerResponseMapper;
+    private final PeopleRequestValidator requestValidator;
 
     @Transactional(propagation = Propagation.NOT_SUPPORTED)
     public CreateLecturerResponse createLecturer(Jwt authenticatedJwt, CreateLecturerRequest request) {
@@ -55,7 +57,7 @@ public class LecturerCreationService {
         var currentUser = identityFacade.requireCurrentUser(authenticatedJwt);
 
         CreatedLecturer createdLecturer =
-                transactionTemplate.execute(transactionStatus -> createInTransaction(request));
+                transactionTemplate.execute(transactionStatus -> createLecturerInTransaction(request));
 
         if (createdLecturer == null) throw new ProfileCreationException(ErrorCode.UNEXPECTED_ERROR);
 
@@ -89,14 +91,13 @@ public class LecturerCreationService {
                 notification.emailError());
     }
 
-    private CreatedLecturer createInTransaction(CreateLecturerRequest request) {
-
-        String reason = ProfileCreationPolicy.normalizeReason(request.getReason());
+    private CreatedLecturer createLecturerInTransaction(CreateLecturerRequest request) {
+        requestValidator.validateProfileCreationRequest(request);
         String email = TextsNormalizer.normalizeEmail(request.getEmail());
-        String citizenId = ProfileCreationPolicy.normalizeOptionalCitizenId(request.getCitizenId());
+        String citizenId = request.getCitizenId();
         validateUniqueProfile(email, citizenId);
 
-        Set<Long> teachingSubjectIds = ProfileCreationPolicy.requireTeachingSubjectIds(request.getTeachingSubjectIds());
+        Set<Long> teachingSubjectIds = new HashSet<>(request.getTeachingSubjectIds());
 
         // Thứ tự lock: khoa -> môn theo ID -> bộ đếm, User/hồ sơ/liên kết cùng transaction tạo mới.
         var faculty = facultyRepository
@@ -120,13 +121,7 @@ public class LecturerCreationService {
 
         Lecturer lecturer = buildLecturer(request, faculty, userId, lecturerCode, fullName, citizenId);
         Lecturer savedLecturer = lecturerRepository.saveAndFlush(lecturer);
-        lecturerTeachingSubjectRepository.saveAll(teachingSubjectIds.stream()
-                .sorted()
-                .map(subjectId -> LecturerTeachingSubject.builder()
-                        .lecturerId(savedLecturer.getId())
-                        .subjectId(subjectId)
-                        .build())
-                .toList());
+        saveTeachingSubjectLinks(savedLecturer.getId(), teachingSubjectIds);
 
         List<String> warnings =
                 hasPossibleDuplicate ? List.of("Trùng họ tên và ngày sinh; cần kiểm tra thủ công") : List.of();
@@ -136,13 +131,20 @@ public class LecturerCreationService {
                 lecturerResponseMapper.toLecturerDetailResponse(savedLecturer, email, teachingSubjects),
                 userId,
                 warnings,
-                reason);
+                request.getReason().trim());
+    }
+
+    private void saveTeachingSubjectLinks(Long lecturerId, Set<Long> teachingSubjectIds) {
+        lecturerTeachingSubjectRepository.saveAll(teachingSubjectIds.stream()
+                .sorted()
+                .map(subjectId -> LecturerTeachingSubject.builder()
+                        .lecturerId(lecturerId)
+                        .subjectId(subjectId)
+                        .build())
+                .toList());
     }
 
     private void validateUniqueProfile(String email, String citizenId) {
-        if (email == null)
-            throw new ProfileCreationException(ErrorCode.VALIDATION_ERROR, "email", "Email là thông tin bắt buộc");
-
         var userIdsWithEmail = identityFacade.findUserIdsByEmail(email);
         if (!userIdsWithEmail.isEmpty() && lecturerRepository.existsByUserIdInAndDeletedFalse(userIdsWithEmail)) {
             throw new ProfileCreationException(
@@ -177,18 +179,17 @@ public class LecturerCreationService {
             String lecturerCode,
             String fullName,
             String citizenId) {
-        Lecturer lecturer = Lecturer.builder()
+        return Lecturer.builder()
                 .lecturerCode(lecturerCode)
                 .userId(userId)
                 .faculty(faculty)
                 .fullName(fullName)
                 .citizenId(citizenId)
                 .dateOfBirth(request.getDateOfBirth())
-                .phone(request.getPhone() == null ? null : request.getPhone().trim())
+                .phone(TextsNormalizer.trimNullableText(request.getPhone()))
                 .recruitmentYear(request.getRecruitmentYear())
                 .status(LecturerStatus.ACTIVE)
                 .build();
-        return lecturer;
     }
 
     private void requireUnambiguousFacultyName(Faculty faculty) {

@@ -22,9 +22,9 @@ import com.eduhub.people.api.dto.response.CreateLecturerResponse;
 import com.eduhub.people.api.dto.response.LecturerDetailResponse;
 import com.eduhub.people.api.dto.response.LecturerSimpleResponse;
 import com.eduhub.people.api.exception.LecturerProfileExceptionHandler;
+import com.eduhub.people.api.exception.ProfileRequestValidationExceptionHandler;
 import com.eduhub.people.application.exception.LecturerProfileException;
 import com.eduhub.people.application.exception.ProfileCreationException;
-import com.eduhub.people.application.exception.ProfileSearchException;
 import com.eduhub.people.application.service.LecturerAdminUpdateService;
 import com.eduhub.people.application.service.LecturerApplicationService;
 import com.eduhub.people.application.service.LecturerCreationService;
@@ -75,6 +75,7 @@ class AdminLecturerControllerTest {
             .setCustomArgumentResolvers(new AuthenticationPrincipalArgumentResolver())
             .setControllerAdvice(
                     new LecturerProfileExceptionHandler(apiResponseFactory),
+                    new ProfileRequestValidationExceptionHandler(apiResponseFactory),
                     new GlobalExceptionHandler(apiResponseFactory))
             .build();
 
@@ -420,7 +421,7 @@ class AdminLecturerControllerTest {
 
     @Test
     void detailReturnsFacultyCodeAndKeepsTheFullProfile() throws Exception {
-        when(lecturerApplicationService.findById(1L))
+        when(lecturerApplicationService.requireLecturerProfile(1L))
                 .thenReturn(LecturerDetailResponse.builder()
                         .id(1L)
                         .lecturerCode("CT26001")
@@ -446,12 +447,12 @@ class AdminLecturerControllerTest {
                 .andExpect(jsonPath("$.data.citizenId").value("012345678901"))
                 .andExpect(jsonPath("$.data.recruitmentYear").value(2026))
                 .andExpect(jsonPath("$.data.teachingSubjects[0].id").value(10));
-        verify(lecturerApplicationService).findById(1L);
+        verify(lecturerApplicationService).requireLecturerProfile(1L);
     }
 
     @Test
     void missingDetailStillReturnsTheLecturerNotFoundContract() throws Exception {
-        when(lecturerApplicationService.findById(1L))
+        when(lecturerApplicationService.requireLecturerProfile(1L))
                 .thenThrow(new LecturerProfileException(ErrorCode.LECTURER_NOT_FOUND));
 
         mockMvc.perform(get("/api/v1/lecturers/1"))
@@ -460,15 +461,16 @@ class AdminLecturerControllerTest {
                 .andExpect(jsonPath("$.path").value("/api/v1/lecturers/1"));
     }
 
-    @Test
-    void searchReturnsTheExistingValidationContractForServiceRejections() throws Exception {
-        when(lecturerApplicationService.search(any())).thenThrow(new ProfileSearchException());
-
-        mockMvc.perform(get("/api/v1/lecturers").param("status", "UNKNOWN"))
+    @ParameterizedTest
+    @CsvSource({"status,UNKNOWN", "page,-1", "size,0"})
+    void searchRejectsInvalidFiltersBeforeCallingService(String parameterName, String parameterValue) throws Exception {
+        mockMvc.perform(get("/api/v1/lecturers").param(parameterName, parameterValue))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.success").value(false))
                 .andExpect(jsonPath("$.code").value(1001))
+                .andExpect(jsonPath("$.errors").doesNotExist())
                 .andExpect(jsonPath("$.path").value("/api/v1/lecturers"));
+        verifyNoInteractions(lecturerApplicationService);
     }
 
     @ParameterizedTest
@@ -476,7 +478,8 @@ class AdminLecturerControllerTest {
     void searchRejectsMalformedPaginationBeforeCallingService(String parameterName) throws Exception {
         mockMvc.perform(get("/api/v1/lecturers").param(parameterName, "not-an-integer"))
                 .andExpect(status().isBadRequest())
-                .andExpect(jsonPath("$.code").value(1001));
+                .andExpect(jsonPath("$.code").value(1001))
+                .andExpect(jsonPath("$.errors[0].field").value(parameterName));
 
         verifyNoInteractions(lecturerApplicationService, lecturerCreationService);
     }

@@ -20,6 +20,7 @@ import com.eduhub.people.api.dto.request.StudentSearchRequest;
 import com.eduhub.people.api.dto.request.UpdateStudentProfileRequest;
 import com.eduhub.people.api.dto.response.CreateStudentResponse;
 import com.eduhub.people.api.dto.response.StudentResponse;
+import com.eduhub.people.api.exception.ProfileRequestValidationExceptionHandler;
 import com.eduhub.people.api.exception.StudentProfileExceptionHandler;
 import com.eduhub.people.application.service.StudentAdminUpdateService;
 import com.eduhub.people.application.service.StudentApplicationService;
@@ -74,6 +75,7 @@ class AdminStudentControllerTest {
                 .setCustomArgumentResolvers(new AuthenticationPrincipalArgumentResolver())
                 .setControllerAdvice(
                         new StudentProfileExceptionHandler(apiResponseFactory),
+                        new ProfileRequestValidationExceptionHandler(apiResponseFactory),
                         new GlobalExceptionHandler(apiResponseFactory))
                 .build();
     }
@@ -133,6 +135,16 @@ class AdminStudentControllerTest {
         verify(service).search(requestCaptor.capture());
         assertThat(requestCaptor.getValue().getPage()).isZero();
         assertThat(requestCaptor.getValue().getSize()).isEqualTo(20);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"activityStatus,studying", "page,-1", "size,0"})
+    void searchRejectsInvalidFiltersBeforeCallingService(String parameterName, String parameterValue) throws Exception {
+        mvc.perform(get("/api/v1/students").param(parameterName, parameterValue))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value(1001))
+                .andExpect(jsonPath("$.errors").doesNotExist());
+        verifyNoInteractions(service);
     }
 
     @ParameterizedTest
@@ -267,7 +279,7 @@ class AdminStudentControllerTest {
     }
 
     @Test
-    void stillCreatesSingleStudent() throws Exception {
+    void allowsPaddedCitizenIdAndReasonAtTheirLimitsWhenCreatingAStudent() throws Exception {
         StudentResponse student = StudentResponse.builder()
                 .id(1L)
                 .studentCode("CT080101")
@@ -276,27 +288,55 @@ class AdminStudentControllerTest {
         when(studentCreationService.createStudent(eq(authenticatedJwt), any(CreateStudentRequest.class)))
                 .thenReturn(new CreateStudentResponse(student, List.of(), "SENT", null));
 
-        mvc.perform(
-                        post("/api/v1/students")
-                                .contentType(MediaType.APPLICATION_JSON)
-                                .content(
-                                        """
+        mvc.perform(post("/api/v1/students")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(
+                                """
                                 {
                                     "fullName": "Nguyen Van An",
-                                    "citizenId": "012345678901",
+                                    "citizenId": "%s",
                                     "email": "an@example.com",
                                     "majorId": 1,
                                     "cohortId": 2,
                                     "administrativeClassId": 3,
                                     "trainingType": "CHINH_QUY",
-                                    "reason": "Bo sung sinh vien"
+                                    "reason": " %s "
                                 }
-                                """))
+                                """
+                                        .formatted(" ".repeat(20) + "012345678901", "x".repeat(500))))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.student.studentCode").value("CT080101"));
         verify(studentCreationService)
-                .createStudent(eq(authenticatedJwt), argThat(request -> request.getAdministrativeClassId()
-                        .equals(3L)));
+                .createStudent(
+                        eq(authenticatedJwt),
+                        argThat(request -> request.getAdministrativeClassId().equals(3L)
+                                && request.getCitizenId().equals("012345678901")
+                                && request.getReason().equals("x".repeat(500))));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"citizenId", "reason"})
+    void rejectsOversizedCreateFieldsBeforeCallingService(String field) throws Exception {
+        String citizenId = field.equals("citizenId") ? " ".repeat(21) + "012345678901" : "012345678901";
+        String reason = field.equals("reason") ? "x".repeat(501) : "Bổ sung sinh viên";
+        mvc.perform(post("/api/v1/students")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(
+                                """
+                                {
+                                    "fullName": "Nguyen Van An",
+                                    "citizenId": "%s",
+                                    "majorId": 1,
+                                    "cohortId": 2,
+                                    "administrativeClassId": 3,
+                                    "reason": "%s"
+                                }
+                                """
+                                        .formatted(citizenId, reason)))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value(1001))
+                .andExpect(jsonPath("$.errors[0].field").value(field));
+        verifyNoInteractions(studentCreationService);
     }
 
     @Test

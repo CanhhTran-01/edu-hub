@@ -5,6 +5,7 @@ import com.eduhub.identity.domain.enums.AccessTokenPurpose;
 import com.eduhub.people.api.dto.request.CreateCohortRequest;
 import com.eduhub.people.api.dto.response.CohortResponse;
 import com.eduhub.people.application.exception.CohortException;
+import com.eduhub.people.application.validation.PeopleRequestValidator;
 import com.eduhub.people.domain.model.Cohort;
 import com.eduhub.people.domain.policy.CohortCreationPolicy;
 import com.eduhub.people.domain.repository.CohortRepository;
@@ -22,6 +23,7 @@ import org.springframework.transaction.annotation.Transactional;
 public class CohortApplicationService {
     private final CohortRepository cohortRepository;
     private final IdentityFacade identityFacade;
+    private final PeopleRequestValidator requestValidator;
 
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public CohortResponse createCohort(Jwt principal, CreateCohortRequest request) {
@@ -30,8 +32,7 @@ public class CohortApplicationService {
             throw new CohortException(ErrorCode.FIRST_LOGIN_REQUIRED);
         var currentUser = identityFacade.requireCurrentUser(principal);
         // TODO(AUTHORIZATION): Giới hạn tạo khóa cho ACADEMIC_ADMIN khi triển khai phân quyền role chung.
-        if (request == null) throw new CohortException(ErrorCode.VALIDATION_ERROR);
-        CohortCreationPolicy.validateYears(request.getStartYear(), request.getEndYear());
+        requestValidator.validateCohortCreationRequest(request);
 
         // Khóa bảng ngắn để cấp số tuần tự kể cả khi chưa có dòng nào; không khóa riêng dòng MAX rồi bỏ sót khóa mới.
         // Cả kiểm tra năm, cấp mã và lưu khóa cùng transaction; rollback không để lại khóa được tạo một phần.

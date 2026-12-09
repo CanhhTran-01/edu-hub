@@ -11,11 +11,13 @@ import com.eduhub.identity.api.dto.response.UserInfoResponse;
 import com.eduhub.identity.application.facade.IdentityFacade;
 import com.eduhub.people.api.exception.CohortExceptionHandler;
 import com.eduhub.people.application.service.CohortApplicationService;
+import com.eduhub.people.application.validation.PeopleRequestValidator;
 import com.eduhub.people.domain.model.Cohort;
 import com.eduhub.people.domain.repository.CohortRepository;
 import com.eduhub.shared.common.ApiResponseFactory;
 import com.eduhub.shared.config.TimeConfig;
 import com.eduhub.shared.exception.GlobalExceptionHandler;
+import jakarta.validation.Validation;
 import java.sql.SQLException;
 import java.time.Clock;
 import java.time.Instant;
@@ -41,6 +43,9 @@ import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
 class CohortControllerTest {
+    private static final PeopleRequestValidator REQUEST_VALIDATOR =
+            new PeopleRequestValidator(Validation.buildDefaultValidatorFactory().getValidator());
+
     private final CohortRepository cohortRepository = mock(CohortRepository.class);
     private final IdentityFacade identityFacade = mock(IdentityFacade.class);
     private final ApiResponseFactory apiResponseFactory =
@@ -56,7 +61,8 @@ class CohortControllerTest {
                 .thenReturn(
                         UserInfoResponse.builder().id(7L).role("ACADEMIC_ADMIN").build());
         mvc = MockMvcBuilders.standaloneSetup(new CohortController(
-                        apiResponseFactory, new CohortApplicationService(cohortRepository, identityFacade)))
+                        apiResponseFactory,
+                        new CohortApplicationService(cohortRepository, identityFacade, REQUEST_VALIDATOR)))
                 .setCustomArgumentResolvers(new AuthenticationPrincipalArgumentResolver())
                 .setControllerAdvice(
                         new CohortExceptionHandler(apiResponseFactory), new GlobalExceptionHandler(apiResponseFactory))
@@ -186,7 +192,7 @@ class CohortControllerTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"cohortCode", "codeSequence", "id", "majorId", "deleted"})
+    @ValueSource(strings = {"cohortCode", "codeSequence", "id", "majorId", "deleted", "endYearAfterStartYear"})
     void rejectsClientSuppliedFieldsEvenWhenTheyAreNull(String unsupportedField) throws Exception {
         mvc.perform(post("/api/v1/cohorts")
                         .contentType(MediaType.APPLICATION_JSON)

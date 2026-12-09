@@ -7,8 +7,8 @@ import com.eduhub.people.api.dto.response.LecturerDetailResponse;
 import com.eduhub.people.api.dto.response.LecturerSimpleResponse;
 import com.eduhub.people.api.mapper.LecturerResponseMapper;
 import com.eduhub.people.application.exception.LecturerProfileException;
-import com.eduhub.people.application.exception.ProfileSearchException;
 import com.eduhub.people.application.specification.LecturerSpecification;
+import com.eduhub.people.application.validation.PeopleRequestValidator;
 import com.eduhub.people.domain.enums.LecturerStatus;
 import com.eduhub.people.domain.model.Lecturer;
 import com.eduhub.people.domain.model.LecturerTeachingSubject;
@@ -41,10 +41,14 @@ public class LecturerApplicationService {
     private final LecturerTeachingSubjectRepository lecturerTeachingSubjectRepository;
     private final CurriculumFacade.TeachingSubjects curriculumTeachingSubjects;
     private final LecturerResponseMapper lecturerResponseMapper;
+    private final PeopleRequestValidator requestValidator;
 
     public PageResponse<LecturerSimpleResponse> search(LecturerSearchRequest request) {
 
-        LecturerStatus status = validateSearchRequest(request);
+        requestValidator.validateProfileSearchRequest(request);
+        String statusFilter = request.getStatus();
+        LecturerStatus status =
+                statusFilter == null || statusFilter.isBlank() ? null : LecturerStatus.valueOf(statusFilter.trim());
 
         var lecturers = lecturerRepository.findAll(
                 LecturerSpecification.fromRequest(request, status),
@@ -58,9 +62,9 @@ public class LecturerApplicationService {
                 lecturer, lecturer.getUserId() == null ? null : accountEmailsByUserId.get(lecturer.getUserId()))));
     }
 
-    public LecturerDetailResponse findById(Long id) {
+    public LecturerDetailResponse requireLecturerProfile(Long lecturerId) {
         return lecturerRepository
-                .findByIdAndDeletedFalse(id)
+                .findByIdAndDeletedFalse(lecturerId)
                 .map(lecturer -> toDetailResponse(
                         lecturer,
                         profileAccountEmailService.findEmailsByUserIds(Collections.singletonList(lecturer.getUserId())),
@@ -68,11 +72,11 @@ public class LecturerApplicationService {
                 .orElseThrow(() -> new LecturerProfileException(ErrorCode.LECTURER_NOT_FOUND));
     }
 
-    public List<LecturerDetailResponse> findByIds(Set<Long> ids) {
-        if (ids.isEmpty()) return List.of();
+    public List<LecturerDetailResponse> findByIds(Set<Long> lecturerIds) {
+        if (lecturerIds.isEmpty()) return List.of();
 
         // Không lọc INACTIVE: lớp cũ vẫn cần hiển thị giảng viên từng được phân công.
-        var lecturers = lecturerRepository.findAllByIdInAndDeletedFalse(ids);
+        var lecturers = lecturerRepository.findAllByIdInAndDeletedFalse(lecturerIds);
 
         var accountEmailsByUserId = profileAccountEmailService.findEmailsByUserIds(
                 lecturers.stream().map(Lecturer::getUserId).toList());
@@ -81,20 +85,6 @@ public class LecturerApplicationService {
         return lecturers.stream()
                 .map(lecturer -> toDetailResponse(lecturer, accountEmailsByUserId, teachingSubjectsByLecturerId))
                 .toList();
-    }
-
-    private LecturerStatus validateSearchRequest(LecturerSearchRequest request) {
-        if (request.getPage() < 0 || request.getSize() < 1) {
-            throw new ProfileSearchException();
-        }
-        if (request.getStatus() != null && !request.getStatus().isBlank()) {
-            try {
-                return LecturerStatus.valueOf(request.getStatus().trim());
-            } catch (IllegalArgumentException exception) {
-                throw new ProfileSearchException();
-            }
-        }
-        return null;
     }
 
     private Map<Long, List<SubjectSimpleResponse>> findTeachingSubjects(List<Lecturer> lecturers) {

@@ -8,20 +8,27 @@ import com.eduhub.identity.application.exception.IdentityAuthenticationException
 import com.eduhub.identity.application.facade.IdentityFacade;
 import com.eduhub.people.api.dto.request.CreateCohortRequest;
 import com.eduhub.people.application.exception.CohortException;
+import com.eduhub.people.application.validation.PeopleRequestValidator;
 import com.eduhub.people.domain.model.Cohort;
 import com.eduhub.people.domain.repository.CohortRepository;
 import com.eduhub.shared.exception.ErrorCode;
+import jakarta.validation.Validation;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.ArgumentCaptor;
 import org.springframework.dao.DataAccessResourceFailureException;
 import org.springframework.security.oauth2.jwt.Jwt;
 
 class CohortApplicationServiceTest {
+    private static final PeopleRequestValidator REQUEST_VALIDATOR =
+            new PeopleRequestValidator(Validation.buildDefaultValidatorFactory().getValidator());
+
     private final CohortRepository cohortRepository = mock(CohortRepository.class);
     private final IdentityFacade identityFacade = mock(IdentityFacade.class);
     private final CohortApplicationService cohortApplicationService =
-            new CohortApplicationService(cohortRepository, identityFacade);
+            new CohortApplicationService(cohortRepository, identityFacade, REQUEST_VALIDATOR);
     private final Jwt authenticatedJwt = Jwt.withTokenValue("test-token")
             .header("alg", "HS256")
             .subject("academic-user")
@@ -163,5 +170,39 @@ class CohortApplicationServiceTest {
         request.setStartYear(startYear);
         request.setEndYear(endYear);
         return request;
+    }
+
+    @ParameterizedTest
+    @CsvSource({"2026,2030", "2027,2031", "1,2", "9998,9999", "2026,2027"})
+    void acceptsValidYearsWithoutImposingAFixedStudyDuration(int startYear, int endYear) {
+        assertThatCode(() -> validateCohortYears(startYear, endYear)).doesNotThrowAnyException();
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+        "0,2030,startYear",
+        "9999,10000,startYear",
+        "2026,1,endYear",
+        "2026,10000,endYear",
+        "2026,2026,endYear",
+        "2026,2025,endYear"
+    })
+    void rejectsYearsOutsideTheStorageRangeOrReversedYears(int startYear, int endYear, String expectedField) {
+        assertThatThrownBy(() -> validateCohortYears(startYear, endYear))
+                .isInstanceOfSatisfying(CohortException.class, exception -> assertThat(exception.getField())
+                        .isEqualTo(expectedField));
+    }
+
+    @Test
+    void requiresBothYearsForNewCohorts() {
+        assertThatThrownBy(() -> validateCohortYears(null, 2030)).isInstanceOf(CohortException.class);
+        assertThatThrownBy(() -> validateCohortYears(2026, null)).isInstanceOf(CohortException.class);
+    }
+
+    private void validateCohortYears(Integer startYear, Integer endYear) {
+        var request = new CreateCohortRequest();
+        request.setStartYear(startYear);
+        request.setEndYear(endYear);
+        REQUEST_VALIDATOR.validateCohortCreationRequest(request);
     }
 }

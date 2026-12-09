@@ -14,6 +14,7 @@ import com.eduhub.identity.application.facade.IdentityFacade;
 import com.eduhub.people.api.dto.request.CreateLecturerRequest;
 import com.eduhub.people.api.mapper.LecturerResponseMapper;
 import com.eduhub.people.application.exception.ProfileCreationException;
+import com.eduhub.people.application.validation.PeopleRequestValidator;
 import com.eduhub.people.domain.model.Faculty;
 import com.eduhub.people.domain.model.Lecturer;
 import com.eduhub.people.domain.model.LecturerTeachingSubject;
@@ -22,6 +23,7 @@ import com.eduhub.people.domain.repository.FacultyRepository;
 import com.eduhub.people.domain.repository.LecturerRepository;
 import com.eduhub.people.domain.repository.LecturerTeachingSubjectRepository;
 import com.eduhub.shared.exception.ErrorCode;
+import jakarta.validation.Validation;
 import java.time.LocalDate;
 import java.util.*;
 import org.junit.jupiter.api.BeforeEach;
@@ -37,6 +39,9 @@ import org.springframework.transaction.support.SimpleTransactionStatus;
 import org.springframework.transaction.support.TransactionTemplate;
 
 class LecturerCreationServiceTest {
+    private static final PeopleRequestValidator REQUEST_VALIDATOR =
+            new PeopleRequestValidator(Validation.buildDefaultValidatorFactory().getValidator());
+
     private final LecturerRepository lecturerRepository = mock(LecturerRepository.class);
     private final FacultyRepository facultyRepository = mock(FacultyRepository.class);
     private final LecturerCodeGenerator lecturerCodeGenerator = mock(LecturerCodeGenerator.class);
@@ -67,7 +72,8 @@ class LecturerCreationServiceTest {
                 new TransactionTemplate(transactionManager),
                 teachingSubjectRepository,
                 curriculumTeachingSubjects,
-                new LecturerResponseMapper());
+                new LecturerResponseMapper(),
+                REQUEST_VALIDATOR);
         request = new CreateLecturerRequest();
         request.setFullName(" Nguyễn Văn An ");
         request.setEmail(" A@Example.test ");
