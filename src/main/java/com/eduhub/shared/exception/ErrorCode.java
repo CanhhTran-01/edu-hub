@@ -119,8 +119,7 @@ public enum ErrorCode {
             HttpStatus.SERVICE_UNAVAILABLE),
     MODULE_CLASS_CODE_CONFLICT(
             4318, "Mã hoặc STT lớp học phần đã được sử dụng, hãy tải lại dữ liệu", HttpStatus.CONFLICT),
-    PLANNING_SEMESTER_UNSUPPORTED(
-            4319, "Thống kê hiện hỗ trợ năm học có hai kỳ với mã HK_1/HK_2", HttpStatus.BAD_REQUEST),
+    PLANNING_SEMESTER_UNSUPPORTED(4319, "Thống kê hiện hỗ trợ học kỳ 1 và 2 trong năm học", HttpStatus.BAD_REQUEST),
     SEMESTER_DATE_CHANGE_CONFIRMATION_REQUIRED(
             4320, "Kỳ có lớp chưa hủy, cần xác nhận thay đổi ngày học", HttpStatus.CONFLICT),
     MODULE_CLASS_CANCELLED(4321, "Lớp học phần đã hủy, chỉ được xem thông tin", HttpStatus.CONFLICT),

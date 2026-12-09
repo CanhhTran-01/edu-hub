@@ -27,7 +27,7 @@ public class TimeConfig {
         return () -> Optional.of(LocalDateTime.ofInstant(clock.instant(), ZoneOffset.UTC));
     }
 
-    /** Validation ngày sinh dùng cùng ngày Việt Nam với kiểm tra nghiệp vụ trong service. */
+    /** Bean Validation dùng đồng hồ nghiệp vụ khi kiểm tra ngày sinh ở HTTP và khi service xác thực DTO. */
     @Bean
     public ValidationConfigurationCustomizer validationClockCustomizer(Clock clock) {
         return configuration -> configuration.clockProvider(() -> clock);

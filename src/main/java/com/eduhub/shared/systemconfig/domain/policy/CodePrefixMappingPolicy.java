@@ -1,10 +1,10 @@
 package com.eduhub.shared.systemconfig.domain.policy;
 
 import com.eduhub.shared.common.FieldErrorDetail;
+import com.eduhub.shared.common.TextsNormalizer;
 import com.eduhub.shared.exception.ErrorCode;
 import com.eduhub.shared.systemconfig.application.exception.SystemConfigException;
 import com.eduhub.shared.systemconfig.domain.enums.SystemConfigKey;
-import java.text.Normalizer;
 import java.util.Collection;
 import java.util.HashSet;
 import java.util.List;
@@ -26,18 +26,9 @@ public final class CodePrefixMappingPolicy {
     private CodePrefixMappingPolicy() {}
 
     public static String lookupKeyFromName(String name) {
-        if (name == null) throw invalidName();
-        String normalizedName = Normalizer.normalize(name, Normalizer.Form.NFD)
-                .replaceAll("\\p{M}+", "")
-                .replace('đ', 'd')
-                .replace('Đ', 'D')
-                .toUpperCase(Locale.ROOT);
-        StringBuilder lookupKey = new StringBuilder();
-        for (String word : normalizedName.split("[^A-Z]+")) {
-            if (!word.isEmpty()) lookupKey.append(word.charAt(0));
-        }
+        String lookupKey = TextsNormalizer.extractAsciiInitials(name);
         if (lookupKey.isEmpty()) throw invalidName();
-        return lookupKey.toString();
+        return lookupKey;
     }
 
     public static Map<String, String> parseMappings(String json, SystemConfigKey configurationKey) {

@@ -10,6 +10,7 @@ import com.eduhub.shared.systemconfig.domain.enums.SystemConfigKey;
 import com.eduhub.shared.systemconfig.domain.model.SystemConfig;
 import com.eduhub.shared.systemconfig.domain.policy.SystemConfigValidationPolicy;
 import com.eduhub.shared.systemconfig.domain.repository.SystemConfigRepository;
+import jakarta.validation.Validator;
 import java.util.EnumMap;
 import java.util.HashSet;
 import java.util.List;
@@ -28,37 +29,44 @@ public class SystemConfigService {
     private final SystemConfigRepository systemConfigRepository;
     private final Environment environment;
     private final SystemConfigValidationPolicy validationPolicy;
+    private final Validator requestValidator;
 
     public SystemConfigSnapshotResponse getSnapshot() {
-        return snapshot(indexConfigurations(systemConfigRepository.findByDeletedFalseOrderByConfigKeyAsc()));
+        return buildValidatedSnapshot(
+                indexConfigurations(systemConfigRepository.findByDeletedFalseOrderByConfigKeyAsc()));
     }
 
     public List<SystemConfigResponse> findConfigurations(SystemConfigKey.Group group) {
         var configurations = indexConfigurations(systemConfigRepository.findByDeletedFalseOrderByConfigKeyAsc());
-        return responses(configurations, snapshot(configurations), group);
+        return buildConfigurationResponses(configurations, buildValidatedSnapshot(configurations), group);
     }
 
     @Transactional
     public List<SystemConfigResponse> updateConfigurations(UpdateSystemConfigsRequest request, Long actorUserId) {
+        // Lời gọi trực tiếp cũng phải kiểm tra toàn bộ DTO lồng nhau trước khi lấy khóa.
         if (actorUserId == null
                 || request == null
-                || request.configurations() == null
-                || request.configurations().isEmpty()
-                || request.configurations().size() > SystemConfigKey.values().length)
+                || !requestValidator.validate(request).isEmpty())
             throw new SystemConfigException(ErrorCode.VALIDATION_ERROR);
 
         // Khóa cùng thứ tự toàn bộ danh mục để hai lần sửa các khóa liên quan không vượt validation chéo.
         var configurations = indexConfigurations(systemConfigRepository.findConfigurationsForUpdate());
+        var proposedValues = mergeConfigurationUpdatesAtExpectedRevisions(configurations, request);
+        var normalizedValues = validationPolicy.normalizeAndValidate(proposedValues);
+
+        // Chỉ cập nhật entity đang quản lý sau khi toàn bộ lô hợp lệ; lỗi phải rollback cả lô.
+        applyConfigurationUpdates(configurations, request, normalizedValues, actorUserId);
+        systemConfigRepository.flush();
+        // TODO(AUDIT_LOG): Ghi người sửa, các khóa và giá trị trước/sau đúng sau commit khi có hạ tầng audit.
+        return buildConfigurationResponses(configurations, new SystemConfigSnapshotResponse(normalizedValues), null);
+    }
+
+    private Map<SystemConfigKey, String> mergeConfigurationUpdatesAtExpectedRevisions(
+            Map<SystemConfigKey, SystemConfig> configurations, UpdateSystemConfigsRequest request) {
         var proposedValues = resolveValues(configurations);
         var updatedKeys = new HashSet<SystemConfigKey>();
         for (var change : request.configurations()) {
-            if (change == null
-                    || change.key() == null
-                    || change.value() == null
-                    || change.value().length() > 4096
-                    || change.expectedRevision() == null
-                    || change.expectedRevision() < 0
-                    || !updatedKeys.add(change.key())) throw new SystemConfigException(ErrorCode.VALIDATION_ERROR);
+            if (!updatedKeys.add(change.key())) throw new SystemConfigException(ErrorCode.VALIDATION_ERROR);
             if (configurations.get(change.key()).getRevision() != change.expectedRevision())
                 throw new SystemConfigException(
                         ErrorCode.SYSTEM_CONFIG_CHANGED,
@@ -66,9 +74,14 @@ public class SystemConfigService {
                                 change.key().propertyName(), "Cấu hình đã thay đổi; hãy tải lại")));
             proposedValues.put(change.key(), change.value());
         }
+        return proposedValues;
+    }
 
-        var normalizedValues = validationPolicy.normalizeAndValidate(proposedValues);
-        // Chỉ cập nhật entity đang quản lý sau khi toàn bộ lô hợp lệ; lỗi phải rollback cả lô.
+    private void applyConfigurationUpdates(
+            Map<SystemConfigKey, SystemConfig> configurations,
+            UpdateSystemConfigsRequest request,
+            Map<SystemConfigKey, String> normalizedValues,
+            Long actorUserId) {
         for (var change : request.configurations()) {
             var configuration = configurations.get(change.key());
             String configuredValue = normalizedValues.get(change.key());
@@ -78,9 +91,6 @@ public class SystemConfigService {
                 configuration.setUpdatedBy(actorUserId.toString());
             }
         }
-        systemConfigRepository.flush();
-        // TODO(AUDIT_LOG): Ghi người sửa, các khóa và giá trị trước/sau đúng sau commit khi có hạ tầng audit.
-        return responses(configurations, new SystemConfigSnapshotResponse(normalizedValues), null);
     }
 
     private Map<SystemConfigKey, SystemConfig> indexConfigurations(List<SystemConfig> configurations) {
@@ -115,7 +125,7 @@ public class SystemConfigService {
         return effectiveValues;
     }
 
-    private SystemConfigSnapshotResponse snapshot(Map<SystemConfigKey, SystemConfig> configurations) {
+    private SystemConfigSnapshotResponse buildValidatedSnapshot(Map<SystemConfigKey, SystemConfig> configurations) {
         try {
             return new SystemConfigSnapshotResponse(
                     validationPolicy.normalizeAndValidate(resolveValues(configurations)));
@@ -124,7 +134,7 @@ public class SystemConfigService {
         }
     }
 
-    private List<SystemConfigResponse> responses(
+    private List<SystemConfigResponse> buildConfigurationResponses(
             Map<SystemConfigKey, SystemConfig> configurations,
             SystemConfigSnapshotResponse snapshot,
             SystemConfigKey.Group group) {

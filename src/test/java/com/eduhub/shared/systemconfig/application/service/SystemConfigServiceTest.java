@@ -16,6 +16,7 @@ import jakarta.validation.Validation;
 import jakarta.validation.ValidatorFactory;
 import java.time.Duration;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 import org.junit.jupiter.api.*;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -47,7 +48,33 @@ class SystemConfigServiceTest {
         when(repository.findByDeletedFalseOrderByConfigKeyAsc()).thenReturn(configurations);
         when(repository.findConfigurationsForUpdate()).thenReturn(configurations);
         service = new SystemConfigService(
-                repository, environment, new SystemConfigValidationPolicy(validatorFactory.getValidator()));
+                repository,
+                environment,
+                new SystemConfigValidationPolicy(validatorFactory.getValidator()),
+                validatorFactory.getValidator());
+    }
+
+    @Test
+    void rejectsMalformedBatchFromDirectCallerBeforeLockingConfigurations() {
+        var malformedRequests = List.of(
+                new UpdateSystemConfigsRequest(null),
+                new UpdateSystemConfigsRequest(List.of()),
+                new UpdateSystemConfigsRequest(Collections.singletonList(null)),
+                new UpdateSystemConfigsRequest(Collections.nCopies(23, change(ADMISSION_MINIMUM_CAPACITY, "40", 0))),
+                new UpdateSystemConfigsRequest(List.of(new ConfigurationUpdateRequest(null, "40", 0L))),
+                new UpdateSystemConfigsRequest(
+                        List.of(new ConfigurationUpdateRequest(ADMISSION_MINIMUM_CAPACITY, null, 0L))),
+                new UpdateSystemConfigsRequest(List.of(change(ADMISSION_MINIMUM_CAPACITY, "x".repeat(4097), 0))),
+                new UpdateSystemConfigsRequest(
+                        List.of(new ConfigurationUpdateRequest(ADMISSION_MINIMUM_CAPACITY, "40", null))),
+                new UpdateSystemConfigsRequest(List.of(change(ADMISSION_MINIMUM_CAPACITY, "40", -1))));
+        for (var request : malformedRequests) {
+            assertThatThrownBy(() -> service.updateConfigurations(request, 7L))
+                    .isInstanceOfSatisfying(
+                            SystemConfigException.class,
+                            exception -> assertThat(exception.getErrorCode()).isEqualTo(ErrorCode.VALIDATION_ERROR));
+        }
+        verifyNoInteractions(repository);
     }
 
     @Test
