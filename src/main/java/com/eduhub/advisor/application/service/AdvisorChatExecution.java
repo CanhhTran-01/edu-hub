@@ -320,9 +320,13 @@ public final class AdvisorChatExecution {
     }
 
     public synchronized void beforeModelCall(String serializedContext) {
+        beforeModelCall(serializedContext, getMaximumOutputTokens());
+    }
+
+    public synchronized void beforeModelCall(String serializedContext, int maximumOutputTokens) {
         checkCanContinue();
         int estimatedInputTokens = tokenCounter.countTokens(serializedContext) + 512;
-        long reservation = (long) estimatedInputTokens + properties.getMaximumOutputTokens();
+        long reservation = (long) estimatedInputTokens + maximumOutputTokens;
         if (modelCalls >= properties.getMaximumModelCalls()
                 || estimatedInputTokens > properties.getMaximumContextTokens()
                 || (long) reservedTokens + reservation > properties.getMaximumTotalTokens()) {

@@ -22,10 +22,13 @@ import com.eduhub.advisor.api.dto.response.ChatResponse;
 import com.eduhub.advisor.application.exception.AiAssistantException;
 import com.eduhub.advisor.application.port.*;
 import com.eduhub.advisor.application.port.AiAdvisorModelPort;
+import com.eduhub.advisor.application.port.AiAdvisorModelPort.ChatRoutingDecision;
 import com.eduhub.advisor.application.port.KnowledgeChunkPort;
 import com.eduhub.advisor.application.service.AdvisorChatExecution.ModelUsage;
+import com.eduhub.advisor.application.service.AdvisorToolService.KnowledgePassage;
 import com.eduhub.advisor.application.validation.AiAssistantRequestValidator;
 import com.eduhub.advisor.domain.enums.AdvisorRequestState;
+import com.eduhub.advisor.domain.enums.AdvisorChatAction;
 import com.eduhub.advisor.infrastructure.adapter.AiTokenCounter;
 import com.eduhub.advisor.infrastructure.adapter.OllamaChatModelCatalog;
 import com.eduhub.advisor.infrastructure.config.*;
@@ -59,10 +62,12 @@ import org.springframework.security.oauth2.jwt.Jwt;
 
 class AiAdvisorChatServiceTest {
     private static final ValidatorFactory VALIDATOR_FACTORY = Validation.buildDefaultValidatorFactory();
+    private static final String TASK_SUMMARY = "Xử lý yêu cầu học vụ của sinh viên.";
 
     AiAccessService access = mock(AiAccessService.class);
     ChatHistoryService history = mock(ChatHistoryService.class);
     AiAdvisorModelPort model = mock(AiAdvisorModelPort.class);
+    AdvisorToolService toolService = mock(AdvisorToolService.class);
     ApplicationEventPublisher telemetryEvents = mock(ApplicationEventPublisher.class);
     PeopleFacade.Academic peopleAcademic = mock(PeopleFacade.Academic.class);
     OllamaChatModelCatalog modelCatalog = mock(OllamaChatModelCatalog.class);
@@ -77,12 +82,15 @@ class AiAdvisorChatServiceTest {
             Jwt.withTokenValue("test").header("alg", "HS256").claim("uid", 7L).build();
     List<Runnable> workers = new ArrayList<>();
     List<String> events = new ArrayList<>();
+    List<Object> intentClassifiedNotices = new ArrayList<>();
     Semaphore capacity = new Semaphore(settings.getMaximumConcurrentRequests());
     AiAdvisorChatService service;
 
     @BeforeEach
     @SuppressWarnings({"unchecked", "rawtypes"})
     void prepare() {
+        when(model.classify(any(), anyList()))
+                .thenReturn(new ChatRoutingDecision(AdvisorChatAction.RUN_AGENT, TASK_SUMMARY, null, null));
         when(clock.instant()).thenReturn(Instant.parse("2026-11-25T17:00:00Z"));
         when(clock.getZone()).thenReturn(ZoneId.of("Asia/Ho_Chi_Minh"));
         when(peopleAcademic.findStudentCodeByUserId(7L)).thenReturn(Optional.of("CT070101"));
@@ -125,6 +133,7 @@ class AiAdvisorChatServiceTest {
                 new AiAssistantRequestValidator(VALIDATOR_FACTORY.getValidator()),
                 history,
                 model,
+                toolService,
                 new AiUsageTelemetryPublisher(telemetryEvents, peopleAcademic),
                 modelCatalog,
                 limiter,
@@ -140,6 +149,123 @@ class AiAdvisorChatServiceTest {
     @AfterAll
     static void closeValidatorFactory() {
         VALIDATOR_FACTORY.close();
+    }
+
+    @Test
+    void passesTheRoutingSummaryToAgentOnlyAfterClassification() {
+        when(model.answer(any(), anyList(), anyString())).thenAnswer(invocation -> {
+            assertThat(intentClassifiedNotices)
+                    .containsExactly(Map.of("displayMessage", "Đã xác định yêu cầu. Tiến hành xử lý tác vụ..."));
+            return "Xin chào";
+        });
+        var execution = start(request());
+        workers.removeFirst().run();
+
+        var processingOrder = inOrder(model);
+        processingOrder.verify(model).classify(execution, List.of());
+        processingOrder.verify(model).answer(execution, List.of(), TASK_SUMMARY);
+        processingOrder.verifyNoMoreInteractions();
+        verifyNoInteractions(toolService);
+        assertThat(events).containsExactly(
+                "agent.started", "agent.intent_classified", "agent.verifying", "text.delta", "agent.completed");
+    }
+
+    @Test
+    void endsOutOfScopeRequestsWithTheFixedHistoryResponse() {
+        String expectedReply = "Hỏi câu khó thế, anh bị hiu mần nerf tri thức rồi "
+                + "không trả lời được mấy câu ngoài phạm vi như này đâu.";
+        when(model.classify(any(), anyList()))
+                .thenReturn(new ChatRoutingDecision(AdvisorChatAction.OUT_OF_SCOPE, null, null, null));
+        var execution = start(request());
+        workers.removeFirst().run();
+
+        assertThat(execution.getStatus().state()).isEqualTo(AdvisorRequestState.COMPLETED);
+        assertThat(execution.getStatus().response().getContent()).isEqualTo(expectedReply);
+        verify(history).recordExchange(eq(principal), any(), anyString(), eq(expectedReply), eq(List.of()));
+        verify(model).classify(execution, List.of());
+        verifyNoMoreInteractions(model);
+        verifyNoInteractions(toolService);
+        assertThat(events).containsExactly("agent.started", "text.delta", "agent.completed");
+    }
+
+    @Test
+    void savesClarificationWithTheExistingTypedHistoryFormat() {
+        String question = "Bạn đã có điểm TP1 và TP2 nào?";
+        when(model.classify(any(), anyList())).thenReturn(
+                new ChatRoutingDecision(AdvisorChatAction.ASK_CLARIFICATION, null, null, question));
+        var execution = start(request());
+        workers.removeFirst().run();
+
+        var response = execution.getStatus().response();
+        assertThat(response.getContent()).isEqualTo(question);
+        assertThat(response.getPayload().clarification()).isTrue();
+        verify(model).classify(execution, List.of());
+        verifyNoMoreInteractions(model);
+        verifyNoInteractions(toolService);
+        assertThat(events).containsExactly("agent.started", "text.delta", "agent.completed");
+    }
+
+    @ParameterizedTest
+    @CsvSource({"'Theo quy chế [K21].', true", "'Theo quy chế [K999].', false"})
+    void answersKnowledgeDirectlyAndSavesOnlyVerifiedReferences(String modelAnswer, boolean validCitation) {
+        String query = "Cách tính GPA tích lũy";
+        var chunk = new KnowledgeChunkPort.RetrievedChunk(
+                21L, 3L, "Quy chế", null, "Nội dung", 10, 0.9, LocalDate.of(2026, 1, 1));
+        var passages = List.of(new KnowledgePassage("K21", 21L, "Quy chế", null, chunk.effectiveDate(), chunk.content()));
+        when(model.classify(any(), anyList()))
+                .thenReturn(new ChatRoutingDecision(AdvisorChatAction.RAG_ONLY, null, query, null));
+        when(toolService.searchAcademicKnowledge(any(), eq(query))).thenAnswer(invocation -> {
+            assertThat(intentClassifiedNotices)
+                    .containsExactly(Map.of("displayMessage", "Đã xác định yêu cầu. Đang tra cứu tài liệu học vụ…"));
+            AdvisorChatExecution execution = invocation.getArgument(0);
+            execution.recordKnowledgeChunks(List.of(chunk));
+            return passages;
+        });
+        when(model.answerFromKnowledge(any(), eq(query), eq(passages))).thenReturn(modelAnswer);
+
+        var execution = start(request());
+        workers.removeFirst().run();
+
+        var processingOrder = inOrder(model, toolService);
+        processingOrder.verify(model).classify(execution, List.of());
+        processingOrder.verify(toolService).searchAcademicKnowledge(execution, query);
+        processingOrder.verify(model).answerFromKnowledge(execution, query, passages);
+        processingOrder.verifyNoMoreInteractions();
+        verify(history).recordExchange(
+                eq(principal), any(), anyString(), eq(validCitation ? modelAnswer : ragSettings.getFallbackMessage()),
+                eq(validCitation ? List.of(chunk) : List.of()));
+        assertThat(execution.getStatus().toolCalls()).isZero();
+        assertThat(events).containsExactly(
+                "agent.started", "agent.intent_classified", "agent.verifying", "text.delta", "agent.completed");
+    }
+
+    @Test
+    void returnsKnowledgeFallbackWithoutAnotherModelCallWhenRetrievalIsEmpty() {
+        String query = "Quy chế học lại";
+        when(model.classify(any(), anyList()))
+                .thenReturn(new ChatRoutingDecision(AdvisorChatAction.RAG_ONLY, null, query, null));
+        when(toolService.searchAcademicKnowledge(any(), eq(query))).thenReturn(List.of());
+        var execution = start(request());
+        workers.removeFirst().run();
+
+        assertThat(execution.getStatus().response().getContent()).isEqualTo(ragSettings.getFallbackMessage());
+        verify(model).classify(execution, List.of());
+        verifyNoMoreInteractions(model);
+        assertThat(events).containsExactly("agent.started", "agent.intent_classified", "text.delta", "agent.completed");
+    }
+
+    @Test
+    void classificationFailureEndsTheTurnWithoutStartingAgentOrSavingHistory() {
+        when(model.classify(any(), anyList())).thenThrow(new AiAssistantException(ErrorCode.AI_SERVICE_UNAVAILABLE));
+        var execution = start(request());
+        workers.removeFirst().run();
+
+        assertThat(execution.getStatus().errorCode()).isEqualTo(ErrorCode.AI_SERVICE_UNAVAILABLE.getCode());
+        verify(model).classify(execution, List.of());
+        verifyNoMoreInteractions(model);
+        verifyNoInteractions(toolService);
+        verify(history, never()).recordExchange(any(), any(), anyString(), anyString(), anyList());
+        assertThat(events).containsExactly("agent.started", "agent.error");
     }
 
     @Test
@@ -166,7 +292,7 @@ class AiAdvisorChatServiceTest {
 
     @Test
     void publishesOneChatUsageEventWithStudentCodeAndTotalsAcrossModelCalls() {
-        when(model.answer(any(), anyList())).thenAnswer(invocation -> {
+        when(model.answer(any(), anyList(), anyString())).thenAnswer(invocation -> {
             AdvisorChatExecution execution = invocation.getArgument(0);
             execution.beforeModelCall("context");
             execution.recordModelUsage(new ModelUsage(20, 12, Duration.ofMillis(1500), Duration.ofMillis(600)));
@@ -214,7 +340,7 @@ class AiAdvisorChatServiceTest {
         Instant firstToolStartedAt = clock.instant().plusSeconds(1);
         Instant secondToolStartedAt = firstToolStartedAt.plusSeconds(1);
         Instant chatFinishedAt = secondToolStartedAt.plusSeconds(1);
-        when(model.answer(any(), anyList())).thenAnswer(invocation -> {
+        when(model.answer(any(), anyList(), anyString())).thenAnswer(invocation -> {
             AdvisorChatExecution execution = invocation.getArgument(0);
             execution.beforeModelCall("context");
             when(clock.instant()).thenReturn(firstToolStartedAt);
@@ -262,7 +388,7 @@ class AiAdvisorChatServiceTest {
 
     @Test
     void keepsMeasuredUsageWhenDeadlineStopsTheNextModelCall() {
-        when(model.answer(any(), anyList())).thenAnswer(invocation -> {
+        when(model.answer(any(), anyList(), anyString())).thenAnswer(invocation -> {
             AdvisorChatExecution execution = invocation.getArgument(0);
             execution.beforeModelCall("context");
             execution.recordModelUsage(new ModelUsage(24, 5, Duration.ofMillis(900), Duration.ofMillis(400)));
@@ -287,7 +413,7 @@ class AiAdvisorChatServiceTest {
     @Test
     void publishesTimeoutWithoutStudentCodeOrUsageWhenTheyAreUnavailable() {
         when(peopleAcademic.findStudentCodeByUserId(7L)).thenReturn(Optional.empty());
-        when(model.answer(any(), anyList())).thenAnswer(invocation -> {
+        when(model.answer(any(), anyList(), anyString())).thenAnswer(invocation -> {
             AdvisorChatExecution execution = invocation.getArgument(0);
             execution.beforeModelCall("context");
             execution.recordModelTimeout();
@@ -314,7 +440,7 @@ class AiAdvisorChatServiceTest {
 
     @Test
     void keepsSuccessfulChatAndReleasesWorkerCapacityIfRecordingUsageFails() {
-        when(model.answer(any(), anyList())).thenAnswer(invocation -> {
+        when(model.answer(any(), anyList(), anyString())).thenAnswer(invocation -> {
             AdvisorChatExecution execution = invocation.getArgument(0);
             execution.beforeModelCall("context");
             return "Xin chào";
@@ -416,7 +542,7 @@ class AiAdvisorChatServiceTest {
 
     @Test
     void resultArrivingAfterCancellationDoesNotBecomeSuccessfulHistory() {
-        when(model.answer(any(), anyList())).thenAnswer(invocation -> {
+        when(model.answer(any(), anyList(), anyString())).thenAnswer(invocation -> {
             AdvisorChatExecution execution = invocation.getArgument(0);
             execution.beforeModelCall("context");
             execution.cancel("USER_REQUEST");
@@ -427,7 +553,7 @@ class AiAdvisorChatServiceTest {
         workers.removeFirst().run();
         assertThat(execution.getStatus().state()).isEqualTo(AdvisorRequestState.CANCELLED);
         verify(history, never()).recordExchange(any(), any(), anyString(), anyString(), anyList());
-        assertThat(events).containsExactly("agent.started", "agent.cancelled");
+        assertThat(events).containsExactly("agent.started", "agent.intent_classified", "agent.cancelled");
         var payload = captureUsageEvent().payload();
         assertThat(payload.get("status")).isEqualTo("CANCELLED");
         assertThat(payload.get("promptTokens")).isEqualTo(17L);
@@ -439,7 +565,7 @@ class AiAdvisorChatServiceTest {
         chatRequest.setSessionId("3");
         when(history.loadConversation(7L, "3"))
                 .thenReturn(new ChatHistoryService.ConversationContext(3L, 11L, List.of()));
-        when(model.answer(any(), anyList())).thenReturn("Xin chào");
+        when(model.answer(any(), anyList(), anyString())).thenReturn("Xin chào");
         when(history.recordExchange(eq(principal), any(), anyString(), anyString(), anyList()))
                 .thenThrow(new AiAssistantException(ErrorCode.CHAT_SESSION_NOT_FOUND));
 
@@ -450,13 +576,13 @@ class AiAdvisorChatServiceTest {
         assertThat(status.state()).isEqualTo(AdvisorRequestState.FAILED);
         assertThat(status.errorCode()).isEqualTo(4602);
         assertThat(status.response()).isNull();
-        assertThat(events).containsExactly("agent.started", "agent.verifying", "agent.error");
+        assertThat(events).containsExactly("agent.started", "agent.intent_classified", "agent.verifying", "agent.error");
         assertThat(capacity.availablePermits()).isEqualTo(settings.getMaximumConcurrentRequests());
     }
 
     @Test
     void verifiedProfileReplacesInventedNumbersAndKeepsMissingHistoryDistinctFromZero() {
-        when(model.answer(any(), anyList())).thenAnswer(invocation -> {
+        when(model.answer(any(), anyList(), anyString())).thenAnswer(invocation -> {
             AdvisorChatExecution execution = invocation.getArgument(0);
             execution.recordAcademicProfile(new AdvisorAcademicProfileResponse(
                     null,
@@ -495,7 +621,7 @@ class AiAdvisorChatServiceTest {
     void knowledgeAnswerCanOnlySaveCitationsFromToolsActuallyExecutedInThisTurn() {
         var chunk = new KnowledgeChunkPort.RetrievedChunk(
                 21L, 3L, "Quy chế", null, "Nội dung", 10, 0.9, LocalDate.of(2026, 1, 1));
-        when(model.answer(any(), anyList())).thenAnswer(invocation -> {
+        when(model.answer(any(), anyList(), anyString())).thenAnswer(invocation -> {
             AdvisorChatExecution execution = invocation.getArgument(0);
             execution.recordKnowledgeChunks(List.of(chunk));
             return "Theo quy chế [K21].";
@@ -510,20 +636,20 @@ class AiAdvisorChatServiceTest {
     void modelAndHistoryReceiveOnlyTheNormalizedRedactedQuestion() {
         var request = request();
         request.setMessage("  Quy chế   cho email sinhvien@example.com, CCCD 012345678901?  ");
-        when(model.answer(any(), anyList())).thenReturn("Xin chào");
+        when(model.answer(any(), anyList(), anyString())).thenReturn("Xin chào");
         var execution = start(request);
 
         workers.removeFirst().run();
 
         String redactedQuestion = "Quy chế cho email [đã ẩn email], CCCD [đã ẩn định danh]?";
         assertThat(execution.getQuestion()).isEqualTo(redactedQuestion);
-        verify(model).answer(eq(execution), anyList());
+        verify(model).answer(eq(execution), anyList(), anyString());
         verify(history).recordExchange(eq(principal), any(), eq(redactedQuestion), anyString(), anyList());
     }
 
     @Test
     void emptyKnowledgeRetrievalSavesFallbackWithoutCitations() {
-        when(model.answer(any(), anyList())).thenAnswer(invocation -> {
+        when(model.answer(any(), anyList(), anyString())).thenAnswer(invocation -> {
             AdvisorChatExecution execution = invocation.getArgument(0);
             execution.startTool("k1", "searchAcademicKnowledge", "{\"query\":\"Quy chế học lại?\"}", "Đang tra cứu");
             execution.recordKnowledgeChunks(List.of());
@@ -544,7 +670,7 @@ class AiAdvisorChatServiceTest {
     void fabricatedKnowledgeReferencesUseFallbackWithoutSavingUnverifiedReferences() {
         var retrievedChunk = new KnowledgeChunkPort.RetrievedChunk(
                 21L, 3L, "Quy chế", null, "Nội dung", 10, 0.9, LocalDate.of(2026, 1, 1));
-        when(model.answer(any(), anyList())).thenAnswer(invocation -> {
+        when(model.answer(any(), anyList(), anyString())).thenAnswer(invocation -> {
             AdvisorChatExecution execution = invocation.getArgument(0);
             execution.startTool("k1", "searchAcademicKnowledge", "{\"query\":\"Quy chế học lại?\"}", "Đang tra cứu");
             execution.recordKnowledgeChunks(List.of(retrievedChunk));
@@ -563,7 +689,7 @@ class AiAdvisorChatServiceTest {
 
     @Test
     void noToolCannotInventPersonalAcademicFacts() {
-        when(model.answer(any(), anyList())).thenReturn("Bạn đã tốt nghiệp loại Giỏi.");
+        when(model.answer(any(), anyList(), anyString())).thenReturn("Bạn đã tốt nghiệp loại Giỏi.");
         var execution = start(request());
         workers.removeFirst().run();
         assertThat(execution.getStatus().response().getContent()).contains("Hiện tôi hỗ trợ");
@@ -605,7 +731,7 @@ class AiAdvisorChatServiceTest {
 
     @Test
     void completedRuntimeRequestsExpireInsteadOfAccumulatingWithoutBound() {
-        when(model.answer(any(), anyList())).thenReturn("Xin chào");
+        when(model.answer(any(), anyList(), anyString())).thenReturn("Xin chào");
         var execution = start(request());
         workers.removeFirst().run();
         when(clock.instant()).thenReturn(Instant.parse("2026-11-25T17:11:00Z"));
@@ -620,7 +746,10 @@ class AiAdvisorChatServiceTest {
 
     private AdvisorChatExecution start(AdvisorChatRequest request) {
         var execution = service.prepareChat(principal, request);
-        execution.connect((name, envelope) -> events.add(name), () -> {});
+        execution.connect((name, envelope) -> {
+            events.add(name);
+            if ("agent.intent_classified".equals(name)) intentClassifiedNotices.add(envelope.data());
+        }, () -> {});
         service.startChat(execution);
         return execution;
     }
@@ -643,7 +772,7 @@ class AiAdvisorChatServiceTest {
 
     @Test
     void failedGpaAttemptDoesNotFallBackToAProfileAnswerOrAnEarlierGpaSolution() {
-        when(model.answer(any(), anyList())).thenAnswer(invocation -> {
+        when(model.answer(any(), anyList(), anyString())).thenAnswer(invocation -> {
             AdvisorChatExecution execution = invocation.getArgument(0);
             execution.recordAcademicProfile(new AdvisorAcademicProfileResponse(
                     null,
@@ -679,7 +808,7 @@ class AiAdvisorChatServiceTest {
 
     @Test
     void gpaGoalIsRenderedAndSavedInsteadOfBeingReplacedByTheProfileTemplate() {
-        when(model.answer(any(), anyList())).thenAnswer(invocation -> {
+        when(model.answer(any(), anyList(), anyString())).thenAnswer(invocation -> {
             AdvisorChatExecution execution = invocation.getArgument(0);
             execution.recordAcademicProfile(new AdvisorAcademicProfileResponse(
                     null,
@@ -725,7 +854,7 @@ class AiAdvisorChatServiceTest {
 
     @Test
     void aClarificationAfterAProfileReadIsNotHiddenOrDiscardedFromTypedHistory() {
-        when(model.answer(any(), anyList())).thenAnswer(invocation -> {
+        when(model.answer(any(), anyList(), anyString())).thenAnswer(invocation -> {
             AdvisorChatExecution execution = invocation.getArgument(0);
             execution.recordAcademicProfile(new AdvisorAcademicProfileResponse(
                     null,
@@ -794,7 +923,7 @@ class AiAdvisorChatServiceTest {
                 .calculatedAt(LocalDateTime.now(clock))
                 .message("Đã xác minh theo policy Enrollment.")
                 .build();
-        when(model.answer(any(), anyList())).thenAnswer(invocation -> {
+        when(model.answer(any(), anyList(), anyString())).thenAnswer(invocation -> {
             AdvisorChatExecution execution = invocation.getArgument(0);
             execution.recordPrerequisiteImpact(prerequisites);
             execution.recordExamScore(exam);
@@ -842,7 +971,7 @@ class AiAdvisorChatServiceTest {
                 .calculatedAt(LocalDateTime.now(clock))
                 .message("Điểm thi tối thiểu.")
                 .build();
-        when(model.answer(any(), anyList())).thenAnswer(invocation -> {
+        when(model.answer(any(), anyList(), anyString())).thenAnswer(invocation -> {
             AdvisorChatExecution execution = invocation.getArgument(0);
             execution.recordExamScore(exam);
             return "Chỉ cần thi 1.23.";
@@ -899,7 +1028,7 @@ class AiAdvisorChatServiceTest {
                 .message("Đã xác minh cận.")
                 .calculatedAt(LocalDateTime.now(clock))
                 .build();
-        when(model.answer(any(), anyList())).thenAnswer(invocation -> {
+        when(model.answer(any(), anyList(), anyString())).thenAnswer(invocation -> {
             AdvisorChatExecution execution = invocation.getArgument(0);
             execution.recordAcademicProgress(progress);
             execution.recordGraduationGoal(graduation);
@@ -926,7 +1055,7 @@ class AiAdvisorChatServiceTest {
 
     @Test
     void failedNewProgressAndGraduationCallsCannotReplayEarlierPayloadOrUnverifiedComment() {
-        when(model.answer(any(), anyList())).thenAnswer(invocation -> {
+        when(model.answer(any(), anyList(), anyString())).thenAnswer(invocation -> {
             AdvisorChatExecution execution = invocation.getArgument(0);
             execution.recordGraduationGoal(GraduationGoalResponse.builder()
                     .maximumPossibleGpa(new BigDecimal("4"))
@@ -954,7 +1083,7 @@ class AiAdvisorChatServiceTest {
                 .message("Bạn cần bổ sung điểm TP2.")
                 .calculatedAt(LocalDateTime.now(clock))
                 .build();
-        when(model.answer(any(), anyList())).thenAnswer(invocation -> {
+        when(model.answer(any(), anyList(), anyString())).thenAnswer(invocation -> {
             AdvisorChatExecution execution = invocation.getArgument(0);
             execution.recordExamScore(clarification);
             return "Coi TP2 bằng 0.";
@@ -973,7 +1102,7 @@ class AiAdvisorChatServiceTest {
 
     @Test
     void failedNewToolAttemptsCannotUseAnOldResultOrAModelClaimAsTheCurrentAnswer() {
-        when(model.answer(any(), anyList())).thenAnswer(invocation -> {
+        when(model.answer(any(), anyList(), anyString())).thenAnswer(invocation -> {
             AdvisorChatExecution execution = invocation.getArgument(0);
             execution.beginPrerequisiteAnalysis();
             execution.beginExamScoreCalculation();

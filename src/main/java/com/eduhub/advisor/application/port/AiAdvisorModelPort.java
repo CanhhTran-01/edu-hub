@@ -1,13 +1,20 @@
 package com.eduhub.advisor.application.port;
 
 import com.eduhub.advisor.application.service.AdvisorChatExecution;
+import com.eduhub.advisor.application.service.AdvisorToolService.KnowledgePassage;
+import com.eduhub.advisor.domain.enums.AdvisorChatAction;
 import java.time.Duration;
 import java.util.List;
 import java.util.function.Consumer;
 
 /** Ranh giới model Agent; protocol/tool signatures của provider chỉ nằm trong adapter. */
 public interface AiAdvisorModelPort {
-    String answer(AdvisorChatExecution execution, List<ConversationExchange> history);
+    ChatRoutingDecision classify(AdvisorChatExecution execution, List<ConversationExchange> history);
+
+    String answer(AdvisorChatExecution execution, List<ConversationExchange> history, String taskSummary);
+
+    String answerFromKnowledge(
+            AdvisorChatExecution execution, String searchQuery, List<KnowledgePassage> passages);
 
     /** Một nhận xét định tính cho popup, không dùng history hoặc vòng tool calling của chat. */
     String commentOnSimulation(String verifiedSimulationJson);
@@ -16,4 +23,7 @@ public interface AiAdvisorModelPort {
     void streamSimulationComment(String verifiedSimulationJson, Duration remainingTime, Consumer<String> onText);
 
     record ConversationExchange(String userQuestion, String assistantReply) {}
+
+    record ChatRoutingDecision(
+            AdvisorChatAction action, String taskSummary, String searchQuery, String clarifyingQuestion) {}
 }

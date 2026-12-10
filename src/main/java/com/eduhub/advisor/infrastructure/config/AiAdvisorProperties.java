@@ -47,7 +47,7 @@ public class AiAdvisorProperties {
 
     @Min(2)
     @Max(10)
-    private int maximumModelCalls = 5;
+    private int maximumModelCalls = 6;
 
     @Min(1)
     @Max(20)

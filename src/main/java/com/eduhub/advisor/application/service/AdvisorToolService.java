@@ -158,6 +158,7 @@ public class AdvisorToolService {
 
     public List<KnowledgePassage> searchAcademicKnowledge(AdvisorChatExecution execution, String query) {
         accessService.requireStudent(execution.getPrincipal());
+        execution.checkCanContinue();
         // Gắn mã lượt vào các log truy xuất và dọn MDC trước khi worker xử lý lượt khác.
         try (var requestLogContext = MDC.putCloseable(
                 ADVISOR_REQUEST_ID_LOG_KEY, execution.getRequestId().toString())) {
