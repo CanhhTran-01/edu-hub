@@ -363,6 +363,24 @@ class SpringAiAdvisorModelAdapterTest {
         assertThat(decision.clarifyingQuestion()).isEqualTo(expectedQuestion);
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"Bạn có biết Messi không?", "“Bạn có biết… Messi không?”"})
+    void usesDefaultClarificationWhenTheModelRepeatsTheUserQuestion(String modelQuestion) {
+        var observedExecution = spy(execution);
+        doReturn("bạn có biết messi không").when(observedExecution).getQuestion();
+        streamResponses(textResponse(
+                """
+                {"action":"ASK_CLARIFICATION","clarifyingQuestion":"%s"}
+                """
+                        .formatted(modelQuestion)));
+
+        var decision = adapter.classify(observedExecution, List.of());
+
+        assertThat(decision.action()).isEqualTo(AdvisorChatAction.ASK_CLARIFICATION);
+        assertThat(decision.clarifyingQuestion())
+                .isEqualTo("Tôi chưa rõ ý định của bạn, bạn có thể đặt câu hỏi rõ hơn cho tôi được không ?");
+    }
+
     @Test
     void usesValidRoutingJsonWithoutExecutingToolCallsFromTheClassifier() {
         var classifierOutput = AssistantMessage.builder()

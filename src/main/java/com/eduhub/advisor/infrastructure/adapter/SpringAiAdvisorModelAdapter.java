@@ -40,6 +40,7 @@ import java.util.*;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
+import java.util.regex.Pattern;
 import lombok.extern.slf4j.Slf4j;
 import org.jspecify.annotations.NonNull;
 import org.springframework.ai.chat.messages.*;
@@ -81,6 +82,8 @@ public class SpringAiAdvisorModelAdapter implements AiAdvisorModelPort {
     private static final int MAXIMUM_CLARIFICATION_CHARACTERS = 500;
     private static final String DEFAULT_CLARIFYING_QUESTION =
             "Tôi chưa rõ ý định của bạn, bạn có thể đặt câu hỏi rõ hơn cho tôi được không ?";
+    private static final Pattern QUESTION_COMPARISON_SEPARATORS =
+            Pattern.compile("[\\p{P}\\s]+", Pattern.UNICODE_CHARACTER_CLASS);
     private static final String ROUTING_JSON_SCHEMA =
             """
             {
@@ -145,8 +148,8 @@ public class SpringAiAdvisorModelAdapter implements AiAdvisorModelPort {
             - HYBRID: academic calculation, plan, or personal analysis plus a request for a rule, formula, or source. Give taskSummary and searchQuery.
             - RUN_AGENT: exam calculation, semester GPA plan, prerequisites, graduation goal, personal grades/GPA or progress, greetings or capabilities. "Của tôi" and "kỳ này" identify the student and term. Route identifiable tasks here even with missing inputs. Give taskSummary.
             - RAG_ONLY: general rule, procedure, or formula. Give searchQuery.
-            - ASK_CLARIFICATION: academic topic is unclear. Ask one Vietnamese question with diacritics ending in '?'.
-            - OUT_OF_SCOPE: unrelated. Return action only.
+            - ASK_CLARIFICATION: use only when the current question or relevant history establishes an academic topic, but the request is unclear. Ask one new Vietnamese question with diacritics that identifies the missing detail and ends in '?'.
+            - OUT_OF_SCOPE: use for topics unrelated to academic advising, even if the question is short or vague. Return action only.
             Follow the JSON schema. Write taskSummary in English, 20 words at most. Keep only facts and inputs from the current question or its relevant history. Never copy example values. Keep names and labels. Write searchQuery in the source language, using Vietnamese for EduHub regulations.
 
             "TP1 là 8, TP2 là 9, cần thi bao nhiêu để đạt A+ và quy chế làm tròn thế nào?" -> {"action":"HYBRID","taskSummary":"Find the exam score for A+ with TP1=8 and TP2=9.","searchQuery":"Quy chế làm tròn điểm tổng kết"}
@@ -155,6 +158,8 @@ public class SpringAiAdvisorModelAdapter implements AiAdvisorModelPort {
             "Đánh giá tình hình học tập của tôi" -> {"action":"RUN_AGENT","taskSummary":"Assess the student's progress."}
             "Tìm phương án để tôi đạt GPA kỳ hiện tại" -> {"action":"RUN_AGENT","taskSummary":"Plan for the student's semester GPA goal."}
             "Công thức tính điểm tổng kết là gì?" -> {"action":"RAG_ONLY","searchQuery":"Công thức tính điểm tổng kết"}
+            "bạn có biết messi không" -> {"action":"OUT_OF_SCOPE"}
+            "Em muốn hỏi về quy chế học vụ" -> {"action":"ASK_CLARIFICATION","clarifyingQuestion":"Bạn muốn hỏi quy chế về điểm, đăng ký học phần hay tốt nghiệp?"}
             """;
     private static final String KNOWLEDGE_ANSWER_PROMPT =
             """
@@ -265,7 +270,8 @@ public class SpringAiAdvisorModelAdapter implements AiAdvisorModelPort {
                     readTaskSummary(decision, originalQuestion, history),
                     readRoutingText(decision, "searchQuery", originalQuestion),
                     null);
-            case ASK_CLARIFICATION -> new ChatRoutingDecision(action, null, null, readClarifyingQuestion(decision));
+            case ASK_CLARIFICATION ->
+                new ChatRoutingDecision(action, null, null, readClarifyingQuestion(decision, originalQuestion));
             case OUT_OF_SCOPE -> new ChatRoutingDecision(action, null, null, null);
         };
     }
@@ -304,14 +310,21 @@ public class SpringAiAdvisorModelAdapter implements AiAdvisorModelPort {
                 : taskSummary;
     }
 
-    private String readClarifyingQuestion(JsonNode decision) {
+    private String readClarifyingQuestion(JsonNode decision, String originalQuestion) {
         String question = readRoutingText(decision, "clarifyingQuestion", DEFAULT_CLARIFYING_QUESTION);
         // Câu hỏi làm rõ được hiển thị trực tiếp. Dùng câu mặc định khi có định dạng không phù hợp để hiển thị.
         if (question.contains("<")
                 || question.contains(">")
                 || question.contains("```")
                 || AiContentPolicy.hasCitationMarker(question)) return DEFAULT_CLARIFYING_QUESTION;
-        return question;
+        return repeatsOriginalQuestion(question, originalQuestion) ? DEFAULT_CLARIFYING_QUESTION : question;
+    }
+
+    private boolean repeatsOriginalQuestion(String clarifyingQuestion, String originalQuestion) {
+        // Giữ ranh giới giữa các từ khi bỏ qua dấu câu và khoảng trắng để so sánh.
+        String clarifyingWords = QUESTION_COMPARISON_SEPARATORS.matcher(clarifyingQuestion).replaceAll(" ").strip();
+        String originalWords = QUESTION_COMPARISON_SEPARATORS.matcher(originalQuestion).replaceAll(" ").strip();
+        return clarifyingWords.equalsIgnoreCase(originalWords);
     }
 
     private static final class RoutingResponseRejectedException extends RuntimeException {
