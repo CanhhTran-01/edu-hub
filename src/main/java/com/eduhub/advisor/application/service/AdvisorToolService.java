@@ -97,10 +97,14 @@ public class AdvisorToolService {
         execution.beginExamScoreCalculation();
         // Đủ hai điểm bắt đầu phép tính mới. Chỉ kế thừa đầu vào còn thiếu khi người dùng hỏi tiếp.
         boolean canInherit = !resetInputs && previous != null && (componentScore1 == null || componentScore2 == null);
+        // Ưu tiên mục tiêu trong câu hỏi hiện tại để bản tóm tắt hoặc tham số của model không làm đổi dấu cộng.
+        String requestedGradeLetter = AiContentPolicy.findExplicitExamTargetGradeLetter(execution.getQuestion());
+        if (requestedGradeLetter == null) requestedGradeLetter = targetGradeLetter;
+        if (requestedGradeLetter == null && canInherit) requestedGradeLetter = previous.targetGradeLetter();
         var request = new MinimumExamScoreRequest(
                 componentScore1 != null ? componentScore1 : canInherit ? previous.componentScore1() : null,
                 componentScore2 != null ? componentScore2 : canInherit ? previous.componentScore2() : null,
-                targetGradeLetter != null ? targetGradeLetter : canInherit ? previous.targetGradeLetter() : null);
+                requestedGradeLetter);
         var response = examScoreFacade.solveMinimumExamScore(request);
         execution.recordExamScore(response);
         return response;
@@ -158,6 +162,7 @@ public class AdvisorToolService {
 
     public List<KnowledgePassage> searchAcademicKnowledge(AdvisorChatExecution execution, String query) {
         accessService.requireStudent(execution.getPrincipal());
+        execution.checkCanContinue();
         // Gắn mã lượt vào các log truy xuất và dọn MDC trước khi worker xử lý lượt khác.
         try (var requestLogContext = MDC.putCloseable(
                 ADVISOR_REQUEST_ID_LOG_KEY, execution.getRequestId().toString())) {

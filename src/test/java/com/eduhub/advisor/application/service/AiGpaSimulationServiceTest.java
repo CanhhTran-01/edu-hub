@@ -75,7 +75,8 @@ class AiGpaSimulationServiceTest {
         assertThat(input.getValue())
                 .contains("Học phần mẫu")
                 .doesNotContain("999", "enrollmentId", "semesterId", "snapshotRef");
-        verify(model, never()).answer(any(), anyList());
+        verify(model, never()).answer(any(), anyList(), anyString());
+        verify(model, never()).classify(any(), anyList());
         verify(rateLimiter).consumeQuestionAllowance(7L);
         var order = inOrder(academic, rateLimiter, model);
         order.verify(academic).previewMyGpa(principal, request);

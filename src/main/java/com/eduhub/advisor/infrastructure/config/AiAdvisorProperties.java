@@ -19,7 +19,10 @@ public class AiAdvisorProperties {
             Duration.ofMinutes(15).minus(SSE_COMPLETION_GRACE_PERIOD);
 
     @NotBlank
-    private String defaultChatModel = "qwen3:8b";
+    private String defaultChatModel = "qwen3.5:4b";
+
+    @NotBlank
+    private String routingModel = "lfm3:1.7b";
 
     private boolean thinkDefault;
 
@@ -47,7 +50,7 @@ public class AiAdvisorProperties {
 
     @Min(2)
     @Max(10)
-    private int maximumModelCalls = 5;
+    private int maximumModelCalls = 6;
 
     @Min(1)
     @Max(20)

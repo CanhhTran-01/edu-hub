@@ -80,6 +80,23 @@ class OllamaChatModelCatalogTest {
     }
 
     @Test
+    void routingAcceptsAnInstalledCompletionModelWithoutTools() {
+        ollama.expect(requestTo(OLLAMA_URL + "/api/tags"))
+                .andRespond(withSuccess(
+                        """
+                        {"models":[{"name":"local-router:latest"}]}
+                        """,
+                        MediaType.APPLICATION_JSON));
+        expectModelDetails(
+                "local-router:latest", """
+                {"capabilities":["completion"]}
+                """);
+
+        assertThat(modelCatalog.findRoutingModel("local-router")).contains("local-router:latest");
+        ollama.verify();
+    }
+
+    @Test
     void mapsCatalogFailureToTheExistingUnavailableError() {
         ollama.expect(requestTo(OLLAMA_URL + "/api/tags")).andRespond(withServerError());
 

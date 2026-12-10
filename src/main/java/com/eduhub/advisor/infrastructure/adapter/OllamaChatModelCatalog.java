@@ -19,7 +19,7 @@ import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientException;
 import tools.jackson.databind.JsonNode;
 
-/** Đọc model đã cài và khả năng của chúng trước khi Agent nhận lượt chat. */
+/** Kiểm tra model Ollama cài local và khả năng cần cho từng bước của lượt chat. */
 @Component
 public class OllamaChatModelCatalog {
     private final RestClient ollamaRestClient;
@@ -42,10 +42,18 @@ public class OllamaChatModelCatalog {
     }
 
     public Optional<ChatModelResponse> findChatModel(String requestedName) {
+        return findInstalledModelName(requestedName).flatMap(this::inspectChatModel);
+    }
+
+    public Optional<String> findRoutingModel(String requestedName) {
+        return findInstalledModelName(requestedName)
+                .filter(name -> inspectLocalCompletionModel(name).isPresent());
+    }
+
+    private Optional<String> findInstalledModelName(String requestedName) {
         return findInstalledChatModelNames().stream()
                 .filter(name -> matchesModelName(name, requestedName))
-                .findFirst()
-                .flatMap(this::inspectChatModel);
+                .findFirst();
     }
 
     private boolean matchesModelName(String installedName, String requestedName) {
@@ -75,6 +83,12 @@ public class OllamaChatModelCatalog {
     }
 
     private Optional<ChatModelResponse> inspectChatModel(String name) {
+        return inspectLocalCompletionModel(name)
+                .filter(model -> model.capabilities().contains("tools"))
+                .map(model -> new ChatModelResponse(name, model.supportsThinkingToggle()));
+    }
+
+    private Optional<ModelDetails> inspectLocalCompletionModel(String name) {
         try {
             var model = ollamaRestClient
                     .post()
@@ -87,9 +101,8 @@ public class OllamaChatModelCatalog {
             if (StringUtils.hasText(model.remoteHost())
                     || StringUtils.hasText(model.remoteModel())
                     || model.capabilities() == null
-                    || !model.capabilities().contains("completion")
-                    || !model.capabilities().contains("tools")) return Optional.empty();
-            return Optional.of(new ChatModelResponse(name, model.supportsThinkingToggle()));
+                    || !model.capabilities().contains("completion")) return Optional.empty();
+            return Optional.of(model);
         } catch (HttpClientErrorException.NotFound exception) {
             // Model có thể bị gỡ sau khi Ollama trả danh sách cài đặt.
             return Optional.empty();

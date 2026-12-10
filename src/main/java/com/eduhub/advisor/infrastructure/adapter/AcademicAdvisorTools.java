@@ -77,13 +77,20 @@ public final class AcademicAdvisorTools {
     @Tool(
             name = PREREQUISITE_TOOL,
             description =
-                    "Current-semester prerequisites from actual records. SEMESTER_OVERVIEW analyzes registered courses independently; "
-                            + "COURSE_IMPACT covers curriculum/current-semester courses, including unregistered ones. Separate pre-semester "
+                    "Analyze prerequisites and failure impact from actual records. Requests about all courses this semester, "
+                            + "including follow-ups confirming the whole semester, are ready for SEMESTER_OVERVIEW with courseReferences=[]. "
+                            + "Call it without asking for confirmation or course codes; the backend loads the registrations. "
+                            + "COURSE_IMPACT is for selected courses in the curriculum or current semester, including unregistered ones. Separate pre-semester "
                             + "eligibility from direct/indirect failure impacts; passed results stay valid and stop propagation. "
                             + "No semester-wide F assumptions, GPA-condition changes, or claims of semester delays.")
     public PrerequisiteImpactResponse analyzePrerequisiteImpact(
-            @ToolParam(description = "SEMESTER_OVERVIEW or COURSE_IMPACT.") PrerequisiteAnalysisScope scope,
-            @ToolParam(description = "Full course codes/names from context for follow-ups; [] for SEMESTER_OVERVIEW.")
+            @ToolParam(
+                            description =
+                                    "SEMESTER_OVERVIEW for all registered courses this semester; COURSE_IMPACT for selected courses.")
+                    PrerequisiteAnalysisScope scope,
+            @ToolParam(
+                            description =
+                                    "SEMESTER_OVERVIEW: [] is the complete input. COURSE_IMPACT: course codes or names from the latest request or relevant history.")
                     List<String> courseReferences) {
         return toolService.analyzePrerequisiteImpact(execution, scope, courseReferences);
     }
@@ -106,7 +113,9 @@ public final class AcademicAdvisorTools {
                     BigDecimal componentScore2,
             @ToolParam(
                             description =
-                                    "Optional target letter, e.g. A or B+. Omit for a new calculation across all bands.",
+                                    "Copy the exact target grade from the current question, including its plus sign. "
+                                            + "A and A+, B and B+, C and C+, D and D+ are distinct. The current question takes priority over the summary and history. "
+                                            + "Omit for a new calculation across all bands or when the previous target is unchanged in a follow-up.",
                             required = false)
                     String targetGradeLetter,
             @ToolParam(

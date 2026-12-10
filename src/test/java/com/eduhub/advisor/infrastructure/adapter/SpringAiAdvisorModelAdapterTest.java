@@ -4,6 +4,10 @@ import static org.assertj.core.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import com.eduhub.academic.api.dto.request.GpaGoalRequest.CourseGradeConditionRequest;
 import com.eduhub.academic.api.dto.response.AdvisorAcademicProfileResponse;
 import com.eduhub.academic.api.dto.response.PrerequisiteImpactResponse;
@@ -14,13 +18,16 @@ import com.eduhub.advisor.api.dto.response.AdvisorChatConfigResponse.ChatModelRe
 import com.eduhub.advisor.api.dto.response.AdvisorEventResponse;
 import com.eduhub.advisor.application.exception.AiAssistantConfigurationException;
 import com.eduhub.advisor.application.exception.AiAssistantException;
+import com.eduhub.advisor.application.port.AiAdvisorModelPort.ChatRoutingDecision;
 import com.eduhub.advisor.application.port.AiAdvisorModelPort.ConversationExchange;
 import com.eduhub.advisor.application.service.*;
 import com.eduhub.advisor.application.service.AdvisorChatExecution;
 import com.eduhub.advisor.application.service.AdvisorChatExecution.AdvisorExecutionStoppedException;
 import com.eduhub.advisor.application.service.AdvisorChatExecution.ModelUsage;
 import com.eduhub.advisor.application.service.AdvisorToolService;
+import com.eduhub.advisor.application.service.AdvisorToolService.KnowledgePassage;
 import com.eduhub.advisor.application.service.ChatHistoryService;
+import com.eduhub.advisor.domain.enums.AdvisorChatAction;
 import com.eduhub.advisor.domain.enums.AdvisorRequestState;
 import com.eduhub.advisor.infrastructure.config.AiAdvisorProperties;
 import com.eduhub.advisor.infrastructure.config.AiRagProperties;
@@ -38,10 +45,12 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.NullAndEmptySource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
+import org.slf4j.LoggerFactory;
 import org.springframework.ai.chat.messages.*;
 import org.springframework.ai.chat.metadata.ChatResponseMetadata;
 import org.springframework.ai.chat.metadata.DefaultUsage;
@@ -69,6 +78,8 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
 class SpringAiAdvisorModelAdapterTest {
+    private static final String TASK_SUMMARY = "Xử lý yêu cầu học vụ hiện tại.";
+
     ChatModel model = mock(ChatModel.class);
     ToolCallback configuredDefaultTool = mock(ToolCallback.class);
     OllamaChatOptions configuredModelOptions;
@@ -104,6 +115,8 @@ class SpringAiAdvisorModelAdapterTest {
         when(model.getOptions()).thenReturn(configuredModelOptions);
         when(modelCatalog.findChatModel(properties.getDefaultChatModel()))
                 .thenReturn(Optional.of(new ChatModelResponse(properties.getDefaultChatModel(), true)));
+        when(modelCatalog.findRoutingModel(properties.getRoutingModel()))
+                .thenReturn(Optional.of(properties.getRoutingModel()));
         execution = new AdvisorChatExecution(
                 UUID.randomUUID(),
                 7L,
@@ -144,10 +157,268 @@ class SpringAiAdvisorModelAdapterTest {
     }
 
     @Test
+    void classifiesWithTheConfiguredRoutingModelAndDoesNotPublishItsOutput() {
+        properties.setRoutingModel("local-router:latest");
+        when(modelCatalog.findRoutingModel("local-router:latest")).thenReturn(Optional.of("local-router:latest"));
+        streamResponses(
+                new ChatResponse(
+                        List.of(
+                                new Generation(
+                                        new AssistantMessage(
+                                                """
+                {"action":"RUN_AGENT","taskSummary":"  Recalculate the minimum exam score for A+.  "}
+                """)))));
+        var history = List.of(new ConversationExchange("Cần bao nhiêu điểm để đạt A?", "Bạn đã nhập TP1 và TP2."));
+
+        var decision = adapter.classify(execution, history);
+
+        assertThat(decision.action()).isEqualTo(AdvisorChatAction.RUN_AGENT);
+        assertThat(decision.taskSummary()).isEqualTo("Recalculate the minimum exam score for A+.");
+        assertThat(decision.searchQuery()).isNull();
+        var prompt = ArgumentCaptor.forClass(Prompt.class);
+        verify(model).stream(prompt.capture());
+        var capturedPrompt = prompt.getValue();
+        var options = (OllamaChatOptions) capturedPrompt.getOptions();
+        assertThat(options.getOutputSchema())
+                .contains("RAG_ONLY", "RUN_AGENT", "HYBRID", "ASK_CLARIFICATION", "OUT_OF_SCOPE");
+        assertThat(options.getModel()).isEqualTo("local-router:latest");
+        assertThat(options.getThinkOption()).isEqualTo(new ThinkBoolean(false));
+        assertThat(options.getMaxTokens()).isLessThan(execution.getMaximumOutputTokens());
+        assertThat(options.getToolCallbacks()).isEmpty();
+        assertThat(capturedPrompt.getUserMessage().getText()).contains("GPA?", "Cần bao nhiêu điểm để đạt A?");
+        assertThat(execution.getStatus().reservedTokens()).isEqualTo(512 + options.getMaxTokens());
+        assertThat(previewFrames).isEmpty();
+        verifyNoInteractions(tools);
+    }
+
+    @Test
+    void rejectsAnUnavailableRoutingModelBeforeCallingOllamaChat() {
+        when(modelCatalog.findRoutingModel(properties.getRoutingModel())).thenReturn(Optional.empty());
+
+        assertThatThrownBy(() -> adapter.classify(execution, List.of()))
+                .isInstanceOfSatisfying(AiAssistantException.class, failure -> assertThat(failure.getErrorCode())
+                        .isEqualTo(ErrorCode.AI_SERVICE_UNAVAILABLE));
+        verify(model, never()).stream(any(Prompt.class));
+    }
+
+    @ParameterizedTest
+    @CsvSource(
+            delimiter = '|',
+            value = {
+                "```json{TEST_PROVIDER_TEXT} ``` | INVALID_JSON | null",
+                "[] | EXPECTED_JSON_OBJECT | null",
+                "{\"taskSummary\":\"TEST_PROVIDER_TEXT\"} | MISSING_REQUIRED_FIELD | action",
+                "{\"action\":3} | INVALID_FIELD_TYPE | action",
+                "{\"action\":\"OUT_OF_SCOPE\",\"action\":\"OUT_OF_SCOPE\"} | INVALID_JSON | null",
+                "{\"action\":\"OUT_OF_SCOPE\"} {} | INVALID_JSON | null",
+                "{\"action\":\"TEST_PROVIDER_TEXT\"} | UNKNOWN_ACTION | action"
+            })
+    void logsRoutingRejectionWithoutExposingModelText(
+            String invalidRoutingJson, String rejectionReason, String fieldName) {
+        streamResponses(new ChatResponse(List.of(new Generation(new AssistantMessage(invalidRoutingJson)))));
+        var observedExecution = spy(execution);
+        var adapterLogger = (Logger) LoggerFactory.getLogger(SpringAiAdvisorModelAdapter.class);
+        var diagnosticLogs = new ListAppender<ILoggingEvent>();
+        diagnosticLogs.start();
+        adapterLogger.addAppender(diagnosticLogs);
+
+        try {
+            assertThatThrownBy(() -> adapter.classify(observedExecution, List.of()))
+                    .isInstanceOfSatisfying(AiAssistantException.class, failure -> assertThat(failure.getErrorCode())
+                            .isEqualTo(ErrorCode.AI_SERVICE_UNAVAILABLE));
+        } finally {
+            adapterLogger.detachAppender(diagnosticLogs);
+            diagnosticLogs.stop();
+        }
+        assertThat(diagnosticLogs.list)
+                .filteredOn(event -> event.getLevel() == Level.WARN)
+                .singleElement()
+                .satisfies(event -> {
+                    assertThat(event.getFormattedMessage())
+                            .contains(
+                                    "requestId=" + execution.getRequestId(),
+                                    "model=" + properties.getRoutingModel(),
+                                    "reason=" + rejectionReason,
+                                    "field=" + fieldName)
+                            .doesNotContain(invalidRoutingJson, "TEST_PROVIDER_TEXT");
+                    assertThat(event.getThrowableProxy()).isNull();
+                });
+        verify(observedExecution).finishIntentClassification(false);
+        assertThat(previewFrames).isEmpty();
+        verifyNoInteractions(tools);
+    }
+
+    @ParameterizedTest
+    @EnumSource(AdvisorChatAction.class)
+    void routesUsingTheActionWhenItsOptionalTextIsMissing(AdvisorChatAction action) {
+        streamResponses(textResponse(
+                """
+                {"action":"%s","unrelatedField":true}
+                """.formatted(action)));
+
+        var decision = adapter.classify(execution, List.of());
+
+        assertThat(decision)
+                .isEqualTo(
+                        switch (action) {
+                            case RUN_AGENT -> new ChatRoutingDecision(action, execution.getQuestion(), null, null);
+                            case RAG_ONLY -> new ChatRoutingDecision(action, null, execution.getQuestion(), null);
+                            case HYBRID -> new ChatRoutingDecision(
+                                    action, execution.getQuestion(), execution.getQuestion(), null);
+                            case ASK_CLARIFICATION -> new ChatRoutingDecision(
+                                    action,
+                                    null,
+                                    null,
+                                    "Tôi chưa rõ ý định của bạn, bạn có thể đặt câu hỏi rõ hơn cho tôi được không ?");
+                            case OUT_OF_SCOPE -> new ChatRoutingDecision(action, null, null, null);
+                        });
+    }
+
+    @Test
+    void hybridSuppliesPassagesToAgentAndExecutesItsSelectedExamTool() {
+        var passages = List.of(new KnowledgePassage("K21", 21L, "Quy chế", null, null, "Làm tròn điểm tổng kết."));
+        when(tools.solveExamScore(execution, new BigDecimal("8"), new BigDecimal("9"), "A+", true))
+                .thenReturn(MinimumExamScoreResponse.builder()
+                        .status(MinimumExamScoreStatus.SOLVED)
+                        .build());
+        streamResponses(
+                textResponse(
+                        """
+                        {"action":"HYBRID","taskSummary":"Tính điểm thi tối thiểu để đạt A+","searchQuery":"Quy chế làm tròn điểm tổng kết"}
+                        """),
+                responseWithTool(
+                        "exam",
+                        "solveExamScore",
+                        "{\"componentScore1\":8,\"componentScore2\":9,\"targetGradeLetter\":\"A+\",\"resetInputs\":true}"),
+                textResponse("Điểm tổng kết được làm tròn theo quy chế. [K21]"));
+
+        var routing = adapter.classify(execution, List.of());
+        assertThat(routing)
+                .isEqualTo(new ChatRoutingDecision(
+                        AdvisorChatAction.HYBRID,
+                        "Tính điểm thi tối thiểu để đạt A+",
+                        "Quy chế làm tròn điểm tổng kết",
+                        null));
+        assertThat(adapter.answerWithToolsAndKnowledge(execution, List.of(), routing.taskSummary(), passages))
+                .isEqualTo("Điểm tổng kết được làm tròn theo quy chế. [K21]");
+        verify(tools).solveExamScore(execution, new BigDecimal("8"), new BigDecimal("9"), "A+", true);
+        verifyNoMoreInteractions(tools);
+
+        var prompts = ArgumentCaptor.forClass(Prompt.class);
+        verify(model, times(3)).stream(prompts.capture());
+        var initialAgentPrompt = prompts.getAllValues().get(1);
+        var context = JsonMapper.builder()
+                .build()
+                .readTree(initialAgentPrompt.getUserMessage().getText());
+        assertThat(context.at("/knowledgePassages/0/referenceCode").asString()).isEqualTo("K21");
+        assertThat(context.path("taskSummary").asString()).isEqualTo(routing.taskSummary());
+        assertThat(eventNames).containsSubsequence("tool.started", "tool.completed");
+    }
+
+    @Test
+    void acceptsLongTaskSummaryWithARecognizedAction() {
+        String longSummary = ("Tính GPA tích lũy. ".repeat(50)).stripTrailing();
+        streamResponses(textResponse("""
+                {"action":"RUN_AGENT","taskSummary":"%s"}
+                """
+                .formatted(longSummary)));
+
+        var decision = adapter.classify(execution, List.of());
+
+        assertThat(longSummary).hasSizeGreaterThan(800);
+        assertThat(decision).isEqualTo(new ChatRoutingDecision(AdvisorChatAction.RUN_AGENT, longSummary, null, null));
+    }
+
+    @Test
+    void routesFromTheOriginalQuestionWhenTheSummaryAddsScoresFromExamples() {
+        streamResponses(
+                textResponse(
+                        """
+                {"action":"RUN_AGENT","taskSummary":"Calculate the exam score with TP1=8 and TP2=9."}
+                """));
+        var history = List.of(new ConversationExchange("Tôi cần lên kế hoạch GPA kỳ này.", "Bạn muốn đạt GPA 3,2."));
+
+        var decision = adapter.classify(execution, history);
+
+        assertThat(decision)
+                .isEqualTo(new ChatRoutingDecision(AdvisorChatAction.RUN_AGENT, execution.getQuestion(), null, null));
+    }
+
+    @ParameterizedTest
+    @CsvSource(
+            delimiter = '|',
+            value = {
+                "Bạn cần gì? (Ví dụ về GPA?) | Bạn cần gì? (Ví dụ về GPA?)",
+                "<b>Bạn muốn hỏi phần nào?</b> | Tôi chưa rõ ý định của bạn, bạn có thể đặt câu hỏi rõ hơn cho tôi được không ?"
+            })
+    void keepsClarificationUsableWithoutRejectingTheAction(String modelQuestion, String expectedQuestion) {
+        streamResponses(textResponse(
+                """
+                {"action":"ASK_CLARIFICATION","clarifyingQuestion":"%s"}
+                """
+                        .formatted(modelQuestion)));
+
+        var decision = adapter.classify(execution, List.of());
+
+        assertThat(decision.clarifyingQuestion()).isEqualTo(expectedQuestion);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"Bạn có biết Messi không?", "“Bạn có biết… Messi không?”"})
+    void usesDefaultClarificationWhenTheModelRepeatsTheUserQuestion(String modelQuestion) {
+        var observedExecution = spy(execution);
+        doReturn("bạn có biết messi không").when(observedExecution).getQuestion();
+        streamResponses(textResponse(
+                """
+                {"action":"ASK_CLARIFICATION","clarifyingQuestion":"%s"}
+                """
+                        .formatted(modelQuestion)));
+
+        var decision = adapter.classify(observedExecution, List.of());
+
+        assertThat(decision.action()).isEqualTo(AdvisorChatAction.ASK_CLARIFICATION);
+        assertThat(decision.clarifyingQuestion())
+                .isEqualTo("Tôi chưa rõ ý định của bạn, bạn có thể đặt câu hỏi rõ hơn cho tôi được không ?");
+    }
+
+    @Test
+    void usesValidRoutingJsonWithoutExecutingToolCallsFromTheClassifier() {
+        var classifierOutput = AssistantMessage.builder()
+                .content("{\"action\":\"OUT_OF_SCOPE\"}")
+                .toolCalls(List.of(new AssistantMessage.ToolCall("call", "function", "getAcademicProfile", "{}")))
+                .build();
+        streamResponses(new ChatResponse(List.of(new Generation(classifierOutput))));
+
+        var decision = adapter.classify(execution, List.of());
+
+        assertThat(decision.action()).isEqualTo(AdvisorChatAction.OUT_OF_SCOPE);
+        verifyNoInteractions(tools);
+    }
+
+    @Test
+    void knowledgeAnswerReceivesOnlyRetrievedPassagesAndOffersNoTools() {
+        streamResponses(new ChatResponse(List.of(new Generation(new AssistantMessage("Theo quy chế [K21].")))));
+        var passages = List.of(new KnowledgePassage("K21", 21L, "Quy chế", null, null, "Cách tính GPA"));
+
+        assertThat(adapter.answerFromKnowledge(execution, "Cách tính GPA tích lũy", passages))
+                .isEqualTo("Theo quy chế [K21].");
+
+        var prompt = ArgumentCaptor.forClass(Prompt.class);
+        verify(model).stream(prompt.capture());
+        var options = (OllamaChatOptions) prompt.getValue().getOptions();
+        assertThat(options.getModel()).isEqualTo(execution.getChatModel());
+        assertThat(options.getToolCallbacks()).isEmpty();
+        assertThat(options.getFormat()).isNull();
+        assertThat(prompt.getValue().getUserMessage().getText()).contains("K21", "Cách tính GPA tích lũy");
+        assertThat(previewFrames).isEmpty();
+        verifyNoInteractions(tools);
+    }
+
+    @Test
     void chatUsesTheSelectedModelAndThinkingAndPreservesTheConfiguredContextWindow() {
         streamResponses(finalResponse());
 
-        adapter.answer(execution, List.of());
+        adapter.answer(execution, List.of(), TASK_SUMMARY);
 
         var prompts = ArgumentCaptor.forClass(Prompt.class);
         verify(model).stream(prompts.capture());
@@ -171,7 +442,7 @@ class SpringAiAdvisorModelAdapterTest {
         String answerText = "Theo quy chế [K21], cần đăng ký học lại.";
         streamResponses(new ChatResponse(List.of(new Generation(new AssistantMessage(answerText)))));
 
-        assertThat(adapter.answer(execution, List.of())).isEqualTo(answerText);
+        assertThat(adapter.answer(execution, List.of(), TASK_SUMMARY)).isEqualTo(answerText);
 
         var prompts = ArgumentCaptor.forClass(Prompt.class);
         verify(model).stream(prompts.capture());
@@ -190,7 +461,7 @@ class SpringAiAdvisorModelAdapterTest {
     void nonOllamaOptionsAreRejectedBeforeCallingTheModel() {
         when(model.getOptions()).thenReturn(ChatOptions.builder().build());
 
-        assertThatThrownBy(() -> adapter.answer(execution, List.of()))
+        assertThatThrownBy(() -> adapter.answer(execution, List.of(), TASK_SUMMARY))
                 .isInstanceOf(AiAssistantConfigurationException.class)
                 .hasMessageContaining("OllamaChatOptions");
 
@@ -203,7 +474,7 @@ class SpringAiAdvisorModelAdapterTest {
     void missingModelResponseBecomesAnAiServiceErrorWithoutExecutingTools() {
         streamResponses((ChatResponse) null);
 
-        assertThatThrownBy(() -> adapter.answer(execution, List.of()))
+        assertThatThrownBy(() -> adapter.answer(execution, List.of(), TASK_SUMMARY))
                 .isInstanceOfSatisfying(AiAssistantException.class, exception -> assertThat(exception.getErrorCode())
                         .isEqualTo(ErrorCode.AI_SERVICE_UNAVAILABLE));
         verifyNoInteractions(tools);
@@ -218,7 +489,7 @@ class SpringAiAdvisorModelAdapterTest {
         var observedExecution = spy(execution);
         streamResponses(responseWithTool("k1", "searchAcademicKnowledge", null), finalResponse());
 
-        assertThat(adapter.answer(observedExecution, List.of())).isEqualTo("Đã tra cứu.");
+        assertThat(adapter.answer(observedExecution, List.of(), TASK_SUMMARY)).isEqualTo("Đã tra cứu.");
 
         verifyNoInteractions(tools);
         verify(observedExecution, never()).recordToolCallStarted(anyString());
@@ -240,7 +511,7 @@ class SpringAiAdvisorModelAdapterTest {
     void missingToolCallIdUsesTheSameGeneratedTraceIdForStartedAndCompletedEvents(String providerToolCallId) {
         streamResponses(responseWithTool(providerToolCallId, "getAcademicProfile", "{}"), finalResponse());
 
-        assertThat(adapter.answer(execution, List.of())).isEqualTo("Đã tra cứu.");
+        assertThat(adapter.answer(execution, List.of(), TASK_SUMMARY)).isEqualTo("Đã tra cứu.");
 
         verify(tools).getAcademicProfile(execution);
         assertThat(eventNames).containsExactly("tool.started", "tool.completed", "agent.synthesizing");
@@ -251,12 +522,23 @@ class SpringAiAdvisorModelAdapterTest {
     }
 
     @Test
-    void ollamaChatSendsTheAssistantToolCallAndResultTogetherOnTheNextRound() {
+    void ollamaUsesStructuredRoutingBeforeChatAndPreservesTheAssistantToolCallOnTheNextRound() {
         String ollamaUrl = "http://ollama.test";
         var requestBodies = new ArrayList<JsonNode>();
         var mapper = JsonMapper.builder().findAndAddModules().build();
+        String routerReply = mapper.writeValueAsString(Map.of("action", "RUN_AGENT", "taskSummary", TASK_SUMMARY));
         var modelReplies = new ArrayDeque<>(
                 List.of(
+                        mapper.writeValueAsString(Map.of(
+                                        "model",
+                                        properties.getRoutingModel(),
+                                        "done",
+                                        true,
+                                        "done_reason",
+                                        "stop",
+                                        "message",
+                                        Map.of("role", "assistant", "content", routerReply)))
+                                + "\n",
                         """
                 {"model":"qwen3:4b","done":false,"message":{"role":"assistant","content":"","thinking":"Phân tích "}}
                 {"model":"qwen3:4b","done":false,"message":{"role":"assistant","content":"","thinking":"hồ sơ."}}
@@ -291,16 +573,63 @@ class SpringAiAdvisorModelAdapterTest {
         var ollamaAdapter =
                 new SpringAiAdvisorModelAdapter(ollamaModel, tools, mapper, properties, modelCatalog, ragProperties);
 
-        assertThat(ollamaAdapter.answer(execution, List.of())).isEqualTo("Đã tra cứu.");
+        var routing = ollamaAdapter.classify(execution, List.of());
+        assertThat(routing.action()).isEqualTo(AdvisorChatAction.RUN_AGENT);
+        assertThat(ollamaAdapter.answer(execution, List.of(), routing.taskSummary()))
+                .isEqualTo("Đã tra cứu.");
         verify(tools).getAcademicProfile(execution);
-        assertThat(requestBodies).hasSize(2).allSatisfy(body -> {
-            assertThat(body.path("model").asString()).isEqualTo("qwen3:4b");
+        assertThat(requestBodies).hasSize(3).allSatisfy(body -> {
             assertThat(body.path("stream").asBoolean()).isTrue();
-            assertThat(body.path("think").asBoolean()).isTrue();
             assertThat(body.path("options").path("num_ctx").asInt()).isEqualTo(16384);
+        });
+        var routerRequest = requestBodies.getFirst();
+        assertThat(routerRequest.path("model").asString()).isEqualTo(properties.getRoutingModel());
+        assertThat(routerRequest.path("think").asBoolean()).isFalse();
+        assertThat(routerRequest.path("tools").size()).isZero();
+        var routingBranches = routerRequest.path("format").path("oneOf");
+        var requiredFieldsByAction = Map.of(
+                "RUN_AGENT", Set.of("action", "taskSummary"),
+                "HYBRID", Set.of("action", "taskSummary", "searchQuery"),
+                "RAG_ONLY", Set.of("action", "searchQuery"),
+                "ASK_CLARIFICATION", Set.of("action", "clarifyingQuestion"),
+                "OUT_OF_SCOPE", Set.of("action"));
+        var maximumCharactersByField = Map.of("taskSummary", 800, "searchQuery", 2000, "clarifyingQuestion", 500);
+        assertThat(routingBranches.isArray()).isTrue();
+        assertThat(routingBranches.size()).isEqualTo(requiredFieldsByAction.size());
+        var actions = new HashSet<String>();
+        for (var branch : routingBranches) {
+            var actionEnum = branch.path("properties").path("action").path("enum");
+            assertThat(actionEnum.size()).isEqualTo(1);
+            String action = actionEnum.path(0).asString();
+            actions.add(action);
+            assertThat(branch.path("additionalProperties").asBoolean(true)).isFalse();
+            var requiredFields = new ArrayList<String>();
+            branch.path("required").forEach(field -> requiredFields.add(field.asString()));
+            assertThat(requiredFields).containsExactlyInAnyOrderElementsOf(requiredFieldsByAction.get(action));
+            assertThat(branch.path("properties").size()).isEqualTo(requiredFields.size());
+            for (String field : requiredFields) {
+                var fieldSchema = branch.path("properties").path(field);
+                assertThat(fieldSchema.path("type").asString()).isEqualTo("string");
+                if (maximumCharactersByField.containsKey(field))
+                    assertThat(fieldSchema.path("maxLength").asInt()).isEqualTo(maximumCharactersByField.get(field));
+            }
+        }
+        assertThat(actions).isEqualTo(requiredFieldsByAction.keySet());
+        assertThat(requestBodies.subList(1, 3)).allSatisfy(body -> {
+            assertThat(body.path("model").asString()).isEqualTo(execution.getChatModel());
+            assertThat(body.path("think").asBoolean()).isTrue();
             assertThat(body.path("format").isMissingNode()).isTrue();
         });
-        assertThat(requestBodies.getFirst().path("tools").size()).isPositive();
+        var firstAgentRequest = requestBodies.get(1);
+        assertThat(firstAgentRequest.path("tools").size()).isPositive();
+        assertThat(mapper.readTree(firstAgentRequest
+                                .path("messages")
+                                .path(1)
+                                .path("content")
+                                .asString())
+                        .path("taskSummary")
+                        .asString())
+                .isEqualTo(TASK_SUMMARY);
         var secondRoundMessages = requestBodies.getLast().path("messages");
         assertThat(secondRoundMessages
                         .path(2)
@@ -311,7 +640,7 @@ class SpringAiAdvisorModelAdapterTest {
                         .asString())
                 .isEqualTo("getAcademicProfile");
         var prompts = ArgumentCaptor.forClass(Prompt.class);
-        verify(ollamaModel, times(2)).stream(prompts.capture());
+        verify(ollamaModel, times(3)).stream(prompts.capture());
         // Spring AI giữ thinking trong metadata, OllamaApi chỉ gửi content và tool call của AssistantMessage.
         var assistantMetadata =
                 prompts.getAllValues().getLast().getInstructions().get(2).getMetadata();
@@ -324,7 +653,7 @@ class SpringAiAdvisorModelAdapterTest {
     void previewsVisibleModelTextBeforeTheOllamaStreamFinishes() throws Exception {
         var modelChunks = Sinks.many().unicast().<ChatResponse>onBackpressureBuffer();
         when(model.stream(any(Prompt.class))).thenReturn(modelChunks.asFlux());
-        var answer = CompletableFuture.supplyAsync(() -> adapter.answer(execution, List.of()));
+        var answer = CompletableFuture.supplyAsync(() -> adapter.answer(execution, List.of(), TASK_SUMMARY));
         try {
             modelChunks.emitNext(
                     new ChatResponse(List.of(new Generation(new AssistantMessage("Đang tra cứu ")))),
@@ -352,7 +681,7 @@ class SpringAiAdvisorModelAdapterTest {
                                 responseWithTool("p1", "getAcademicProfile", "{}")),
                         Flux.just(finalResponse()));
 
-        assertThat(adapter.answer(execution, List.of())).isEqualTo("Đã tra cứu.");
+        assertThat(adapter.answer(execution, List.of(), TASK_SUMMARY)).isEqualTo("Đã tra cứu.");
         verify(tools).getAcademicProfile(execution);
         assertThat(previewFrames)
                 .extracting(AdvisorEventResponse::data)
@@ -375,7 +704,7 @@ class SpringAiAdvisorModelAdapterTest {
         when(tools.searchAcademicKnowledge(execution, "Quy chế học lại?")).thenReturn(List.of());
 
         var history = List.of(new ConversationExchange("Quy chế học lại?", "Đây là quy chế học lại."));
-        var answer = adapter.answer(execution, history);
+        var answer = adapter.answer(execution, history, "Tra cứu quy chế cho yêu cầu đang hỏi.");
 
         assertThat(answer).isEqualTo("Đã tra cứu.");
         verify(tools).getAcademicProfile(execution);
@@ -409,7 +738,7 @@ class SpringAiAdvisorModelAdapterTest {
     @Test
     void modelCannotSupplyStudentIdentityAsProfileArguments() {
         streamResponses(responseWithTool("p1", "getAcademicProfile", "{\"studentId\":999}"), finalResponse());
-        adapter.answer(execution, List.of());
+        adapter.answer(execution, List.of(), TASK_SUMMARY);
         verifyNoInteractions(tools);
         assertThat(eventNames).isEmpty();
     }
@@ -428,7 +757,7 @@ class SpringAiAdvisorModelAdapterTest {
     void invalidKnowledgeArgumentsAreRejectedBeforeMethodBindingAndToolTrace(String arguments) {
         streamResponses(responseWithTool("k1", "searchAcademicKnowledge", arguments), finalResponse());
 
-        assertThat(adapter.answer(execution, List.of())).isEqualTo("Đã tra cứu.");
+        assertThat(adapter.answer(execution, List.of(), TASK_SUMMARY)).isEqualTo("Đã tra cứu.");
 
         verifyNoInteractions(tools);
         assertThat(eventNames).isEmpty();
@@ -439,7 +768,7 @@ class SpringAiAdvisorModelAdapterTest {
     void annotatedToolSchemasExposeOnlyBusinessArguments() {
         streamResponses(finalResponse());
 
-        adapter.answer(execution, List.of());
+        adapter.answer(execution, List.of(), TASK_SUMMARY);
 
         var prompts = ArgumentCaptor.forClass(Prompt.class);
         verify(model).stream(prompts.capture());
@@ -502,7 +831,7 @@ class SpringAiAdvisorModelAdapterTest {
                         "analyzeGraduationGoal",
                         "{\"electiveCourseReferences\":[\"S2\"],\"electiveSelectionConfirmed\":true,\"resetPlan\":false}"),
                 finalResponse());
-        adapter.answer(execution, List.of());
+        adapter.answer(execution, List.of(), TASK_SUMMARY);
         verify(tools).getAcademicProgress(execution);
         verify(tools).analyzeGraduationGoal(execution, List.of("S2"), true, false);
         assertThat(eventNames)
@@ -524,7 +853,7 @@ class SpringAiAdvisorModelAdapterTest {
             })
     void graduationToolRejectsForgedIdentityAndNonBooleanConfirmationBeforeExecution(String arguments) {
         streamResponses(responseWithTool("g1", "analyzeGraduationGoal", arguments), finalResponse());
-        adapter.answer(execution, List.of());
+        adapter.answer(execution, List.of(), TASK_SUMMARY);
         verifyNoInteractions(tools);
         assertThat(eventNames).isEmpty();
     }
@@ -550,7 +879,7 @@ class SpringAiAdvisorModelAdapterTest {
                         observedAt));
         streamResponses(responseWithTool("p1", "getAcademicProfile", "{}"), finalResponse());
 
-        adapter.answer(execution, List.of());
+        adapter.answer(execution, List.of(), TASK_SUMMARY);
 
         var prompts = ArgumentCaptor.forClass(Prompt.class);
         verify(model, times(2)).stream(prompts.capture());
@@ -577,7 +906,7 @@ class SpringAiAdvisorModelAdapterTest {
         when(tools.getAcademicProfile(execution)).thenThrow(new AiAssistantException(errorCode));
         streamResponses(responseWithTool("p1", "getAcademicProfile", "{}"));
 
-        assertThatThrownBy(() -> adapter.answer(execution, List.of()))
+        assertThatThrownBy(() -> adapter.answer(execution, List.of(), TASK_SUMMARY))
                 .isInstanceOfSatisfying(AiAssistantException.class, exception -> assertThat(exception.getErrorCode())
                         .isEqualTo(ErrorCode.UNAUTHENTICATED));
 
@@ -593,7 +922,7 @@ class SpringAiAdvisorModelAdapterTest {
                 .thenThrow(new AiAssistantException(ErrorCode.ENROLLMENT_DATA_INCOMPLETE));
         streamResponses(responseWithTool("p1", "getAcademicProfile", "{}"), finalResponse());
 
-        assertThat(adapter.answer(observedExecution, List.of())).isEqualTo("Đã tra cứu.");
+        assertThat(adapter.answer(observedExecution, List.of(), TASK_SUMMARY)).isEqualTo("Đã tra cứu.");
 
         var callOrder = inOrder(observedExecution, tools);
         callOrder.verify(observedExecution).recordToolCallStarted("getAcademicProfile");
@@ -616,7 +945,8 @@ class SpringAiAdvisorModelAdapterTest {
     @Test
     void unknownToolNeverExecutesAnyBusinessService() {
         streamResponses(responseWithTool("x1", "executeSql", "{}"));
-        assertThatThrownBy(() -> adapter.answer(execution, List.of())).isInstanceOf(AiAssistantException.class);
+        assertThatThrownBy(() -> adapter.answer(execution, List.of(), TASK_SUMMARY))
+                .isInstanceOf(AiAssistantException.class);
         verifyNoInteractions(tools);
     }
 
@@ -624,7 +954,7 @@ class SpringAiAdvisorModelAdapterTest {
     void repeatedCallsStopBeforeExceedingToolBudget() {
         var observedExecution = spy(execution);
         streamResponses(responseWithTool("p1", "getAcademicProfile", "{}"));
-        assertThatThrownBy(() -> adapter.answer(observedExecution, List.of()))
+        assertThatThrownBy(() -> adapter.answer(observedExecution, List.of(), TASK_SUMMARY))
                 .isInstanceOf(AdvisorExecutionStoppedException.class);
         verify(tools, times(2)).getAcademicProfile(observedExecution);
         verify(observedExecution, times(2)).recordToolCallStarted("getAcademicProfile");
@@ -639,7 +969,7 @@ class SpringAiAdvisorModelAdapterTest {
             execution.cancel("USER_REQUEST");
             return Flux.just(responseWithTool("p1", "getAcademicProfile", "{}"));
         });
-        assertThatThrownBy(() -> adapter.answer(execution, List.of()))
+        assertThatThrownBy(() -> adapter.answer(execution, List.of(), TASK_SUMMARY))
                 .isInstanceOf(AdvisorExecutionStoppedException.class);
         verifyNoInteractions(tools);
         assertThat(eventNames).containsExactly("agent.cancelled");
@@ -653,7 +983,7 @@ class SpringAiAdvisorModelAdapterTest {
             return null;
         });
 
-        assertThatThrownBy(() -> adapter.answer(execution, List.of()))
+        assertThatThrownBy(() -> adapter.answer(execution, List.of(), TASK_SUMMARY))
                 .isInstanceOf(AdvisorExecutionStoppedException.class);
 
         verify(model).stream(any(Prompt.class));
@@ -667,14 +997,14 @@ class SpringAiAdvisorModelAdapterTest {
                 .properties(Map.of("thinking", "PRIVATE_REASONING"))
                 .build();
         streamResponses(new ChatResponse(List.of(new Generation(finalMessage))));
-        assertThat(adapter.answer(execution, List.of())).isEqualTo("Xin chào");
+        assertThat(adapter.answer(execution, List.of(), TASK_SUMMARY)).isEqualTo("Xin chào");
     }
 
     @Test
     void lastModelCallDoesNotAdvertiseFurtherTools() {
         properties.setMaximumModelCalls(2);
         streamResponses(responseWithTool("p1", "getAcademicProfile", "{}"), finalResponse());
-        adapter.answer(execution, List.of());
+        adapter.answer(execution, List.of(), TASK_SUMMARY);
         var prompts = ArgumentCaptor.forClass(Prompt.class);
         verify(model, times(2)).stream(prompts.capture());
         assertThat(prompts.getAllValues()).allSatisfy(prompt -> {
@@ -799,7 +1129,7 @@ class SpringAiAdvisorModelAdapterTest {
             return Flux.just(response);
         });
 
-        assertThatThrownBy(() -> adapter.answer(observedExecution, List.of()))
+        assertThatThrownBy(() -> adapter.answer(observedExecution, List.of(), TASK_SUMMARY))
                 .isInstanceOf(AdvisorExecutionStoppedException.class);
 
         verify(observedExecution).recordModelUsage(new ModelUsage(20, 7, totalDuration, evalDuration));
@@ -811,7 +1141,8 @@ class SpringAiAdvisorModelAdapterTest {
         var failure = new IllegalStateException("Không gọi được model", new SocketTimeoutException());
         when(model.stream(any(Prompt.class))).thenThrow(failure);
 
-        assertThatThrownBy(() -> adapter.answer(observedExecution, List.of())).isSameAs(failure);
+        assertThatThrownBy(() -> adapter.answer(observedExecution, List.of(), TASK_SUMMARY))
+                .isSameAs(failure);
 
         verify(observedExecution).recordModelTimeout();
     }
@@ -824,7 +1155,7 @@ class SpringAiAdvisorModelAdapterTest {
     void rejectsABlankFinalAnswerWithoutCallingTheModelAgain() {
         streamResponses(new ChatResponse(List.of(new Generation(new AssistantMessage(" ")))));
 
-        assertThatThrownBy(() -> adapter.answer(execution, List.of()))
+        assertThatThrownBy(() -> adapter.answer(execution, List.of(), TASK_SUMMARY))
                 .isInstanceOfSatisfying(AiAssistantException.class, exception -> assertThat(exception.getErrorCode())
                         .isEqualTo(ErrorCode.AI_SERVICE_UNAVAILABLE));
         verify(model).stream(any(Prompt.class));
@@ -843,7 +1174,7 @@ class SpringAiAdvisorModelAdapterTest {
                 ],"resetConditions":false}
                 """),
                 finalResponse());
-        adapter.answer(execution, List.of());
+        adapter.answer(execution, List.of(), TASK_SUMMARY);
         @SuppressWarnings("unchecked")
         ArgumentCaptor<List<CourseGradeConditionRequest>> conditions = ArgumentCaptor.forClass(List.class);
         verify(tools).solveGpaGoal(eq(execution), conditions.capture(), eq(false));
@@ -865,7 +1196,7 @@ class SpringAiAdvisorModelAdapterTest {
             })
     void invalidGpaArgumentsNeverExecuteTheToolOrEmitAFakeStartedEvent(String arguments) {
         streamResponses(responseWithTool("g1", "solveGpaGoal", arguments), finalResponse());
-        adapter.answer(execution, List.of());
+        adapter.answer(execution, List.of(), TASK_SUMMARY);
         verifyNoInteractions(tools);
         assertThat(eventNames).isEmpty();
     }
@@ -882,7 +1213,7 @@ class SpringAiAdvisorModelAdapterTest {
                 responseWithTool("e2", "solveExamScore", "{\"componentScore2\":0,\"resetInputs\":false}"),
                 finalResponse());
 
-        adapter.answer(execution, List.of());
+        adapter.answer(execution, List.of(), TASK_SUMMARY);
 
         verify(tools)
                 .solveExamScore(eq(execution), eq(new BigDecimal("8")), eq(new BigDecimal("7.25")), isNull(), eq(true));
@@ -908,7 +1239,7 @@ class SpringAiAdvisorModelAdapterTest {
                 """),
                 finalResponse());
 
-        adapter.answer(execution, List.of());
+        adapter.answer(execution, List.of(), TASK_SUMMARY);
 
         verify(tools)
                 .analyzePrerequisiteImpact(
@@ -928,7 +1259,7 @@ class SpringAiAdvisorModelAdapterTest {
             })
     void invalidExamArgumentsDoNotInvokeTheToolOrEmitAnExecutionTrace(String arguments) {
         streamResponses(responseWithTool("e1", "solveExamScore", arguments), finalResponse());
-        adapter.answer(execution, List.of());
+        adapter.answer(execution, List.of(), TASK_SUMMARY);
         verifyNoInteractions(tools);
         assertThat(eventNames).isEmpty();
     }
@@ -944,7 +1275,7 @@ class SpringAiAdvisorModelAdapterTest {
             })
     void invalidPrerequisiteArgumentsDoNotInvokeTheToolOrEmitAnExecutionTrace(String arguments) {
         streamResponses(responseWithTool("p1", "analyzePrerequisiteImpact", arguments), finalResponse());
-        adapter.answer(execution, List.of());
+        adapter.answer(execution, List.of(), TASK_SUMMARY);
         verifyNoInteractions(tools);
         assertThat(eventNames).isEmpty();
     }
@@ -996,7 +1327,7 @@ class SpringAiAdvisorModelAdapterTest {
                 responseWithTool("e1", "solveExamScore", "{\"componentScore2\":8,\"resetInputs\":false}"),
                 finalResponse());
 
-        adapter.answer(execution, List.of());
+        adapter.answer(execution, List.of(), TASK_SUMMARY);
 
         var prompts = ArgumentCaptor.forClass(Prompt.class);
         verify(model, times(2)).stream(prompts.capture());

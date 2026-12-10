@@ -97,6 +97,16 @@ class AiConfigurationTest {
     }
 
     @Test
+    void overlapMustLeaveRoomForNewTokens() {
+        var properties = new AiRagProperties();
+        properties.setChunkOverlap(0);
+        assertThat(properties.isChunkOverlapValid()).isTrue();
+
+        properties.setChunkOverlap(properties.getChunkSize());
+        assertThat(properties.isChunkOverlapValid()).isFalse();
+    }
+
+    @Test
     void applicationYamlBindsValidAiSettingsWithoutStartingApplicationContext() throws Exception {
         var environment = new MockEnvironment();
         for (var source :
@@ -111,6 +121,8 @@ class AiConfigurationTest {
                 .orElseThrow(
                         () -> new IllegalStateException("Không bind được cấu hình eduhub.ai.rag từ application.yaml"));
         assertThat(properties.getMemoryExchangeLimit()).isEqualTo(7);
+        assertThat(properties.getChunkSize()).isEqualTo(800);
+        assertThat(properties.getChunkOverlap()).isEqualTo(100);
         assertThat(properties.getFallbackMessage()).isNotBlank();
         assertThat(properties.getEmbeddingModel()).isEqualTo("bge-m3");
         assertThat(properties.getEmbeddingDimensions()).isEqualTo(1024);
@@ -119,15 +131,25 @@ class AiConfigurationTest {
         var advisor = Binder.get(environment)
                 .bind("eduhub.ai.advisor", AiAdvisorProperties.class)
                 .orElseThrow(() -> new IllegalStateException("Không bind được cấu hình eduhub.ai.advisor"));
-        assertThat(advisor.requireSystemPrompt()).isNotBlank();
-        assertThat(advisor.getDefaultChatModel()).isEqualTo("qwen3:8b");
+        assertThat(advisor.requireSystemPrompt()).contains("Vietnamese with diacritics");
+        assertThat(advisor.getDefaultChatModel())
+                .isEqualTo("qwen3.5:4b")
+                .isEqualTo(new AiAdvisorProperties().getDefaultChatModel());
+        assertThat(advisor.getRoutingModel()).isEqualTo("lfm3:1.7b");
         assertThat(advisor.isThinkDefault()).isFalse();
         assertThat(advisor.getExecutionTimeout()).isEqualTo(Duration.ofSeconds(899));
-        assertThat(environment.getProperty("spring.ai.ollama.chat.model")).isEqualTo("qwen3:8b");
+        assertThat(environment.getProperty("spring.ai.ollama.chat.model")).isEqualTo(advisor.getDefaultChatModel());
         assertThat(advisor.requireSimulationCommentPrompt()).contains("What-If Simulator");
         try (var validatorFactory = Validation.buildDefaultValidatorFactory()) {
             assertThat(validatorFactory.getValidator().validate(properties)).isEmpty();
             assertThat(validatorFactory.getValidator().validate(advisor)).isEmpty();
         }
+
+        environment.setProperty("OLLAMA_ROUTING_MODEL", "qwen3:4b");
+        var advisorWithRoutingOverride = Binder.get(environment)
+                .bind("eduhub.ai.advisor", AiAdvisorProperties.class)
+                .orElseThrow(() -> new IllegalStateException("Không bind được model phân loại từ biến môi trường"));
+        assertThat(advisorWithRoutingOverride.getRoutingModel()).isEqualTo("qwen3:4b");
+        assertThat(advisorWithRoutingOverride.getDefaultChatModel()).isEqualTo(advisor.getDefaultChatModel());
     }
 }

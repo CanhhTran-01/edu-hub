@@ -27,6 +27,8 @@ import java.math.BigDecimal;
 import java.time.*;
 import java.util.*;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.ArgumentCaptor;
 import org.springframework.security.oauth2.jwt.Jwt;
 
@@ -190,6 +192,44 @@ class AdvisorToolServiceTest {
         verifyNoInteractions(academic, simulation, prerequisites);
     }
 
+    @ParameterizedTest
+    @CsvSource({"A, A+", "A+, A", "B, B+", "B+, B", "C, C+", "C+, C", "D, D+", "D+, D", "F, D"})
+    void explicitExamTargetTakesPriorityOverTheModelsToolArgument(String requestedGrade, String modelGrade) {
+        var execution =
+                examExecution("TP1 là 8.00, TP2 là 8.00, cần thi bao nhiêu điểm để đạt " + requestedGrade + "?");
+        var componentScore = new BigDecimal("8.00");
+        when(examScores.solveMinimumExamScore(any())).thenReturn(previousExam());
+
+        service.solveExamScore(execution, componentScore, componentScore, modelGrade, true);
+
+        verify(examScores)
+                .solveMinimumExamScore(new MinimumExamScoreRequest(componentScore, componentScore, requestedGrade));
+    }
+
+    @Test
+    void explicitFollowUpTargetReplacesPreviousTargetAndKeepsPreviousScores() {
+        var execution = examExecution("Vậy nếu muốn `d +` thì sao?");
+        var previous = previousExam();
+        when(examScores.solveMinimumExamScore(any())).thenReturn(previous);
+
+        service.solveExamScore(execution, null, null, null, false);
+
+        verify(examScores)
+                .solveMinimumExamScore(
+                        new MinimumExamScoreRequest(previous.componentScore1(), previous.componentScore2(), "D+"));
+    }
+
+    @Test
+    void comparisonDoesNotForceTheFirstMentionedGradeAsTheOnlyTarget() {
+        var execution = examExecution("Với TP1 và TP2 đều là 8, so sánh điểm thi để đạt C và C+.");
+        var componentScore = new BigDecimal("8");
+        when(examScores.solveMinimumExamScore(any())).thenReturn(previousExam());
+
+        service.solveExamScore(execution, componentScore, componentScore, null, true);
+
+        verify(examScores).solveMinimumExamScore(new MinimumExamScoreRequest(componentScore, componentScore, null));
+    }
+
     @Test
     void newScoresDoNotCarryAnOldTargetAndResetDoesNotCarryMissingScores() {
         when(examScores.solveMinimumExamScore(any())).thenReturn(previousExam());
@@ -246,11 +286,15 @@ class AdvisorToolServiceTest {
     }
 
     private AdvisorChatExecution examExecution() {
+        return examExecution("TP1 là 0 thì sao?");
+    }
+
+    private AdvisorChatExecution examExecution(String question) {
         return new AdvisorChatExecution(
                 UUID.randomUUID(),
                 7L,
                 principal,
-                "TP1 là 0 thì sao?",
+                question,
                 new ChatHistoryService.ConversationContext(3L, 11L, List.of(), null, null, previousExam()),
                 "qwen3:8b",
                 false,
