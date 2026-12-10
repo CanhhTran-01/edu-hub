@@ -55,6 +55,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.core.task.AsyncTaskExecutor;
@@ -152,14 +153,22 @@ class AiAdvisorChatServiceTest {
         VALIDATOR_FACTORY.close();
     }
 
-    @Test
-    void passesTheRoutingSummaryToAgentOnlyAfterClassification() {
+    @ParameterizedTest
+    @ValueSource(
+            strings = {
+                "Tìm phương án đạt mục tiêu GPA học kỳ theo hồ sơ của tôi.",
+                "Hãy phân tích tiên quyết của các môn trong kỳ này. Với từng môn, "
+                        + "cho tôi biết môn tiên quyết là gì và nếu trượt thì ảnh hưởng môn nào tiếp theo."
+            })
+    void passesTheRoutingSummaryToAgentOnlyAfterClassification(String question) {
+        var request = request();
+        request.setMessage(question);
         when(model.answer(any(), anyList(), anyString())).thenAnswer(invocation -> {
             assertThat(intentClassifiedNotices)
                     .containsExactly(Map.of("displayMessage", "Đã xác định yêu cầu. Tiến hành xử lý tác vụ..."));
             return "Xin chào";
         });
-        var execution = start(request());
+        var execution = start(request);
         workers.removeFirst().run();
 
         var processingOrder = inOrder(model);
