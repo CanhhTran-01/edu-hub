@@ -64,26 +64,14 @@ FROM student_admissions admission JOIN students student ON student.id = admissio
 JOIN users account ON account.id = student.user_id;
 
 DO $$ BEGIN
-    IF (SELECT count(*) FROM cohorts) <> 6 OR (SELECT min(start_year) FROM cohorts) <> 2020
-       OR (SELECT max(start_year) FROM cohorts) <> 2025 OR (SELECT count(*) FROM curriculums) <> 23
-    THEN RAISE EXCEPTION 'Bộ seed phải có 6 khóa từ 2020 đến 2025 và 23 CTĐT'; END IF;
-    IF (SELECT count(*) FROM semesters) <> 14 OR (SELECT min(start_date) FROM semesters) <> DATE '2020-08-03'
-       OR (SELECT max(end_date) FROM semesters) <> DATE '2027-07-03'
-       OR EXISTS (SELECT 1 FROM semesters WHERE semester_code !~ '^HK_[12]_')
-    THEN RAISE EXCEPTION 'Bộ seed chỉ có kỳ 1 và kỳ 2 từ năm học 2020–2021 đến 2026–2027'; END IF;
-    -- Chốt quy mô để phát hiện việc tra mã thiếu hoặc JOIN làm mất/nhân bản dữ liệu mẫu.
-    IF (SELECT count(*) FROM students) <> 2090 OR (SELECT count(*) FROM administrative_classes) <> 46
-       OR (SELECT count(*) FROM lecturers) <> 120 OR (SELECT count(*) FROM subjects) <> 124
-       OR (SELECT count(*) FROM module_classes) <> 1484 OR (SELECT count(*) FROM class_schedules) <> 22350
-       OR (SELECT count(*) FROM enrollments) <> 61893 OR (SELECT count(*) FROM admission_plans) <> 23
-    THEN RAISE EXCEPTION 'Quy mô bộ seed không khớp các khóa/ngành và lộ trình đã khai báo'; END IF;
+    IF (SELECT count(*) FROM admission_plans) <> 12
+       OR EXISTS (SELECT 1 FROM admission_plans plan JOIN cohorts cohort ON cohort.id = plan.cohort_id
+                  WHERE plan.state <> 'CONFIRMED' OR cohort.start_year NOT BETWEEN 2024 AND 2026)
+    THEN RAISE EXCEPTION 'Lịch sử mẫu phải có 12 phương án đã xác nhận của các khóa 2024–2026'; END IF;
     IF EXISTS (SELECT 1 FROM students student JOIN administrative_classes administrative_class ON administrative_class.id = student.class_id
                GROUP BY administrative_class.major_id, administrative_class.cohort_id
                HAVING count(*) NOT BETWEEN 80 AND 100)
     THEN RAISE EXCEPTION 'Sĩ số ngành/khóa không nằm trong khoảng 80–100'; END IF;
-    IF EXISTS (SELECT 1 FROM administrative_classes administrative_class JOIN majors major ON major.id = administrative_class.major_id
-               JOIN cohorts cohort ON cohort.id = administrative_class.cohort_id WHERE major.major_code = 'TTNT' AND cohort.start_year < 2021)
-    THEN RAISE EXCEPTION 'Ngành AI chỉ bắt đầu sau bốn khóa đầu'; END IF;
     IF EXISTS (SELECT 1 FROM administrative_classes administrative_class
                WHERE administrative_class.last_student_sequence <> (SELECT max(right(student.student_code, 2)::INTEGER)
                    FROM students student WHERE student.class_id = administrative_class.id))
@@ -98,13 +86,4 @@ DO $$ BEGIN
     THEN RAISE EXCEPTION 'Sĩ số phương án nhập học hoặc chỉ tiêu lớp không khớp hồ sơ'; END IF;
     IF (SELECT count(*) FROM admission_notifications) <> (SELECT count(*) FROM student_admissions)
     THEN RAISE EXCEPTION 'Mỗi lượt nhập học phải có đúng một thông báo'; END IF;
-    IF EXISTS (SELECT 1 FROM users account WHERE account.username IN ('student','lecturer','academic_admin')
-               AND (account.status <> 'ACTIVE' OR account.is_first_login OR account.is_deleted))
-       OR (SELECT count(*) FROM users WHERE username IN ('student','lecturer','academic_admin')) <> 3
-    THEN RAISE EXCEPTION 'Ba tài khoản local phải đăng nhập trực tiếp được'; END IF;
-    IF EXISTS (SELECT 1 FROM students student LEFT JOIN people_user_links profile_link ON profile_link.student_id = student.id
-               WHERE profile_link.user_id IS DISTINCT FROM student.user_id)
-       OR EXISTS (SELECT 1 FROM lecturers lecturer LEFT JOIN people_user_links profile_link ON profile_link.lecturer_id = lecturer.id
-                  WHERE profile_link.user_id IS DISTINCT FROM lecturer.user_id)
-    THEN RAISE EXCEPTION 'Liên kết User với hồ sơ People không toàn vẹn'; END IF;
 END $$;

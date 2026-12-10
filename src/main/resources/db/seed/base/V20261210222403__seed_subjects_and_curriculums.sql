@@ -146,7 +146,7 @@ FROM (VALUES
     ('CS107', 'CS103'),
     ('PRJ101', 'CS103'),
     ('PRJ101', 'CS104'),
-    ('IT201', 'CS102'),
+('IT201', 'CS102'),
     ('IT203', 'CS102'),
     ('IT301', 'CS104'),
     ('IT302', 'CS108'),
@@ -190,3 +190,264 @@ INSERT INTO subject_prerequisites (subject_id, prerequisite_subject_id, is_delet
 SELECT subject.id, prerequisite.id, TRUE, 'demo-seed', 'demo-seed'
 FROM subjects subject CROSS JOIN subjects prerequisite
 WHERE subject.subject_code = 'SEM101' AND prerequisite.subject_code = 'CS101';
+
+INSERT INTO subjects (subject_code, subject_name, credits, total_teaching_periods, status,
+                      created_at, updated_at, created_by, updated_by)
+SELECT subject_code, subject_name, credits, teaching_periods, 'ACTIVE',
+       TIMESTAMP '2024-03-01 00:00:00', TIMESTAMP '2024-03-01 00:00:00', 'demo-seed', 'demo-seed'
+FROM (VALUES
+    ('IT811', 'Bảo trì phần mềm', 2, 30),
+    ('IT901', 'Kỹ nghệ phần mềm thực nghiệm', 2, 30),
+    ('IT902', 'Vận hành sản phẩm số', 2, 30),
+    ('IT903', 'Bảo đảm chất lượng dịch vụ', 2, 30),
+    ('IT904', 'Phương pháp nghiên cứu công nghệ thông tin', 2, 30),
+    ('AI811', 'Giám sát hệ thống học máy', 2, 30),
+    ('AI901', 'Thẩm định hệ thống trí tuệ nhân tạo', 2, 30),
+    ('AI902', 'Thiết kế thí nghiệm học máy', 2, 30),
+    ('AI903', 'Kỹ thuật vận hành dữ liệu', 2, 30),
+    ('AI904', 'Phương pháp nghiên cứu trí tuệ nhân tạo', 2, 30)
+) AS advanced_subjects(subject_code, subject_name, credits, teaching_periods);
+
+INSERT INTO majors (major_code, major_name, faculty_id, status, created_at, updated_at, created_by, updated_by)
+SELECT major_code, major_name, faculty.id, 'ACTIVE', faculty.created_at, faculty.updated_at, 'demo-seed', 'demo-seed'
+FROM (VALUES ('CNTT', 'Công nghệ thông tin'), ('ATTT', 'An toàn thông tin'),
+             ('DTVT', 'Điện tử viễn thông'), ('TTNT', 'Trí tuệ nhân tạo')) AS demo_majors(major_code, major_name)
+JOIN faculties faculty ON faculty.faculty_code = demo_majors.major_code;
+
+CREATE TEMP TABLE demo_curriculum_path (
+    major_code TEXT NOT NULL, subject_code TEXT NOT NULL, recommend_semester INTEGER NOT NULL,
+    PRIMARY KEY (major_code, subject_code)
+) ON COMMIT DROP;
+INSERT INTO demo_curriculum_path VALUES
+    ('CNTT', 'MATH103', 1),
+    ('CNTT', 'MATH104', 1),
+    ('CNTT', 'CS101', 1),
+    ('CNTT', 'GEN101', 1),
+    ('CNTT', 'GEN102', 1),
+    ('CNTT', 'MATH101', 2),
+    ('CNTT', 'MATH102', 2),
+    ('CNTT', 'CS102', 2),
+    ('CNTT', 'GEN103', 2),
+    ('CNTT', 'IT101', 2),
+    ('CNTT', 'CS103', 3),
+    ('CNTT', 'CS104', 3),
+    ('CNTT', 'CS108', 3),
+    ('CNTT', 'IT202', 3),
+    ('CNTT', 'IT201', 3),
+    ('CNTT', 'CS105', 4),
+    ('CNTT', 'CS106', 4),
+    ('CNTT', 'CS107', 4),
+    ('CNTT', 'IT203', 4),
+    ('CNTT', 'IT204', 4),
+    ('CNTT', 'CS109', 5),
+    ('CNTT', 'CS111', 5),
+    ('CNTT', 'IT301', 5),
+    ('CNTT', 'IT302', 5),
+    ('CNTT', 'PRJ101', 5),
+    ('CNTT', 'CS112', 6),
+    ('CNTT', 'CS113', 6),
+    ('CNTT', 'CS114', 6),
+    ('CNTT', 'IT303', 6),
+    ('CNTT', 'IT304', 6),
+    ('CNTT', 'IT401', 7),
+    ('CNTT', 'IT402', 7),
+    ('CNTT', 'IT403', 7),
+    ('CNTT', 'IT404', 7),
+    ('CNTT', 'IT405', 7),
+    ('CNTT', 'IT406', 8),
+    ('CNTT', 'IT407', 8),
+    ('CNTT', 'IT408', 8),
+    ('CNTT', 'IT409', 8),
+    ('CNTT', 'IT811', 8),
+    ('CNTT', 'IT901', 9),
+    ('CNTT', 'IT902', 9),
+    ('CNTT', 'IT903', 9),
+    ('CNTT', 'IT904', 9),
+    ('CNTT', 'IT410', 9),
+    ('ATTT', 'MATH103', 1),
+    ('ATTT', 'MATH104', 1),
+    ('ATTT', 'CS101', 1),
+    ('ATTT', 'GEN101', 1),
+    ('ATTT', 'GEN102', 1),
+    ('ATTT', 'MATH101', 2),
+    ('ATTT', 'MATH102', 2),
+    ('ATTT', 'CS102', 2),
+    ('ATTT', 'GEN103', 2),
+    ('ATTT', 'SEC101', 2),
+    ('ATTT', 'CS103', 3),
+    ('ATTT', 'CS104', 3),
+    ('ATTT', 'CS108', 3),
+    ('ATTT', 'CS111', 3),
+    ('ATTT', 'SEC201', 3),
+    ('ATTT', 'CS107', 4),
+    ('ATTT', 'SEC202', 4),
+    ('ATTT', 'SEC203', 4),
+    ('ATTT', 'SEC204', 4),
+    ('ATTT', 'SEC205', 4),
+    ('ATTT', 'SEC301', 5),
+    ('ATTT', 'SEC302', 5),
+    ('ATTT', 'SEC303', 5),
+    ('ATTT', 'SEC304', 5),
+    ('ATTT', 'SEC305', 5),
+    ('ATTT', 'SEC306', 6),
+    ('ATTT', 'SEC307', 6),
+    ('ATTT', 'SEC308', 6),
+    ('ATTT', 'SEC309', 6),
+    ('ATTT', 'SEC310', 6),
+    ('ATTT', 'SEC401', 7),
+    ('ATTT', 'SEC402', 7),
+    ('ATTT', 'SEC403', 7),
+    ('ATTT', 'SEC404', 7),
+    ('ATTT', 'SEC405', 7),
+    ('ATTT', 'SEC406', 8),
+    ('ATTT', 'SEC407', 8),
+    ('ATTT', 'SEC408', 8),
+    ('ATTT', 'SEC409', 8),
+    ('ATTT', 'SEC410', 8),
+    ('DTVT', 'MATH103', 1),
+    ('DTVT', 'MATH104', 1),
+    ('DTVT', 'CS101', 1),
+    ('DTVT', 'GEN101', 1),
+    ('DTVT', 'GEN102', 1),
+    ('DTVT', 'MATH101', 2),
+    ('DTVT', 'MATH102', 2),
+    ('DTVT', 'CS102', 2),
+    ('DTVT', 'GEN103', 2),
+    ('DTVT', 'ET101', 2),
+    ('DTVT', 'CS103', 3),
+    ('DTVT', 'CS104', 3),
+    ('DTVT', 'CS108', 3),
+    ('DTVT', 'ET201', 3),
+    ('DTVT', 'ET202', 3),
+    ('DTVT', 'ET203', 4),
+    ('DTVT', 'ET204', 4),
+    ('DTVT', 'ET205', 4),
+    ('DTVT', 'ET206', 4),
+    ('DTVT', 'ET207', 4),
+    ('DTVT', 'ET301', 5),
+    ('DTVT', 'ET302', 5),
+    ('DTVT', 'ET303', 5),
+    ('DTVT', 'ET304', 5),
+    ('DTVT', 'ET305', 5),
+    ('DTVT', 'ET306', 6),
+    ('DTVT', 'ET307', 6),
+    ('DTVT', 'ET308', 6),
+    ('DTVT', 'ET309', 6),
+    ('DTVT', 'ET310', 6),
+    ('DTVT', 'ET401', 7),
+    ('DTVT', 'ET402', 7),
+    ('DTVT', 'ET403', 7),
+    ('DTVT', 'ET404', 7),
+    ('DTVT', 'ET405', 7),
+    ('DTVT', 'ET406', 8),
+    ('DTVT', 'ET407', 8),
+    ('DTVT', 'ET408', 8),
+    ('DTVT', 'ET409', 8),
+    ('DTVT', 'ET410', 8),
+    ('TTNT', 'MATH103', 1),
+    ('TTNT', 'MATH104', 1),
+    ('TTNT', 'CS101', 1),
+    ('TTNT', 'GEN101', 1),
+    ('TTNT', 'GEN102', 1),
+    ('TTNT', 'MATH101', 2),
+    ('TTNT', 'MATH102', 2),
+    ('TTNT', 'CS102', 2),
+    ('TTNT', 'GEN103', 2),
+    ('TTNT', 'MATH105', 2),
+    ('TTNT', 'CS103', 3),
+    ('TTNT', 'CS104', 3),
+    ('TTNT', 'CS108', 3),
+    ('TTNT', 'AI201', 3),
+    ('TTNT', 'AI202', 3),
+    ('TTNT', 'CS109', 4),
+    ('TTNT', 'CS110', 4),
+    ('TTNT', 'AI203', 4),
+    ('TTNT', 'AI204', 4),
+    ('TTNT', 'AI205', 4),
+    ('TTNT', 'AI301', 5),
+    ('TTNT', 'AI302', 5),
+    ('TTNT', 'AI303', 5),
+    ('TTNT', 'AI304', 5),
+    ('TTNT', 'AI305', 5),
+    ('TTNT', 'AI306', 6),
+    ('TTNT', 'AI307', 6),
+    ('TTNT', 'AI308', 6),
+    ('TTNT', 'AI309', 6),
+    ('TTNT', 'AI310', 6),
+    ('TTNT', 'AI401', 7),
+    ('TTNT', 'AI402', 7),
+    ('TTNT', 'AI403', 7),
+    ('TTNT', 'AI404', 7),
+    ('TTNT', 'AI405', 7),
+    ('TTNT', 'AI406', 8),
+    ('TTNT', 'AI407', 8),
+    ('TTNT', 'AI408', 8),
+    ('TTNT', 'AI409', 8),
+    ('TTNT', 'AI811', 8),
+    ('TTNT', 'AI901', 9),
+    ('TTNT', 'AI902', 9),
+    ('TTNT', 'AI903', 9),
+    ('TTNT', 'AI904', 9),
+    ('TTNT', 'AI410', 9);
+
+-- Mỗi môn chính có một học phần thực hành riêng. Dùng lại cùng mã môn cho cả ba khóa.
+INSERT INTO subjects (subject_code, subject_name, credits, total_teaching_periods, description, status,
+                      created_at, updated_at, created_by, updated_by)
+SELECT subject.subject_code || 'TH', 'Thực hành ' || lower(subject.subject_name),
+       CASE WHEN subject.subject_code IN ('CS101', 'GEN101', 'GEN103') THEN 2 ELSE 1 END,
+       CASE WHEN subject.subject_code IN ('CS101', 'GEN101', 'GEN103') THEN 30 ELSE 15 END,
+       'Bài tập thực hành theo nội dung ' || lower(subject.subject_name) || '.', 'ACTIVE',
+       subject.created_at, subject.updated_at, 'demo-seed', 'demo-seed'
+FROM subjects subject
+JOIN (SELECT DISTINCT subject_code FROM demo_curriculum_path) curriculum_subject USING (subject_code);
+
+INSERT INTO demo_curriculum_path (major_code, subject_code, recommend_semester)
+SELECT major_code, subject_code || 'TH', recommend_semester FROM demo_curriculum_path;
+
+-- Học phần thực hành giữ tiên quyết của môn chính. Hai học phần cùng kỳ có thể đăng ký độc lập.
+INSERT INTO subject_prerequisites (subject_id, prerequisite_subject_id, created_by, updated_by)
+SELECT practice_subject.id, prerequisite.prerequisite_subject_id, 'demo-seed', 'demo-seed'
+FROM subject_prerequisites prerequisite JOIN subjects subject ON subject.id = prerequisite.subject_id
+JOIN subjects practice_subject ON practice_subject.subject_code = subject.subject_code || 'TH'
+WHERE NOT prerequisite.is_deleted;
+
+INSERT INTO curriculums (curriculum_code, curriculum_name, major_id, cohort_id, training_type,
+                         duration_semesters, required_graduation_credits, status,
+                         created_at, updated_at, created_by, updated_by)
+SELECT 'CTDT-' || program.code_prefix || '-' || cohort.cohort_code || '-CQ',
+       'Chương trình ' || major.major_name || ' khóa ngành '
+           || (program.first_industry_cohort + cohort.start_year - 2024) || ' (' || cohort.start_year || ')',
+       major.id, cohort.id, 'CHINH_QUY', program.duration_semesters, graduation.required_credits, 'ACTIVE',
+       make_date(cohort.start_year, 6, 1)::TIMESTAMP, make_date(cohort.start_year, 6, 1)::TIMESTAMP,
+       'demo-seed', 'demo-seed'
+FROM (VALUES ('ATTT', 'AT', 8, 21), ('CNTT', 'CT', 9, 9), ('DTVT', 'DT', 8, 5), ('TTNT', 'AI', 9, 2))
+     AS program(major_code, code_prefix, duration_semesters, first_industry_cohort)
+JOIN majors major USING (major_code)
+CROSS JOIN cohorts cohort
+JOIN LATERAL (
+    SELECT sum(subject.credits)::INTEGER AS required_credits
+    FROM demo_curriculum_path curriculum_path JOIN subjects subject USING (subject_code)
+    WHERE curriculum_path.major_code = major.major_code
+) graduation ON TRUE
+ORDER BY cohort.start_year, major.major_code;
+
+INSERT INTO curriculum_subjects (curriculum_id, subject_id, recommend_semester, subject_type,
+                                 created_at, updated_at, created_by, updated_by)
+SELECT curriculum.id, subject.id, curriculum_path.recommend_semester, 'REQUIRED',
+       curriculum.created_at, curriculum.updated_at, 'demo-seed', 'demo-seed'
+FROM curriculums curriculum JOIN majors major ON major.id = curriculum.major_id
+JOIN demo_curriculum_path curriculum_path ON curriculum_path.major_code = major.major_code
+JOIN subjects subject ON subject.subject_code = curriculum_path.subject_code;
+
+DO $$ BEGIN
+    IF (SELECT count(*) FROM curriculums) <> 12 OR EXISTS (
+        SELECT 1 FROM curriculums curriculum
+        CROSS JOIN LATERAL generate_series(1, curriculum.duration_semesters) AS semester_number
+        LEFT JOIN curriculum_subjects curriculum_subject ON curriculum_subject.curriculum_id = curriculum.id
+            AND curriculum_subject.recommend_semester = semester_number
+        LEFT JOIN subjects subject ON subject.id = curriculum_subject.subject_id
+        GROUP BY curriculum.id, semester_number
+        HAVING count(subject.id) NOT BETWEEN 9 AND 10 OR min(subject.credits) < 1 OR max(subject.credits) > 5
+            OR sum(subject.credits) > 28
+    ) THEN RAISE EXCEPTION 'CTĐT mẫu phải có đủ 9–10 môn mỗi kỳ, mỗi môn 1–5 tín chỉ và tổng không quá 28'; END IF;
+END $$;
