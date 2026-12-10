@@ -25,13 +25,18 @@ WITH academic_paths AS (
     JOIN curriculum_subjects curriculum_subject ON curriculum_subject.curriculum_id = curriculum.id
     UNION
     SELECT administrative_class.id, subject.id, cohort.start_year + 1,
-           CASE WHEN subject.subject_code IN ('GEN103', 'GEN103TH') THEN 2 ELSE 1 END
+           CASE WHEN subject.subject_name IN ('Tiếng Anh chuyên ngành', 'Thực hành tiếng anh chuyên ngành')
+                THEN 2 ELSE 1 END
     FROM administrative_classes administrative_class JOIN cohorts cohort ON cohort.id = administrative_class.cohort_id
     CROSS JOIN subjects subject
-    WHERE subject.subject_code IN ('GEN101', 'GEN101TH', 'GEN102', 'GEN102TH', 'GEN103', 'GEN103TH')
+    WHERE subject.subject_name IN (
+        'Tiếng Anh cơ bản', 'Thực hành tiếng anh cơ bản',
+        'Kỹ năng học tập đại học', 'Thực hành kỹ năng học tập đại học',
+        'Tiếng Anh chuyên ngành', 'Thực hành tiếng anh chuyên ngành'
+    )
 ), semester_openings AS (
     SELECT academic_paths.*, semester.id AS semester_id, subject.subject_code,
-           CASE WHEN right(subject.subject_code, 2) = 'TH' THEN 2 ELSE 1 END AS phase
+           CASE WHEN starts_with(subject.subject_name, 'Thực hành ') THEN 2 ELSE 1 END AS phase
     FROM academic_paths JOIN subjects subject ON subject.id = academic_paths.subject_id
     JOIN semesters semester ON semester.semester_code = 'HK' || academic_paths.semester_number || '_'
         || academic_paths.academic_year || '_' || (academic_paths.academic_year + 1)
@@ -42,7 +47,9 @@ WITH academic_paths AS (
                - 1 AS pattern_order
     FROM semester_openings
 )
-SELECT numbered_openings.*, 'MC_' || semester_id || '_' || subject_code || '_' || lpad(class_sequence::TEXT, 3, '0')
+SELECT numbered_openings.*, 'MC' || semester_id || subject_code
+       || CASE WHEN class_sequence >= 1000 THEN '-' ELSE '' END
+       || lpad(class_sequence::TEXT, greatest(3, length(class_sequence::TEXT)), '0')
        AS module_class_code, ((pattern_order + administrative_class_id) % 8)::INTEGER AS pattern_number
 FROM numbered_openings;
 
@@ -56,13 +63,19 @@ SELECT DISTINCT semester_id, subject_id, phase FROM demo_class_openings;
 -- Mỗi đợt dùng tối đa tám mẫu ca theo hai nhóm ngày. Hàng phòng và giảng viên được cấp riêng
 -- cho các lớp trùng mẫu ca; khác mẫu ca thì có thể dùng lại cùng tài nguyên.
 CREATE TEMP TABLE demo_schedule_requirements ON COMMIT DROP AS
-WITH resource_requirements AS (
+WITH subject_faculties AS (
+    -- Seed tài khoản đã phân công mỗi học phần cho đúng một khoa theo danh mục mẫu.
+    SELECT qualification.subject_id, min(faculty.faculty_code) AS faculty_code
+    FROM lecturer_teaching_subjects qualification
+    JOIN lecturers lecturer ON lecturer.id = qualification.lecturer_id
+    JOIN faculties faculty ON faculty.id = lecturer.faculty_id
+    WHERE NOT qualification.is_deleted
+    GROUP BY qualification.subject_id
+), resource_requirements AS (
     SELECT opening.*, subject.total_teaching_periods, 3 AS sessions_per_week,
-           CASE WHEN subject.subject_code ~ '^(GEN|MATH|SEM)' THEN 'KHCB'
-                WHEN subject.subject_code ~ '^SEC' THEN 'ATTT' WHEN subject.subject_code ~ '^ET' THEN 'DTVT'
-                WHEN subject.subject_code ~ '^AI' OR subject.subject_code IN ('CS110', 'CS110TH') THEN 'TTNT'
-                ELSE 'CNTT' END AS faculty_code
+           subject_faculty.faculty_code
     FROM demo_class_openings opening JOIN subjects subject ON subject.id = opening.subject_id
+    LEFT JOIN subject_faculties subject_faculty ON subject_faculty.subject_id = opening.subject_id
 )
 SELECT resource_requirements.*,
        row_number() OVER (PARTITION BY semester_id, phase, pattern_number ORDER BY module_class_code)::INTEGER AS room_position,
@@ -217,11 +230,11 @@ FROM plan_snapshots JOIN lecturer_load_penalties USING (semester_id) JOIN lectur
 -- Giữ một mã lớp đã hủy để thử tìm kiếm/lịch sử và việc không tái sử dụng STT.
 INSERT INTO module_classes (module_class_code, semester_id, subject_id, class_sequence, max_capacity, current_size,
                            status, created_at, updated_at, created_by, updated_by)
-SELECT 'MC_' || semester.id || '_' || subject.subject_code || '_001', semester.id, subject.id, 1, 50, 0,
+SELECT 'MC' || semester.id || subject.subject_code || '001', semester.id, subject.id, 1, 50, 0,
        'CANCELLED', semester.registration_start - INTERVAL '7 days' + INTERVAL '2 hours',
        semester.registration_start - INTERVAL '6 days' + INTERVAL '2 hours', 'demo-seed', 'demo-seed'
 FROM semesters semester CROSS JOIN subjects subject
-WHERE semester.semester_code = 'HK2_2025_2026' AND subject.subject_code = 'SEM101';
+WHERE semester.semester_code = 'HK2_2025_2026' AND subject.subject_name = 'Chuyên đề kỹ năng';
 
 DO $$ BEGIN
     IF EXISTS (SELECT 1 FROM class_schedules schedule JOIN module_classes module_class ON module_class.id = schedule.module_class_id
@@ -261,11 +274,11 @@ WITH student_curriculums AS (
     JOIN curriculum_subjects curriculum_subject USING (curriculum_id)
     UNION ALL
     SELECT student_curriculum.*, subject.id, start_year + 1,
-           CASE WHEN subject.subject_code = 'GEN103' THEN 2 ELSE 1 END, TRUE
+           CASE WHEN subject.subject_name = 'Tiếng Anh chuyên ngành' THEN 2 ELSE 1 END, TRUE
     FROM student_curriculums student_curriculum CROSS JOIN subjects subject
-    WHERE (subject.subject_code = 'GEN101' AND (student_sequence % 13 = 0 OR student_code = 'CT080101'))
-       OR (subject.subject_code = 'GEN102' AND (student_sequence % 17 = 0 OR student_code = 'CT080101'))
-       OR (subject.subject_code = 'GEN103' AND student_sequence % 29 = 0)
+    WHERE (subject.subject_name = 'Tiếng Anh cơ bản' AND (student_sequence % 13 = 0 OR student_code = 'CT080101'))
+       OR (subject.subject_name = 'Kỹ năng học tập đại học' AND (student_sequence % 17 = 0 OR student_code = 'CT080101'))
+       OR (subject.subject_name = 'Tiếng Anh chuyên ngành' AND student_sequence % 29 = 0)
 ), matched_attempts AS (
     SELECT attempt.*, module_class.id AS module_class_id, module_class.module_class_code, semester.id AS semester_id,
            semester.start_date, semester.registration_start, subject.subject_code, subject.subject_name,
@@ -277,14 +290,14 @@ WITH student_curriculums AS (
     JOIN module_classes module_class ON module_class.module_class_code = opening.module_class_code
     JOIN semesters semester ON semester.id = module_class.semester_id
     JOIN demo_class_schedule_summaries schedule_summary ON schedule_summary.module_class_id = module_class.id
-    WHERE NOT (subject.subject_code = 'GEN103' AND NOT attempt.is_retake AND attempt.student_sequence % 29 = 0)
+    WHERE NOT (subject.subject_name = 'Tiếng Anh chuyên ngành' AND NOT attempt.is_retake AND attempt.student_sequence % 29 = 0)
 ), attempt_outcomes AS (
     SELECT matched_attempts.*,
-           subject_code = 'GEN102' AND NOT is_retake
+           subject_name = 'Kỹ năng học tập đại học' AND NOT is_retake
                AND (student_sequence % 17 = 0 OR student_code = 'CT080101') AS is_dropped,
-           subject_code = 'GEN101' AND NOT is_retake
+           subject_name = 'Tiếng Anh cơ bản' AND NOT is_retake
                AND (student_sequence % 13 = 0 OR student_code = 'CT080101') AS is_failed,
-           NOT (academic_year = 2025 AND semester_number = 2 AND subject_code = 'MATH101'
+           NOT (academic_year = 2025 AND semester_number = 2 AND subject_name = 'Toán rời rạc'
                 AND student_sequence % 11 = 0) AS has_published_grade
     FROM matched_attempts
 )
@@ -326,7 +339,7 @@ SELECT attempt.student_id, attempt.module_class_id, attempt.subject_id, attempt.
        CASE WHEN attempt.is_dropped THEN 'Hủy trong thời gian đăng ký; giữ lịch sử để đăng ký lại.'
             WHEN attempt.is_retake THEN 'Lượt học lại/học bù; kết quả lượt trước được giữ nguyên.'
             WHEN attempt.academic_year = 2025 AND attempt.semester_number = 2
-                AND attempt.subject_code = 'MATH101' AND attempt.student_sequence % 11 = 0
+                AND attempt.subject_name = 'Toán rời rạc' AND attempt.student_sequence % 11 = 0
                 THEN 'Chờ hoàn tất điểm và thi bổ sung.'
             WHEN attempt.component_score_1 = 0 THEN 'Điểm TP1 bằng 0 đã được nhập, không phải ô trống.'
             WHEN attempt.component_score_2 IS NULL THEN 'Chờ nhập TP2.'

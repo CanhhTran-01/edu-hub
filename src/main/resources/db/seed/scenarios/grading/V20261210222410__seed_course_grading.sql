@@ -8,13 +8,13 @@ FROM seed_date;
 
 INSERT INTO module_classes (module_class_code, semester_id, subject_id, lecturer_id, class_sequence,
                            max_capacity, current_size, status, created_at, updated_at, created_by, updated_by)
-SELECT 'MC_' || semester.id || '_' || subject.subject_code || '_001', semester.id, subject.id, lecturer.id,
+SELECT 'MC' || semester.id || subject.subject_code || '001', semester.id, subject.id, lecturer.id,
        1, 40, 0, 'COMPLETED', semester.registration_start - INTERVAL '2 days', semester.end_date - INTERVAL '58 days',
        'demo-seed', 'demo-seed'
 FROM semesters semester CROSS JOIN subjects subject
 JOIN lecturer_teaching_subjects qualification ON qualification.subject_id = subject.id
 JOIN lecturers lecturer ON lecturer.id = qualification.lecturer_id AND lecturer.lecturer_code = 'CT16001'
-WHERE semester.semester_code = 'HK1_2026_2027' AND subject.subject_code = 'CS101';
+WHERE semester.semester_code = 'HK1_2026_2027' AND subject.subject_name = 'Nhập môn lập trình';
 
 -- Lớp học các ca Hai/Tư/Sáu, bắt đầu thứ Hai đầu tiên của kỳ và có đủ tổng tiết để đã hoàn tất giảng dạy.
 WITH meetings AS (
@@ -66,7 +66,7 @@ SELECT student.id, module_class.id, subject.id, semester.id, subject.subject_cod
        grade_published_at, grade_published_at + INTERVAL '14 days', note,
        semester.registration_start + INTERVAL '1 day 2 hours', CURRENT_TIMESTAMP AT TIME ZONE 'UTC', 'demo-seed', 'demo-seed'
 FROM prepared_scores JOIN students student USING (student_code)
-JOIN subjects subject ON subject.subject_code = 'CS101'
+JOIN subjects subject ON subject.subject_name = 'Nhập môn lập trình'
 JOIN semesters semester ON semester.semester_code = 'HK1_2026_2027'
 JOIN module_classes module_class ON module_class.subject_id = subject.id AND module_class.semester_id = semester.id;
 

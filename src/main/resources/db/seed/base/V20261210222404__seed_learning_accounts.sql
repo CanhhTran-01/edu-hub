@@ -135,16 +135,32 @@ INSERT INTO lecturer_code_counters (faculty_id, recruitment_year, last_lecturer_
 SELECT faculty_id, recruitment_year, max(lecturer_sequence)
 FROM demo_lecturer_profiles GROUP BY faculty_id, recruitment_year;
 
+-- Giữ phân công mẫu theo khoa phụ trách. Môn chuyên ngành dùng chung với CNTT thuộc khoa CNTT.
+WITH general_subjects(subject_name) AS (
+    VALUES ('Toán rời rạc'), ('Xác suất thống kê'), ('Giải tích 1'), ('Giải tích 2'), ('Đại số tuyến tính'),
+           ('Tiếng Anh cơ bản'), ('Kỹ năng học tập đại học'), ('Tiếng Anh chuyên ngành'), ('Chuyên đề kỹ năng')
+), general_subject_names AS (
+    SELECT subject_name FROM general_subjects
+    UNION ALL
+    SELECT 'Thực hành ' || lower(subject_name) FROM general_subjects
+), curriculum_subject_faculties AS (
+    SELECT curriculum_subject.subject_id,
+           CASE WHEN bool_or(faculty.faculty_code = 'CNTT') THEN 'CNTT' ELSE min(faculty.faculty_code) END AS faculty_code
+    FROM curriculum_subjects curriculum_subject
+    JOIN curriculums curriculum ON curriculum.id = curriculum_subject.curriculum_id
+    JOIN majors major ON major.id = curriculum.major_id
+    JOIN faculties faculty ON faculty.id = major.faculty_id
+    GROUP BY curriculum_subject.subject_id
+)
 INSERT INTO lecturer_teaching_subjects (lecturer_id, subject_id, created_at, updated_at, created_by, updated_by)
 SELECT lecturer.id, subject.id, lecturer.created_at, lecturer.updated_at, 'demo-seed', 'demo-seed'
-FROM lecturers lecturer JOIN faculties faculty ON faculty.id = lecturer.faculty_id CROSS JOIN subjects subject
-WHERE subject.status = 'ACTIVE' AND NOT subject.is_deleted
-  AND faculty.faculty_code = CASE
-      WHEN subject.subject_code ~ '^(GEN|MATH|SEM)' THEN 'KHCB'
-      WHEN subject.subject_code ~ '^SEC' THEN 'ATTT'
-      WHEN subject.subject_code ~ '^ET' THEN 'DTVT'
-      WHEN subject.subject_code ~ '^AI' OR subject.subject_code IN ('CS110','CS110TH') THEN 'TTNT'
-      ELSE 'CNTT' END;
+FROM subjects subject
+LEFT JOIN general_subject_names general_subject ON general_subject.subject_name = subject.subject_name
+LEFT JOIN curriculum_subject_faculties subject_faculty ON subject_faculty.subject_id = subject.id
+JOIN faculties faculty ON faculty.faculty_code =
+    CASE WHEN general_subject.subject_name IS NOT NULL THEN 'KHCB' ELSE coalesce(subject_faculty.faculty_code, 'CNTT') END
+JOIN lecturers lecturer ON lecturer.faculty_id = faculty.id
+WHERE subject.status = 'ACTIVE' AND NOT subject.is_deleted;
 
 INSERT INTO users (username, email, password_hash, role_id, status, is_first_login,
                    password_changed_at, created_at, updated_at, created_by, updated_by)
@@ -159,7 +175,6 @@ SELECT account.id, encode(sha256(convert_to('demo-expired-session-' || account.i
        TIMESTAMP '2026-11-10 09:00:00', account.id % 2 = 0,
        TIMESTAMP '2026-11-03 02:00:00', TIMESTAMP '2026-11-10 02:00:00', 'demo-seed', 'demo-seed'
 FROM users account WHERE NOT account.is_deleted AND account.id % 37 = 0;
-
 
 DO $$ BEGIN
     IF (SELECT count(*) FROM administrative_classes) <> 24

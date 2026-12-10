@@ -6,44 +6,45 @@ SELECT 'HK1_2026_2027', 'Học kì 1 năm học 2026-2027', today + 14, today + 
        today, today + 7, (today - 7)::TIMESTAMP, (today - 7)::TIMESTAMP, 'demo-seed', 'demo-seed'
 FROM seed_date;
 
--- CS101 và MATH103 lớp 001 chủ ý giao ca nhưng dùng phòng/giảng viên khác nhau.
--- MATH103 lớp 002 dành cho ca đủ 28 tín chỉ. Chỉ một sinh viên giữ chỗ duy nhất của GEN102.
+-- Nhập môn lập trình và Giải tích 1 lớp 001 chủ ý giao ca nhưng dùng phòng/giảng viên khác nhau.
+-- Giải tích 1 lớp 002 dành cho ca đủ 28 tín chỉ. Chỉ một sinh viên giữ chỗ duy nhất của Kỹ năng học tập đại học.
 CREATE TEMP TABLE registration_classes ON COMMIT DROP AS
 WITH class_requirements AS (
     SELECT *
     FROM (VALUES
-        ('CS101', 1, 1, 0, 50),
-        ('GEN101', 1, 1, 1, 50),
-        ('GEN102', 1, 1, 2, 1),
-        ('MATH103', 1, 1, 0, 50),
-        ('MATH103', 2, 1, 3, 50),
-        ('MATH104', 1, 1, 4, 50),
-        ('MATH101', 1, 1, 5, 50),
-        ('MATH102', 1, 1, 6, 50),
-        ('GEN103', 1, 1, 7, 50),
-        ('CS102', 1, 1, 8, 50),
-        ('CS101TH', 1, 2, 0, 50),
-        ('GEN101TH', 1, 2, 1, 50),
-        ('GEN102TH', 1, 2, 2, 50),
-        ('MATH103TH', 1, 2, 3, 50),
-        ('MATH104TH', 1, 2, 4, 50),
-        ('MATH101TH', 1, 2, 5, 50),
-        ('MATH102TH', 1, 2, 6, 50),
-        ('GEN103TH', 1, 2, 7, 50)
-    ) AS requirements(subject_code, class_sequence, phase, weekly_pattern, max_capacity)
+        ('Nhập môn lập trình', 1, 1, 0, 50, TRUE),
+        ('Tiếng Anh cơ bản', 1, 1, 1, 50, TRUE),
+        ('Kỹ năng học tập đại học', 1, 1, 2, 1, TRUE),
+        ('Giải tích 1', 1, 1, 0, 50, FALSE),
+        ('Giải tích 1', 2, 1, 3, 50, TRUE),
+        ('Đại số tuyến tính', 1, 1, 4, 50, TRUE),
+        ('Toán rời rạc', 1, 1, 5, 50, TRUE),
+        ('Xác suất thống kê', 1, 1, 6, 50, TRUE),
+        ('Tiếng Anh chuyên ngành', 1, 1, 7, 50, FALSE),
+        ('Lập trình hướng đối tượng', 1, 1, 8, 50, FALSE),
+        ('Nhập môn lập trình', 1, 2, 0, 50, TRUE),
+        ('Tiếng Anh cơ bản', 1, 2, 1, 50, TRUE),
+        ('Kỹ năng học tập đại học', 1, 2, 2, 50, TRUE),
+        ('Giải tích 1', 1, 2, 3, 50, TRUE),
+        ('Đại số tuyến tính', 1, 2, 4, 50, TRUE),
+        ('Toán rời rạc', 1, 2, 5, 50, TRUE),
+        ('Xác suất thống kê', 1, 2, 6, 50, TRUE),
+        ('Tiếng Anh chuyên ngành', 1, 2, 7, 50, FALSE)
+    ) AS requirements(subject_name, class_sequence, phase, weekly_pattern, max_capacity, is_selected_for_credit_limit)
 ), room_choices AS (
     SELECT id AS room_id, row_number() OVER (ORDER BY room_code) AS room_position
     FROM rooms WHERE status = 'ACTIVE' AND NOT is_deleted AND capacity >= 50
 ), numbered_classes AS (
     SELECT class_requirements.*,
-           row_number() OVER (PARTITION BY phase, weekly_pattern ORDER BY subject_code, class_sequence) AS room_position
+           row_number() OVER (PARTITION BY phase, weekly_pattern ORDER BY subject_name, class_sequence) AS room_position
     FROM class_requirements
 )
-SELECT classes.*, subject.id AS subject_id, subject.total_teaching_periods, semester.id AS semester_id,
+SELECT classes.*, subject.id AS subject_id, subject.subject_code, subject.total_teaching_periods, semester.id AS semester_id,
        semester.registration_start, room_choice.room_id, lecturer_choice.lecturer_id,
-       'MC_' || semester.id || '_' || subject.subject_code || '_' || lpad(class_sequence::TEXT, 3, '0') AS module_class_code
+       'MC' || semester.id || subject.subject_code || lpad(class_sequence::TEXT, 3, '0') AS module_class_code
 FROM numbered_classes classes
-JOIN subjects subject USING (subject_code)
+JOIN subjects subject ON subject.subject_name =
+    CASE WHEN classes.phase = 2 THEN 'Thực hành ' || lower(classes.subject_name) ELSE classes.subject_name END
 JOIN semesters semester ON semester.semester_code = 'HK1_2026_2027'
 JOIN room_choices room_choice USING (room_position)
 JOIN LATERAL (
@@ -129,7 +130,7 @@ SELECT semester_id, 1, 'APPLIED', encode(sha256(convert_to(problem::TEXT, 'UTF8'
        registration_start - INTERVAL '2 days', 'demo-seed', 'demo-seed'
 FROM plan_snapshot;
 
--- CT100110 có đủ 28 tín chỉ, trong đó có chỗ duy nhất của GEN102; GEN103 vẫn có lịch riêng để thử vượt trần.
+-- CT100110 có đủ 28 tín chỉ, giữ chỗ duy nhất của Kỹ năng học tập đại học và có thể thử thêm Tiếng Anh chuyên ngành.
 INSERT INTO enrollments (student_id, module_class_id, subject_id, semester_id, subject_code, subject_name,
                          module_class_code, academic_year_start, semester_number, credits, registered_at,
                          status, created_at, updated_at, created_by, updated_by)
@@ -137,14 +138,11 @@ SELECT student.id, module_class.id, subject.id, module_class.semester_id, subjec
        module_class.module_class_code, 2026, 1, subject.credits, registration_class.registration_start::TIMESTAMP,
        'REGISTERED', registration_class.registration_start::TIMESTAMP - INTERVAL '7 hours',
        registration_class.registration_start::TIMESTAMP - INTERVAL '7 hours', 'demo-seed', 'demo-seed'
-FROM (VALUES ('CS101', 1), ('GEN101', 1), ('GEN102', 1), ('MATH103', 2), ('MATH104', 1),
-             ('CS101TH', 1), ('GEN101TH', 1), ('GEN102TH', 1), ('MATH103TH', 1), ('MATH104TH', 1),
-             ('MATH101', 1), ('MATH102', 1), ('MATH101TH', 1), ('MATH102TH', 1))
-     AS picked_classes(subject_code, class_sequence)
-JOIN registration_classes registration_class USING (subject_code, class_sequence)
+FROM registration_classes registration_class
 JOIN module_classes module_class USING (module_class_code)
 JOIN students student ON student.student_code = 'CT100110'
-JOIN subjects subject ON subject.id = registration_class.subject_id;
+JOIN subjects subject ON subject.id = registration_class.subject_id
+WHERE registration_class.is_selected_for_credit_limit;
 
 UPDATE module_classes module_class SET current_size = registrations.student_count
 FROM (
