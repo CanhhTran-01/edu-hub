@@ -39,9 +39,8 @@ public class AiUsageTelemetryPublisher {
     @Transactional(propagation = Propagation.REQUIRES_NEW)
     public void publishChatUsage(ChatUsageSnapshot chatUsage) {
         // userId của handler Telemetry là MSSV. User ID xác thực chỉ dùng để tra hồ sơ qua People.
-        String studentCode = peopleAcademicFacade
-                .findStudentCodeByUserId(chatUsage.userId())
-                .orElse(null);
+        String studentCode =
+                peopleAcademicFacade.findStudentCodeByUserId(chatUsage.userId()).orElse(null);
 
         // UUID lượt dùng để đối soát. Mỗi lần gọi tool có eventId riêng kể cả khi cùng tên.
         String traceId = chatUsage.requestId().toString();
@@ -64,14 +63,21 @@ public class AiUsageTelemetryPublisher {
         List<ModelUsage> reportedUsages =
                 classification.reportedUsage() == null ? List.of() : List.of(classification.reportedUsage());
         var usageSummary = summarizeModelUsage(reportedUsages, 1);
-        String status = toUsageStatus(classification.state(), classification.modelTimedOut(), classification.stopReason());
+        String status =
+                toUsageStatus(classification.state(), classification.modelTimedOut(), classification.stopReason());
         var extra = Map.<String, Object>of(
-                "modelCalls", 1,
-                "toolCalls", 0,
-                "thinking", false,
-                "stopReason", classification.stopReason(),
-                "usageIncomplete", usageSummary.usageIncomplete(),
-                "elapsedMs", classification.elapsedMillis());
+                "modelCalls",
+                1,
+                "toolCalls",
+                0,
+                "thinking",
+                false,
+                "stopReason",
+                classification.stopReason(),
+                "usageIncomplete",
+                usageSummary.usageIncomplete(),
+                "elapsedMs",
+                classification.elapsedMillis());
         eventPublisher.publishEvent(new TelemetryEvent(
                 classification.eventId(),
                 MODEL_USAGE_EVENT_TYPE,
@@ -79,15 +85,25 @@ public class AiUsageTelemetryPublisher {
                 classification.finishedAt(),
                 traceId,
                 buildUsagePayload(
-                        studentCode, "intent_classification", classification.model(), status,
-                        classification.stopReason(), usageSummary, extra)));
+                        studentCode,
+                        "intent_classification",
+                        classification.model(),
+                        status,
+                        classification.stopReason(),
+                        usageSummary,
+                        extra)));
     }
 
     private Map<String, Object> buildChatUsagePayload(ChatUsageSnapshot chatUsage, String studentCode) {
         var usageSummary = summarizeModelUsage(chatUsage.reportedChatModelUsages(), chatUsage.chatModelCalls());
         String status = toUsageStatus(chatUsage.state(), chatUsage.chatModelTimedOut(), chatUsage.stopReason());
         return buildUsagePayload(
-                studentCode, "chat", chatUsage.model(), status, chatUsage.stopReason(), usageSummary,
+                studentCode,
+                "chat",
+                chatUsage.model(),
+                status,
+                chatUsage.stopReason(),
+                usageSummary,
                 buildChatUsageExtra(chatUsage, usageSummary.usageIncomplete()));
     }
 

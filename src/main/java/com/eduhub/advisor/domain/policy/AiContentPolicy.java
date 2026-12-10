@@ -37,9 +37,13 @@ public final class AiContentPolicy {
     /** Phát hiện giá trị số do model thêm vào, đồng nhất dấu phẩy và dấu chấm thập phân khi đối chiếu. */
     public static boolean hasNumbersAbsentFrom(String text, String suppliedText) {
         Set<String> suppliedNumbers = new HashSet<>();
-        NUMERIC_LITERAL.matcher(suppliedText).results()
+        NUMERIC_LITERAL
+                .matcher(suppliedText)
+                .results()
                 .forEach(match -> suppliedNumbers.add(match.group().replace(',', '.')));
-        return NUMERIC_LITERAL.matcher(text).results()
+        return NUMERIC_LITERAL
+                .matcher(text)
+                .results()
                 .anyMatch(match -> !suppliedNumbers.contains(match.group().replace(',', '.')));
     }
 

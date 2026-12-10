@@ -368,14 +368,14 @@ public final class AdvisorChatExecution {
 
     public synchronized void finishIntentClassification(boolean hasValidDecision) {
         var call = intentClassificationCall;
-        AdvisorRequestState classificationState = hasValidDecision
-                ? AdvisorRequestState.COMPLETED
-                : isRunning() ? AdvisorRequestState.FAILED : state;
-        String classificationStopReason = switch (classificationState) {
-            case COMPLETED -> "COMPLETED";
-            case FAILED -> "ERROR";
-            default -> stopReason;
-        };
+        AdvisorRequestState classificationState =
+                hasValidDecision ? AdvisorRequestState.COMPLETED : isRunning() ? AdvisorRequestState.FAILED : state;
+        String classificationStopReason =
+                switch (classificationState) {
+                    case COMPLETED -> "COMPLETED";
+                    case FAILED -> "ERROR";
+                    default -> stopReason;
+                };
         // Chốt trước các bước trả lời để kết quả của chúng không thay đổi số liệu phân loại.
         intentClassificationUsage = new IntentClassificationUsage(
                 UUID.randomUUID(),

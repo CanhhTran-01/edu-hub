@@ -19,8 +19,7 @@ public interface AiAdvisorModelPort {
             String taskSummary,
             List<KnowledgePassage> passages);
 
-    String answerFromKnowledge(
-            AdvisorChatExecution execution, String searchQuery, List<KnowledgePassage> passages);
+    String answerFromKnowledge(AdvisorChatExecution execution, String searchQuery, List<KnowledgePassage> passages);
 
     /** Một nhận xét định tính cho popup, không dùng history hoặc vòng tool calling của chat. */
     String commentOnSimulation(String verifiedSimulationJson);

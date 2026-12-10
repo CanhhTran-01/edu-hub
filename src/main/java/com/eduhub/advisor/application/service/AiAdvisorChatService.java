@@ -53,9 +53,8 @@ public class AiAdvisorChatService {
             "Xin chào! Hiện tôi hỗ trợ tra cứu quy chế, xem tổng quan học vụ, tìm phương án GPA kỳ hiện tại, "
                     + "phân tích tiên quyết, tính điểm thi tối thiểu từ TP1/TP2 bạn nhập, đánh giá học tập "
                     + "và phân tích mục tiêu GPA tốt nghiệp. Bạn cần hỗ trợ nội dung nào?";
-    private static final String OUT_OF_SCOPE_MESSAGE =
-            "Hỏi câu khó thế, anh bị hiu mần nerf tri thức rồi "
-                    + "không trả lời được mấy câu ngoài phạm vi như này đâu.";
+    private static final String OUT_OF_SCOPE_MESSAGE = "Hỏi câu khó thế, anh bị hiu mần nerf tri thức rồi "
+            + "không trả lời được mấy câu ngoài phạm vi như này đâu.";
     private final AiAccessService accessService;
     private final AiAssistantRequestValidator requestValidator;
     private final ChatHistoryService historyService;
@@ -211,15 +210,17 @@ public class AiAdvisorChatService {
             execution.checkCanContinue();
             processingStage = routing.action().name();
             switch (routing.action()) {
-                case ASK_CLARIFICATION ->
-                    completeAnswer(execution, new AnswerContent(routing.clarifyingQuestion(), true), List.of());
-                case OUT_OF_SCOPE -> completeAnswer(execution, new AnswerContent(OUT_OF_SCOPE_MESSAGE, false), List.of());
+                case ASK_CLARIFICATION -> completeAnswer(
+                        execution, new AnswerContent(routing.clarifyingQuestion(), true), List.of());
+                case OUT_OF_SCOPE -> completeAnswer(
+                        execution, new AnswerContent(OUT_OF_SCOPE_MESSAGE, false), List.of());
                 case RAG_ONLY -> {
                     publishIntentClassified(execution, "Đã xác định yêu cầu. Đang tra cứu tài liệu học vụ…");
                     var passages = toolService.searchAcademicKnowledge(execution, routing.searchQuery());
                     execution.checkCanContinue();
                     if (passages.isEmpty()) {
-                        completeAnswer(execution, new AnswerContent(ragProperties.getFallbackMessage(), false), List.of());
+                        completeAnswer(
+                                execution, new AnswerContent(ragProperties.getFallbackMessage(), false), List.of());
                         return;
                     }
                     String modelAnswerText = modelPort.answerFromKnowledge(execution, routing.searchQuery(), passages);
@@ -322,8 +323,7 @@ public class AiAdvisorChatService {
                         modelAnswerText, properties.getMaximumSimulationCommentCharacters());
         return explanation == null
                 ? answer
-                : new AnswerContent(
-                        limitAcademicText(answer.content() + "\n\n" + explanation), answer.clarification());
+                : new AnswerContent(limitAcademicText(answer.content() + "\n\n" + explanation), answer.clarification());
     }
 
     private void completeAnswer(

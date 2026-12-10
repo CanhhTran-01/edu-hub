@@ -28,8 +28,8 @@ import com.eduhub.advisor.application.port.KnowledgeChunkPort;
 import com.eduhub.advisor.application.service.AdvisorChatExecution.ModelUsage;
 import com.eduhub.advisor.application.service.AdvisorToolService.KnowledgePassage;
 import com.eduhub.advisor.application.validation.AiAssistantRequestValidator;
-import com.eduhub.advisor.domain.enums.AdvisorRequestState;
 import com.eduhub.advisor.domain.enums.AdvisorChatAction;
+import com.eduhub.advisor.domain.enums.AdvisorRequestState;
 import com.eduhub.advisor.infrastructure.adapter.AiTokenCounter;
 import com.eduhub.advisor.infrastructure.adapter.OllamaChatModelCatalog;
 import com.eduhub.advisor.infrastructure.config.*;
@@ -167,8 +167,9 @@ class AiAdvisorChatServiceTest {
         processingOrder.verify(model).answer(execution, List.of(), TASK_SUMMARY);
         processingOrder.verifyNoMoreInteractions();
         verifyNoInteractions(toolService);
-        assertThat(events).containsExactly(
-                "agent.started", "agent.intent_classified", "agent.verifying", "text.delta", "agent.completed");
+        assertThat(events)
+                .containsExactly(
+                        "agent.started", "agent.intent_classified", "agent.verifying", "text.delta", "agent.completed");
     }
 
     @Test
@@ -192,8 +193,8 @@ class AiAdvisorChatServiceTest {
     @Test
     void savesClarificationWithTheExistingTypedHistoryFormat() {
         String question = "Bạn đã có điểm TP1 và TP2 nào?";
-        when(model.classify(any(), anyList())).thenReturn(
-                new ChatRoutingDecision(AdvisorChatAction.ASK_CLARIFICATION, null, null, question));
+        when(model.classify(any(), anyList()))
+                .thenReturn(new ChatRoutingDecision(AdvisorChatAction.ASK_CLARIFICATION, null, null, question));
         var execution = start(request());
         workers.removeFirst().run();
 
@@ -212,7 +213,8 @@ class AiAdvisorChatServiceTest {
         String query = "Cách tính GPA tích lũy";
         var chunk = new KnowledgeChunkPort.RetrievedChunk(
                 21L, 3L, "Quy chế", null, "Nội dung", 10, 0.9, LocalDate.of(2026, 1, 1));
-        var passages = List.of(new KnowledgePassage("K21", 21L, "Quy chế", null, chunk.effectiveDate(), chunk.content()));
+        var passages =
+                List.of(new KnowledgePassage("K21", 21L, "Quy chế", null, chunk.effectiveDate(), chunk.content()));
         when(model.classify(any(), anyList()))
                 .thenReturn(new ChatRoutingDecision(AdvisorChatAction.RAG_ONLY, null, query, null));
         when(toolService.searchAcademicKnowledge(any(), eq(query))).thenAnswer(invocation -> {
@@ -232,12 +234,17 @@ class AiAdvisorChatServiceTest {
         processingOrder.verify(toolService).searchAcademicKnowledge(execution, query);
         processingOrder.verify(model).answerFromKnowledge(execution, query, passages);
         processingOrder.verifyNoMoreInteractions();
-        verify(history).recordExchange(
-                eq(principal), any(), anyString(), eq(validCitation ? modelAnswer : ragSettings.getFallbackMessage()),
-                eq(validCitation ? List.of(chunk) : List.of()));
+        verify(history)
+                .recordExchange(
+                        eq(principal),
+                        any(),
+                        anyString(),
+                        eq(validCitation ? modelAnswer : ragSettings.getFallbackMessage()),
+                        eq(validCitation ? List.of(chunk) : List.of()));
         assertThat(execution.getStatus().toolCalls()).isZero();
-        assertThat(events).containsExactly(
-                "agent.started", "agent.intent_classified", "agent.verifying", "text.delta", "agent.completed");
+        assertThat(events)
+                .containsExactly(
+                        "agent.started", "agent.intent_classified", "agent.verifying", "text.delta", "agent.completed");
     }
 
     @Test
@@ -284,11 +291,12 @@ class AiAdvisorChatServiceTest {
             if (hasPassages) execution.recordKnowledgeChunks(List.of(chunk));
             return passages;
         });
-        when(model.answerWithToolsAndKnowledge(any(), anyList(), eq(TASK_SUMMARY), eq(passages))).thenAnswer(invocation -> {
-            AdvisorChatExecution execution = invocation.getArgument(0);
-            execution.recordExamScore(examScore);
-            return "Điểm tổng kết được làm tròn theo quy chế. [" + citedReference + "]";
-        });
+        when(model.answerWithToolsAndKnowledge(any(), anyList(), eq(TASK_SUMMARY), eq(passages)))
+                .thenAnswer(invocation -> {
+                    AdvisorChatExecution execution = invocation.getArgument(0);
+                    execution.recordExamScore(examScore);
+                    return "Điểm tổng kết được làm tròn theo quy chế. [" + citedReference + "]";
+                });
 
         var execution = start(request());
         workers.removeFirst().run();
@@ -300,16 +308,20 @@ class AiAdvisorChatServiceTest {
         processingOrder.verifyNoMoreInteractions();
         var response = execution.getStatus().response();
         assertThat(response.getPayload().examScore()).isSameAs(examScore);
-        assertThat(response.getContent()).contains("8,943").contains(hasVerifiedCitation
-                ? "Điểm tổng kết được làm tròn theo quy chế."
-                : "Chưa có nguồn tài liệu đã xác minh");
-        verify(history).recordExchange(
-                eq(principal),
-                any(),
-                anyString(),
-                eq(response.getContent()),
-                eq(hasVerifiedCitation ? List.of(chunk) : List.of()),
-                any(AdvisorMessagePayloadResponse.class));
+        assertThat(response.getContent())
+                .contains("8,943")
+                .contains(
+                        hasVerifiedCitation
+                                ? "Điểm tổng kết được làm tròn theo quy chế."
+                                : "Chưa có nguồn tài liệu đã xác minh");
+        verify(history)
+                .recordExchange(
+                        eq(principal),
+                        any(),
+                        anyString(),
+                        eq(response.getContent()),
+                        eq(hasVerifiedCitation ? List.of(chunk) : List.of()),
+                        any(AdvisorMessagePayloadResponse.class));
     }
 
     @Test
@@ -376,7 +388,8 @@ class AiAdvisorChatServiceTest {
         verify(telemetryEvents, times(2)).publishEvent(eventCaptor.capture());
         var classificationEvent = eventCaptor.getAllValues().getFirst();
         assertThat(classificationEvent.eventId()).isNotEqualTo(execution.getRequestId());
-        assertThat(classificationEvent.traceId()).isEqualTo(execution.getRequestId().toString());
+        assertThat(classificationEvent.traceId())
+                .isEqualTo(execution.getRequestId().toString());
         assertThat(classificationEvent.eventType()).isEqualTo("ai.usage");
         assertThat(classificationEvent.schemaVersion()).isEqualTo(1);
         assertThat(classificationEvent.occurredAt()).isEqualTo(classificationFinishedAt);
@@ -449,7 +462,8 @@ class AiAdvisorChatServiceTest {
                 .containsEntry("status", status)
                 .containsEntry("errorMessage", errorMessage)
                 .doesNotContainKeys("promptTokens", "completionTokens", "totalDurationMs", "tokensPerSecond");
-        assertThat(((Map<?, ?>) event.payload().get("extra")).get("usageIncomplete")).isEqualTo(true);
+        assertThat(((Map<?, ?>) event.payload().get("extra")).get("usageIncomplete"))
+                .isEqualTo(true);
         assertThat(((Map<?, ?>) event.payload().get("extra")).get("elapsedMs")).isInstanceOf(Long.class);
         verify(model, never()).answer(any(), anyList(), anyString());
     }
@@ -695,7 +709,8 @@ class AiAdvisorChatServiceTest {
         assertThat(status.state()).isEqualTo(AdvisorRequestState.FAILED);
         assertThat(status.errorCode()).isEqualTo(4602);
         assertThat(status.response()).isNull();
-        assertThat(events).containsExactly("agent.started", "agent.intent_classified", "agent.verifying", "agent.error");
+        assertThat(events)
+                .containsExactly("agent.started", "agent.intent_classified", "agent.verifying", "agent.error");
         assertThat(capacity.availablePermits()).isEqualTo(settings.getMaximumConcurrentRequests());
     }
 
@@ -865,10 +880,12 @@ class AiAdvisorChatServiceTest {
 
     private AdvisorChatExecution start(AdvisorChatRequest request) {
         var execution = service.prepareChat(principal, request);
-        execution.connect((name, envelope) -> {
-            events.add(name);
-            if ("agent.intent_classified".equals(name)) intentClassifiedNotices.add(envelope.data());
-        }, () -> {});
+        execution.connect(
+                (name, envelope) -> {
+                    events.add(name);
+                    if ("agent.intent_classified".equals(name)) intentClassifiedNotices.add(envelope.data());
+                },
+                () -> {});
         service.startChat(execution);
         return execution;
     }
