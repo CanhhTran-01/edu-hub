@@ -151,9 +151,10 @@ public class SpringAiAdvisorModelAdapter implements AiAdvisorModelPort {
             - ASK_CLARIFICATION: use only when the current question or relevant history establishes an academic topic, but the request is unclear. Ask one new Vietnamese question with diacritics that identifies the missing detail and ends in '?'.
             - OUT_OF_SCOPE: use for topics unrelated to academic advising, even if the question is short or vague. Return action only.
             Follow the JSON schema. Write taskSummary in English, 20 words at most. Keep only facts and inputs from the current question or its relevant history. Never copy example values. Keep names and labels. Write searchQuery in the source language, using Vietnamese for EduHub regulations.
+            Copy explicit grade letters from the current question exactly, including any plus sign. A and A+ are distinct, as are B and B+, C and C+, D and D+. Use the current question if history gives a different target.
 
             "TP1 là 8, TP2 là 9, cần thi bao nhiêu để đạt A+ và quy chế làm tròn thế nào?" -> {"action":"HYBRID","taskSummary":"Find the exam score for A+ with TP1=8 and TP2=9.","searchQuery":"Quy chế làm tròn điểm tổng kết"}
-            "TP1 là 8, TP2 là 9, cần thi bao nhiêu để đạt A+?" -> {"action":"RUN_AGENT","taskSummary":"Find the exam score for A+ with TP1=8 and TP2=9."}
+            "TP1 là 8, TP2 là 9, cần thi bao nhiêu để đạt A?" -> {"action":"RUN_AGENT","taskSummary":"Find the exam score for A with TP1=8 and TP2=9."}
             "Phân tích tiên quyết các môn trong kỳ này" -> {"action":"RUN_AGENT","taskSummary":"Analyze prerequisites for this term."}
             "Đánh giá tình hình học tập của tôi" -> {"action":"RUN_AGENT","taskSummary":"Assess the student's progress."}
             "Tìm phương án để tôi đạt GPA kỳ hiện tại" -> {"action":"RUN_AGENT","taskSummary":"Plan for the student's semester GPA goal."}

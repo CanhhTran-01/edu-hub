@@ -2,7 +2,9 @@ package com.eduhub.advisor.domain.policy;
 
 import java.text.Normalizer;
 import java.util.HashSet;
+import java.util.Locale;
 import java.util.Set;
+import java.util.regex.MatchResult;
 import java.util.regex.Pattern;
 
 /** Chuẩn hóa và kiểm tra thuần; đây là lớp chắn mẫu nhạy cảm rõ ràng, không thay việc Admin kiểm duyệt tài liệu. */
@@ -13,6 +15,14 @@ public final class AiContentPolicy {
             Pattern.compile("(?iu)(mật\\s*khẩu|password|api[-_ ]?key|access[-_ ]?token|secret)\\s*[:=]\\s*\\S+");
     private static final Pattern CITATION = Pattern.compile("\\[K([^]\\r\\n]*)(])?");
     private static final Pattern NUMERIC_LITERAL = Pattern.compile("\\p{Nd}+(?:[.,]\\p{Nd}+)?");
+    private static final String GRADE_LETTER =
+            "(?<![\\p{L}\\p{N}_+＋-])([ABCDF](?:\\h*[+＋])?+)(?![\\p{L}\\p{N}_+＋-])";
+    private static final Pattern GRADE_LETTER_MENTION = Pattern.compile("(?iu)" + GRADE_LETTER);
+    // Dùng ranh giới từ Unicode để nhận được cụm bắt đầu bằng chữ đ, như “để đạt”.
+    private static final Pattern EXPLICIT_EXAM_GRADE_TARGET = Pattern.compile(
+            "(?iU)\\b(?:để đạt|(?<!không )(?:muốn|cần)(?: đạt)?|mục tiêu|^đạt)(?:\\s+là)?[\\s:=]+"
+                    + "(?:(?:được|từ|ít nhất|mức|điểm(?: chữ)?)\\s+)*[\"'`“‘(]?"
+                    + GRADE_LETTER);
 
     private AiContentPolicy() {}
 
@@ -45,6 +55,24 @@ public final class AiContentPolicy {
                 .matcher(text)
                 .results()
                 .anyMatch(match -> !suppliedNumbers.contains(match.group().replace(',', '.')));
+    }
+
+    /** Chỉ lấy mục tiêu nêu trực tiếp trong câu mới nhất khi câu đó có một mức điểm chữ duy nhất. */
+    public static String findExplicitExamTargetGradeLetter(String question) {
+        var targetMention = EXPLICIT_EXAM_GRADE_TARGET.matcher(question);
+        if (!targetMention.find()) return null;
+
+        String targetGradeLetter = normalizeGradeLetterMention(targetMention);
+        // Câu so sánh nhiều mức cần để Agent xử lý theo ngữ cảnh, không ép tính một mức.
+        boolean mentionsDifferentGrade = GRADE_LETTER_MENTION.matcher(question)
+                .results()
+                .map(AiContentPolicy::normalizeGradeLetterMention)
+                .anyMatch(gradeLetter -> !gradeLetter.equals(targetGradeLetter));
+        return mentionsDifferentGrade ? null : targetGradeLetter;
+    }
+
+    private static String normalizeGradeLetterMention(MatchResult gradeMention) {
+        return gradeMention.group(1).replaceAll("\\h+", "").replace('＋', '+').toUpperCase(Locale.ROOT);
     }
 
     /** Nhận xét định tính đi kèm số liệu do BE dựng; nội dung không hợp lệ được bỏ, không sửa số của model. */

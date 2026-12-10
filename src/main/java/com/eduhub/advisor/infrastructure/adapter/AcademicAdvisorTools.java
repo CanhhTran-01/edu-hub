@@ -106,7 +106,9 @@ public final class AcademicAdvisorTools {
                     BigDecimal componentScore2,
             @ToolParam(
                             description =
-                                    "Optional target letter, e.g. A or B+. Omit for a new calculation across all bands.",
+                                    "Copy the exact target grade from the current question, including its plus sign. "
+                                            + "A and A+, B and B+, C and C+, D and D+ are distinct. The current question takes priority over the summary and history. "
+                                            + "Omit for a new calculation across all bands or when the previous target is unchanged in a follow-up.",
                             required = false)
                     String targetGradeLetter,
             @ToolParam(
