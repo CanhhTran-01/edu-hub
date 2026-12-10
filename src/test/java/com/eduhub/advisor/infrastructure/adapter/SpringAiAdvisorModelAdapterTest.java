@@ -161,20 +161,20 @@ class SpringAiAdvisorModelAdapterTest {
         properties.setRoutingModel("local-router:latest");
         when(modelCatalog.findRoutingModel("local-router:latest")).thenReturn(Optional.of("local-router:latest"));
         streamResponses(new ChatResponse(List.of(new Generation(new AssistantMessage("""
-                {"action":"RUN_AGENT","taskSummary":"  Tính lại điểm thi để đạt A+.  "}
+                {"action":"RUN_AGENT","taskSummary":"  Recalculate the minimum exam score for A+.  "}
                 """)))));
         var history = List.of(new ConversationExchange("Cần bao nhiêu điểm để đạt A?", "Bạn đã nhập TP1 và TP2."));
 
         var decision = adapter.classify(execution, history);
 
         assertThat(decision.action()).isEqualTo(AdvisorChatAction.RUN_AGENT);
-        assertThat(decision.taskSummary()).isEqualTo("Tính lại điểm thi để đạt A+.");
+        assertThat(decision.taskSummary()).isEqualTo("Recalculate the minimum exam score for A+.");
         assertThat(decision.searchQuery()).isNull();
         var prompt = ArgumentCaptor.forClass(Prompt.class);
         verify(model).stream(prompt.capture());
         var capturedPrompt = prompt.getValue();
         var options = (OllamaChatOptions) capturedPrompt.getOptions();
-        assertThat(options.getOutputSchema()).contains("RAG_ONLY", "RUN_AGENT", "ASK_CLARIFICATION", "OUT_OF_SCOPE");
+        assertThat(options.getOutputSchema()).contains("RAG_ONLY", "RUN_AGENT", "HYBRID", "ASK_CLARIFICATION", "OUT_OF_SCOPE");
         assertThat(options.getModel()).isEqualTo("local-router:latest");
         assertThat(options.getThinkOption()).isEqualTo(new ThinkBoolean(false));
         assertThat(options.getMaxTokens()).isLessThan(execution.getMaximumOutputTokens());
@@ -252,10 +252,43 @@ class SpringAiAdvisorModelAdapterTest {
         assertThat(decision).isEqualTo(switch (action) {
             case RUN_AGENT -> new ChatRoutingDecision(action, execution.getQuestion(), null, null);
             case RAG_ONLY -> new ChatRoutingDecision(action, null, execution.getQuestion(), null);
+            case HYBRID -> new ChatRoutingDecision(action, execution.getQuestion(), execution.getQuestion(), null);
             case ASK_CLARIFICATION -> new ChatRoutingDecision(
                     action, null, null, "Tôi chưa rõ ý định của bạn, bạn có thể đặt câu hỏi rõ hơn cho tôi được không ?");
             case OUT_OF_SCOPE -> new ChatRoutingDecision(action, null, null, null);
         });
+    }
+
+    @Test
+    void hybridSuppliesPassagesToAgentAndExecutesItsSelectedExamTool() {
+        var passages = List.of(new KnowledgePassage("K21", 21L, "Quy chế", null, null, "Làm tròn điểm tổng kết."));
+        when(tools.solveExamScore(execution, new BigDecimal("8"), new BigDecimal("9"), "A+", true))
+                .thenReturn(MinimumExamScoreResponse.builder().status(MinimumExamScoreStatus.SOLVED).build());
+        streamResponses(
+                textResponse("""
+                        {"action":"HYBRID","taskSummary":"Tính điểm thi tối thiểu để đạt A+","searchQuery":"Quy chế làm tròn điểm tổng kết"}
+                        """),
+                responseWithTool(
+                        "exam",
+                        "solveExamScore",
+                        "{\"componentScore1\":8,\"componentScore2\":9,\"targetGradeLetter\":\"A+\",\"resetInputs\":true}"),
+                textResponse("Điểm tổng kết được làm tròn theo quy chế. [K21]"));
+
+        var routing = adapter.classify(execution, List.of());
+        assertThat(routing).isEqualTo(new ChatRoutingDecision(
+                AdvisorChatAction.HYBRID, "Tính điểm thi tối thiểu để đạt A+", "Quy chế làm tròn điểm tổng kết", null));
+        assertThat(adapter.answerWithToolsAndKnowledge(execution, List.of(), routing.taskSummary(), passages))
+                .isEqualTo("Điểm tổng kết được làm tròn theo quy chế. [K21]");
+        verify(tools).solveExamScore(execution, new BigDecimal("8"), new BigDecimal("9"), "A+", true);
+        verifyNoMoreInteractions(tools);
+
+        var prompts = ArgumentCaptor.forClass(Prompt.class);
+        verify(model, times(3)).stream(prompts.capture());
+        var initialAgentPrompt = prompts.getAllValues().get(1);
+        var context = JsonMapper.builder().build().readTree(initialAgentPrompt.getUserMessage().getText());
+        assertThat(context.at("/knowledgePassages/0/referenceCode").asString()).isEqualTo("K21");
+        assertThat(context.path("taskSummary").asString()).isEqualTo(routing.taskSummary());
+        assertThat(eventNames).containsSubsequence("tool.started", "tool.completed");
     }
 
     @Test
@@ -269,6 +302,19 @@ class SpringAiAdvisorModelAdapterTest {
 
         assertThat(longSummary).hasSizeGreaterThan(800);
         assertThat(decision).isEqualTo(new ChatRoutingDecision(AdvisorChatAction.RUN_AGENT, longSummary, null, null));
+    }
+
+    @Test
+    void routesFromTheOriginalQuestionWhenTheSummaryAddsScoresFromExamples() {
+        streamResponses(textResponse("""
+                {"action":"RUN_AGENT","taskSummary":"Calculate the exam score with TP1=8 and TP2=9."}
+                """));
+        var history = List.of(new ConversationExchange("Tôi cần lên kế hoạch GPA kỳ này.", "Bạn muốn đạt GPA 3,2."));
+
+        var decision = adapter.classify(execution, history);
+
+        assertThat(decision).isEqualTo(
+                new ChatRoutingDecision(AdvisorChatAction.RUN_AGENT, execution.getQuestion(), null, null));
     }
 
     @ParameterizedTest
@@ -487,6 +533,7 @@ class SpringAiAdvisorModelAdapterTest {
         var routingBranches = routerRequest.path("format").path("oneOf");
         var requiredFieldsByAction = Map.of(
                 "RUN_AGENT", Set.of("action", "taskSummary"),
+                "HYBRID", Set.of("action", "taskSummary", "searchQuery"),
                 "RAG_ONLY", Set.of("action", "searchQuery"),
                 "ASK_CLARIFICATION", Set.of("action", "clarifyingQuestion"),
                 "OUT_OF_SCOPE", Set.of("action"));

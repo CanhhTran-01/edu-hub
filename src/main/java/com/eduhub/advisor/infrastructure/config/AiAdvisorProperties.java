@@ -19,7 +19,7 @@ public class AiAdvisorProperties {
             Duration.ofMinutes(15).minus(SSE_COMPLETION_GRACE_PERIOD);
 
     @NotBlank
-    private String defaultChatModel = "qwen3:8b";
+    private String defaultChatModel = "qwen3.5:4b";
 
     @NotBlank
     private String routingModel = "lfm3:1.7b";

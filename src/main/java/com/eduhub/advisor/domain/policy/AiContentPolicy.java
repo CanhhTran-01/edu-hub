@@ -12,6 +12,7 @@ public final class AiContentPolicy {
     private static final Pattern SECRET =
             Pattern.compile("(?iu)(mật\\s*khẩu|password|api[-_ ]?key|access[-_ ]?token|secret)\\s*[:=]\\s*\\S+");
     private static final Pattern CITATION = Pattern.compile("\\[K([^]\\r\\n]*)(])?");
+    private static final Pattern NUMERIC_LITERAL = Pattern.compile("\\p{Nd}+(?:[.,]\\p{Nd}+)?");
 
     private AiContentPolicy() {}
 
@@ -33,6 +34,15 @@ public final class AiContentPolicy {
         return CITIZEN_ID.matcher(text).find() || SECRET.matcher(text).find();
     }
 
+    /** Phát hiện giá trị số do model thêm vào, đồng nhất dấu phẩy và dấu chấm thập phân khi đối chiếu. */
+    public static boolean hasNumbersAbsentFrom(String text, String suppliedText) {
+        Set<String> suppliedNumbers = new HashSet<>();
+        NUMERIC_LITERAL.matcher(suppliedText).results()
+                .forEach(match -> suppliedNumbers.add(match.group().replace(',', '.')));
+        return NUMERIC_LITERAL.matcher(text).results()
+                .anyMatch(match -> !suppliedNumbers.contains(match.group().replace(',', '.')));
+    }
+
     /** Nhận xét định tính đi kèm số liệu do BE dựng; nội dung không hợp lệ được bỏ, không sửa số của model. */
     public static String normalizeAcademicComment(String comment, int maximumCharacters) {
         if (comment == null
@@ -43,6 +53,12 @@ public final class AiContentPolicy {
                 || comment.contains("<")
                 || comment.contains(">")) return null;
         return normalizeQuestion(redactPromptText(comment));
+    }
+
+    /** Chỉ dùng sau khi đối chiếu mã trích dẫn. BE sẽ đính kèm các nguồn đã xác minh vào câu trả lời. */
+    public static String normalizeRegulatoryComment(String comment, int maximumCharacters) {
+        if (comment == null || comment.length() > maximumCharacters) return null;
+        return normalizeAcademicComment(CITATION.matcher(comment).replaceAll(""), maximumCharacters);
     }
 
     public static boolean hasCitationMarker(String content) {

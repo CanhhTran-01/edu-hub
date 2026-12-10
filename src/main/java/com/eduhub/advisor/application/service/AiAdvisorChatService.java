@@ -21,6 +21,7 @@ import com.eduhub.advisor.application.port.KnowledgeChunkPort.RetrievedChunk;
 import com.eduhub.advisor.application.service.AdvisorChatExecution.AdvisorExecutionStoppedException;
 import com.eduhub.advisor.application.service.AdvisorChatExecution.ChatUsageSnapshot;
 import com.eduhub.advisor.application.validation.AiAssistantRequestValidator;
+import com.eduhub.advisor.domain.enums.AdvisorChatAction;
 import com.eduhub.advisor.domain.enums.AdvisorRequestState;
 import com.eduhub.advisor.domain.policy.AiContentPolicy;
 import com.eduhub.advisor.infrastructure.adapter.AiTokenCounter;
@@ -223,13 +224,24 @@ public class AiAdvisorChatService {
                     }
                     String modelAnswerText = modelPort.answerFromKnowledge(execution, routing.searchQuery(), passages);
                     processingStage = "VERIFY_AND_SAVE";
-                    completeVerifiedAnswer(execution, modelAnswerText, true);
+                    completeVerifiedAnswer(execution, modelAnswerText, routing.action());
                 }
                 case RUN_AGENT -> {
                     publishIntentClassified(execution, "Đã xác định yêu cầu. Tiến hành xử lý tác vụ...");
                     String modelAnswerText = modelPort.answer(execution, history, routing.taskSummary());
                     processingStage = "VERIFY_AND_SAVE";
-                    completeVerifiedAnswer(execution, modelAnswerText, false);
+                    completeVerifiedAnswer(execution, modelAnswerText, routing.action());
+                }
+                case HYBRID -> {
+                    publishIntentClassified(
+                            execution, "Đã xác định yêu cầu. Đang tra cứu tài liệu và xử lý tác vụ học vụ…");
+                    var passages = toolService.searchAcademicKnowledge(execution, routing.searchQuery());
+                    execution.checkCanContinue();
+                    // Kết quả tra cứu rỗng vẫn được chuyển cho Agent để tiếp tục dùng các tool học vụ.
+                    String modelAnswerText =
+                            modelPort.answerWithToolsAndKnowledge(execution, history, routing.taskSummary(), passages);
+                    processingStage = "VERIFY_AND_SAVE";
+                    completeVerifiedAnswer(execution, modelAnswerText, routing.action());
                 }
             }
 
@@ -265,10 +277,10 @@ public class AiAdvisorChatService {
     }
 
     private void completeVerifiedAnswer(
-            AdvisorChatExecution execution, String modelAnswerText, boolean knowledgeOnly) {
+            AdvisorChatExecution execution, String modelAnswerText, AdvisorChatAction action) {
         execution.publish("agent.verifying", Map.of("displayMessage", "Đang tổng hợp các nguồn thông tin…"));
         var citedChunks = selectVerifiedCitations(execution, modelAnswerText);
-        if (knowledgeOnly) {
+        if (action == AdvisorChatAction.RAG_ONLY) {
             String content = citedChunks.isEmpty()
                     ? ragProperties.getFallbackMessage()
                     : AiContentPolicy.redactPromptText(modelAnswerText);
@@ -278,7 +290,9 @@ public class AiAdvisorChatService {
         // 5. Xác định nội dung câu trả lời cuối cùng dựa trên dữ liệu đã xác minh.
         var answer = selectAnswerContent(execution, modelAnswerText, !citedChunks.isEmpty());
         answer = combineAcademicAnswers(execution, answer);
-        if ((execution.getAcademicProgress() != null || execution.getGraduationGoal() != null)
+        if (action == AdvisorChatAction.HYBRID && hasAcademicResult(execution)) {
+            answer = appendHybridExplanation(answer, modelAnswerText, citedChunks);
+        } else if ((execution.getAcademicProgress() != null || execution.getGraduationGoal() != null)
                 && !AiContentPolicy.hasCitationMarker(modelAnswerText)) {
             String comment = AiContentPolicy.normalizeAcademicComment(
                     modelAnswerText, properties.getMaximumSimulationCommentCharacters());
@@ -288,6 +302,28 @@ public class AiAdvisorChatService {
                         answer.clarification());
         }
         completeAnswer(execution, answer, citedChunks);
+    }
+
+    private boolean hasAcademicResult(AdvisorChatExecution execution) {
+        return execution.getAcademicProfile() != null
+                || execution.getGpaGoal() != null
+                || execution.getPrerequisiteImpact() != null
+                || execution.getExamScore() != null
+                || execution.getAcademicProgress() != null
+                || execution.getGraduationGoal() != null;
+    }
+
+    private AnswerContent appendHybridExplanation(
+            AnswerContent answer, String modelAnswerText, List<RetrievedChunk> citedChunks) {
+        // Số liệu cá nhân và kết quả tính toán đã nằm trong phần BE dựng từ tool.
+        String explanation = citedChunks.isEmpty()
+                ? "Chưa có nguồn tài liệu đã xác minh để giải thích quy chế cho yêu cầu này."
+                : AiContentPolicy.normalizeRegulatoryComment(
+                        modelAnswerText, properties.getMaximumSimulationCommentCharacters());
+        return explanation == null
+                ? answer
+                : new AnswerContent(
+                        limitAcademicText(answer.content() + "\n\n" + explanation), answer.clarification());
     }
 
     private void completeAnswer(

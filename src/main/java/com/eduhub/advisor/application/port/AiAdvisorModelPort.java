@@ -13,6 +13,12 @@ public interface AiAdvisorModelPort {
 
     String answer(AdvisorChatExecution execution, List<ConversationExchange> history, String taskSummary);
 
+    String answerWithToolsAndKnowledge(
+            AdvisorChatExecution execution,
+            List<ConversationExchange> history,
+            String taskSummary,
+            List<KnowledgePassage> passages);
+
     String answerFromKnowledge(
             AdvisorChatExecution execution, String searchQuery, List<KnowledgePassage> passages);
 

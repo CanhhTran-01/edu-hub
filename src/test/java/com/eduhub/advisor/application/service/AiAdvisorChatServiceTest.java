@@ -18,6 +18,7 @@ import com.eduhub.academic.domain.enums.PrerequisiteAnalysisScope;
 import com.eduhub.academic.domain.enums.PrerequisiteAnalysisStatus;
 import com.eduhub.advisor.api.dto.request.AdvisorChatRequest;
 import com.eduhub.advisor.api.dto.response.AdvisorChatConfigResponse.ChatModelResponse;
+import com.eduhub.advisor.api.dto.response.AdvisorMessagePayloadResponse;
 import com.eduhub.advisor.api.dto.response.ChatResponse;
 import com.eduhub.advisor.application.exception.AiAssistantException;
 import com.eduhub.advisor.application.port.*;
@@ -252,6 +253,63 @@ class AiAdvisorChatServiceTest {
         verify(model).classify(execution, List.of());
         verifyNoMoreInteractions(model);
         assertThat(events).containsExactly("agent.started", "agent.intent_classified", "text.delta", "agent.completed");
+    }
+
+    @ParameterizedTest
+    @CsvSource({"true,K21,true", "true,K99,false", "false,K21,false"})
+    void hybridKeepsTheAcademicResultAndOnlyIncludesVerifiedKnowledge(
+            boolean hasPassages, String citedReference, boolean hasVerifiedCitation) {
+        String query = "Quy chế làm tròn điểm tổng kết";
+        var chunk = new KnowledgeChunkPort.RetrievedChunk(
+                21L, 3L, "Quy chế", null, "Làm tròn điểm tổng kết.", 10, 0.9, LocalDate.of(2026, 1, 1));
+        List<KnowledgePassage> passages = hasPassages
+                ? List.of(new KnowledgePassage("K21", 21L, "Quy chế", null, chunk.effectiveDate(), chunk.content()))
+                : List.of();
+        var examScore = MinimumExamScoreResponse.builder()
+                .status(MinimumExamScoreStatus.SOLVED)
+                .componentScore1(new BigDecimal("8"))
+                .componentScore2(new BigDecimal("7"))
+                .targetGradeLetter("A")
+                .processScore(new BigDecimal("7.3"))
+                .minimumExamScore(new BigDecimal("8.943"))
+                .minimumExamScoreTwoDecimals(new BigDecimal("8.95"))
+                .achievedCourseScore10(new BigDecimal("8.5"))
+                .achievedGradeLetter("A")
+                .message("Đã xác minh theo thang điểm học vụ.")
+                .build();
+        when(model.classify(any(), anyList()))
+                .thenReturn(new ChatRoutingDecision(AdvisorChatAction.HYBRID, TASK_SUMMARY, query, null));
+        when(toolService.searchAcademicKnowledge(any(), eq(query))).thenAnswer(invocation -> {
+            AdvisorChatExecution execution = invocation.getArgument(0);
+            if (hasPassages) execution.recordKnowledgeChunks(List.of(chunk));
+            return passages;
+        });
+        when(model.answerWithToolsAndKnowledge(any(), anyList(), eq(TASK_SUMMARY), eq(passages))).thenAnswer(invocation -> {
+            AdvisorChatExecution execution = invocation.getArgument(0);
+            execution.recordExamScore(examScore);
+            return "Điểm tổng kết được làm tròn theo quy chế. [" + citedReference + "]";
+        });
+
+        var execution = start(request());
+        workers.removeFirst().run();
+
+        var processingOrder = inOrder(model, toolService);
+        processingOrder.verify(model).classify(execution, List.of());
+        processingOrder.verify(toolService).searchAcademicKnowledge(execution, query);
+        processingOrder.verify(model).answerWithToolsAndKnowledge(execution, List.of(), TASK_SUMMARY, passages);
+        processingOrder.verifyNoMoreInteractions();
+        var response = execution.getStatus().response();
+        assertThat(response.getPayload().examScore()).isSameAs(examScore);
+        assertThat(response.getContent()).contains("8,943").contains(hasVerifiedCitation
+                ? "Điểm tổng kết được làm tròn theo quy chế."
+                : "Chưa có nguồn tài liệu đã xác minh");
+        verify(history).recordExchange(
+                eq(principal),
+                any(),
+                anyString(),
+                eq(response.getContent()),
+                eq(hasVerifiedCitation ? List.of(chunk) : List.of()),
+                any(AdvisorMessagePayloadResponse.class));
     }
 
     @Test
@@ -555,7 +613,7 @@ class AiAdvisorChatServiceTest {
 
         verifyNoInteractions(limiter, executor);
         var defaultExecution = service.prepareChat(principal, request());
-        assertThat(defaultExecution.getChatModel()).isEqualTo("qwen3:8b");
+        assertThat(defaultExecution.getChatModel()).isEqualTo(settings.getDefaultChatModel());
         assertThat(defaultExecution.isThinkingEnabled()).isFalse();
     }
 
