@@ -291,20 +291,52 @@ class AiAdvisorChatServiceTest {
     }
 
     @Test
-    void publishesOneChatUsageEventWithStudentCodeAndTotalsAcrossModelCalls() {
+    void publishesSeparateIntentUsageAndChatTotalsWithoutCountingTokensTwice() {
+        Instant classificationFinishedAt = clock.instant().plusSeconds(1);
+        when(model.classify(any(), anyList())).thenAnswer(invocation -> {
+            AdvisorChatExecution execution = invocation.getArgument(0);
+            execution.beforeIntentClassificationCall("local-router:latest", "Ngữ cảnh phân loại", 512);
+            execution.recordModelUsage(new ModelUsage(35, 10, Duration.ofMillis(400), Duration.ofMillis(200)));
+            when(clock.instant()).thenReturn(classificationFinishedAt);
+            execution.finishIntentClassification(true);
+            return new ChatRoutingDecision(AdvisorChatAction.RUN_AGENT, TASK_SUMMARY, null, null);
+        });
         when(model.answer(any(), anyList(), anyString())).thenAnswer(invocation -> {
             AdvisorChatExecution execution = invocation.getArgument(0);
             execution.beforeModelCall("context");
             execution.recordModelUsage(new ModelUsage(20, 12, Duration.ofMillis(1500), Duration.ofMillis(600)));
             execution.beforeModelCall("context");
             execution.recordModelUsage(new ModelUsage(45, 8, Duration.ofMillis(750), Duration.ofMillis(400)));
+            when(clock.instant()).thenReturn(classificationFinishedAt.plusSeconds(3));
             return "Xin chào";
         });
 
         var execution = start(request());
         workers.removeFirst().run();
 
-        var event = captureUsageEvent();
+        var eventCaptor = ArgumentCaptor.forClass(TelemetryEvent.class);
+        verify(telemetryEvents, times(2)).publishEvent(eventCaptor.capture());
+        var classificationEvent = eventCaptor.getAllValues().getFirst();
+        assertThat(classificationEvent.eventId()).isNotEqualTo(execution.getRequestId());
+        assertThat(classificationEvent.traceId()).isEqualTo(execution.getRequestId().toString());
+        assertThat(classificationEvent.eventType()).isEqualTo("ai.usage");
+        assertThat(classificationEvent.schemaVersion()).isEqualTo(1);
+        assertThat(classificationEvent.occurredAt()).isEqualTo(classificationFinishedAt);
+        Map<String, Object> classificationPayload = new LinkedHashMap<>(classificationEvent.payload());
+        assertThat(classificationPayload)
+                .containsEntry("userId", "CT070101")
+                .containsEntry("feature", "intent_classification")
+                .containsEntry("model", "local-router:latest")
+                .containsEntry("status", "SUCCESS")
+                .containsEntry("promptTokens", 35L)
+                .containsEntry("completionTokens", 10L)
+                .containsEntry("totalDurationMs", 400L)
+                .containsEntry("evalDurationMs", 200L)
+                .containsEntry("tokensPerSecond", 50.0)
+                .doesNotContainKeys("question", "answer", "reservedTokens");
+        assertThat(execution.getStatus().modelCalls()).isEqualTo(3);
+
+        var event = eventCaptor.getAllValues().getLast();
         assertThat(event.eventId()).isEqualTo(execution.getRequestId());
         assertThat(event.traceId()).isEqualTo(execution.getRequestId().toString());
         assertThat(event.eventType()).isEqualTo("ai.usage");
@@ -333,6 +365,35 @@ class AiAdvisorChatServiceTest {
                         false));
         assertThat(event.payload()).doesNotContainKeys("question", "answer", "reservedTokens");
         verify(peopleAcademic).findStudentCodeByUserId(7L);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"false, ERROR, ERROR", "true, TIMEOUT, MODEL_TIMEOUT"})
+    void publishesOnlyIntentUsageWhenClassificationFails(boolean modelTimedOut, String status, String errorMessage) {
+        when(model.classify(any(), anyList())).thenAnswer(invocation -> {
+            AdvisorChatExecution execution = invocation.getArgument(0);
+            execution.beforeIntentClassificationCall("local-router:latest", "Ngữ cảnh phân loại", 512);
+            if (modelTimedOut) execution.recordModelTimeout();
+            execution.finishIntentClassification(false);
+            throw new AiAssistantException(ErrorCode.AI_SERVICE_UNAVAILABLE);
+        });
+
+        var execution = start(request());
+        workers.removeFirst().run();
+
+        var event = captureUsageEvent();
+        assertThat(execution.getStatus().state()).isEqualTo(AdvisorRequestState.FAILED);
+        assertThat(event.traceId()).isEqualTo(execution.getRequestId().toString());
+        Map<String, Object> classificationPayload = new LinkedHashMap<>(event.payload());
+        assertThat(classificationPayload)
+                .containsEntry("feature", "intent_classification")
+                .containsEntry("model", "local-router:latest")
+                .containsEntry("status", status)
+                .containsEntry("errorMessage", errorMessage)
+                .doesNotContainKeys("promptTokens", "completionTokens", "totalDurationMs", "tokensPerSecond");
+        assertThat(((Map<?, ?>) event.payload().get("extra")).get("usageIncomplete")).isEqualTo(true);
+        assertThat(((Map<?, ?>) event.payload().get("extra")).get("elapsedMs")).isInstanceOf(Long.class);
+        verify(model, never()).answer(any(), anyList(), anyString());
     }
 
     @Test

@@ -21,6 +21,9 @@ public class AiAdvisorProperties {
     @NotBlank
     private String defaultChatModel = "qwen3:8b";
 
+    @NotBlank
+    private String routingModel = "lfm3:1.7b";
+
     private boolean thinkDefault;
 
     @NotBlank

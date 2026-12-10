@@ -86,9 +86,11 @@ public final class AdvisorChatExecution {
     private boolean hasToolResultsSinceLastModelCall;
     private int reservedTokens;
 
-    private final List<ModelUsage> reportedModelUsages = new ArrayList<>();
+    private final List<ModelUsage> reportedChatModelUsages = new ArrayList<>();
     private final List<StartedToolCall> startedToolCalls = new ArrayList<>();
-    private boolean modelTimedOut;
+    private boolean chatModelTimedOut;
+    private IntentClassificationCall intentClassificationCall;
+    private IntentClassificationUsage intentClassificationUsage;
 
     // Lưu hồ sơ học tập và phản hồi của AI
     private AdvisorAcademicProfileResponse academicProfile;
@@ -324,6 +326,16 @@ public final class AdvisorChatExecution {
     }
 
     public synchronized void beforeModelCall(String serializedContext, int maximumOutputTokens) {
+        reserveModelCall(serializedContext, maximumOutputTokens);
+    }
+
+    public synchronized void beforeIntentClassificationCall(
+            String model, String serializedContext, int maximumOutputTokens) {
+        reserveModelCall(serializedContext, maximumOutputTokens);
+        intentClassificationCall = new IntentClassificationCall(model);
+    }
+
+    private void reserveModelCall(String serializedContext, int maximumOutputTokens) {
         checkCanContinue();
         int estimatedInputTokens = tokenCounter.countTokens(serializedContext) + 512;
         long reservation = (long) estimatedInputTokens + maximumOutputTokens;
@@ -345,15 +357,41 @@ public final class AdvisorChatExecution {
 
     public synchronized void recordModelUsage(ModelUsage usage) {
         // Phản hồi của model đến sau khi lượt bị hủy vẫn có thể chứa số token đã dùng.
-        reportedModelUsages.add(usage);
+        if (intentClassificationCall != null) intentClassificationCall.reportedUsage = usage;
+        else reportedChatModelUsages.add(usage);
     }
 
     public synchronized void recordModelTimeout() {
-        modelTimedOut = true;
+        if (intentClassificationCall != null) intentClassificationCall.timedOut = true;
+        else chatModelTimedOut = true;
+    }
+
+    public synchronized void finishIntentClassification(boolean hasValidDecision) {
+        var call = intentClassificationCall;
+        AdvisorRequestState classificationState = hasValidDecision
+                ? AdvisorRequestState.COMPLETED
+                : isRunning() ? AdvisorRequestState.FAILED : state;
+        String classificationStopReason = switch (classificationState) {
+            case COMPLETED -> "COMPLETED";
+            case FAILED -> "ERROR";
+            default -> stopReason;
+        };
+        // Chốt trước các bước trả lời để kết quả của chúng không thay đổi số liệu phân loại.
+        intentClassificationUsage = new IntentClassificationUsage(
+                UUID.randomUUID(),
+                call.model,
+                clock.instant(),
+                classificationState,
+                classificationStopReason,
+                call.timedOut,
+                Duration.ofNanos(System.nanoTime() - call.startedNanos).toMillis(),
+                call.reportedUsage);
+        intentClassificationCall = null;
     }
 
     synchronized ChatUsageSnapshot snapshotChatUsage() {
         if (modelCalls == 0 || finishedInstant == null) return null;
+        int chatModelCalls = modelCalls - (intentClassificationUsage == null ? 0 : 1);
         return new ChatUsageSnapshot(
                 requestId,
                 userId,
@@ -363,11 +401,12 @@ public final class AdvisorChatExecution {
                 state,
                 stopReason,
                 errorCode,
-                modelCalls,
+                chatModelCalls,
                 toolCalls,
-                modelTimedOut,
-                List.copyOf(reportedModelUsages),
-                List.copyOf(startedToolCalls));
+                chatModelTimedOut,
+                List.copyOf(reportedChatModelUsages),
+                List.copyOf(startedToolCalls),
+                intentClassificationUsage);
     }
 
     public synchronized void startTool(String toolCallId, String toolName, String canonicalArguments, String label) {
@@ -589,6 +628,27 @@ public final class AdvisorChatExecution {
 
     record StartedToolCall(UUID eventId, String toolName, Instant occurredAt) {}
 
+    private static final class IntentClassificationCall {
+        private final String model;
+        private final long startedNanos = System.nanoTime();
+        private ModelUsage reportedUsage;
+        private boolean timedOut;
+
+        private IntentClassificationCall(String model) {
+            this.model = model;
+        }
+    }
+
+    record IntentClassificationUsage(
+            UUID eventId,
+            String model,
+            Instant finishedAt,
+            AdvisorRequestState state,
+            String stopReason,
+            boolean modelTimedOut,
+            long elapsedMillis,
+            ModelUsage reportedUsage) {}
+
     record ChatUsageSnapshot(
             UUID requestId,
             Long userId,
@@ -598,11 +658,12 @@ public final class AdvisorChatExecution {
             AdvisorRequestState state,
             String stopReason,
             Integer errorCode,
-            int modelCalls,
+            int chatModelCalls,
             int toolCalls,
-            boolean modelTimedOut,
-            List<ModelUsage> reportedModelUsages,
-            List<StartedToolCall> startedToolCalls) {}
+            boolean chatModelTimedOut,
+            List<ModelUsage> reportedChatModelUsages,
+            List<StartedToolCall> startedToolCalls,
+            IntentClassificationUsage intentClassificationUsage) {}
 
     @FunctionalInterface
     public interface EventWriter {

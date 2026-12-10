@@ -121,6 +121,7 @@ class AiConfigurationTest {
                 .orElseThrow(() -> new IllegalStateException("Không bind được cấu hình eduhub.ai.advisor"));
         assertThat(advisor.requireSystemPrompt()).isNotBlank();
         assertThat(advisor.getDefaultChatModel()).isEqualTo("qwen3:8b");
+        assertThat(advisor.getRoutingModel()).isEqualTo("lfm3:1.7b");
         assertThat(advisor.isThinkDefault()).isFalse();
         assertThat(advisor.getExecutionTimeout()).isEqualTo(Duration.ofSeconds(899));
         assertThat(environment.getProperty("spring.ai.ollama.chat.model")).isEqualTo("qwen3:8b");
@@ -129,5 +130,12 @@ class AiConfigurationTest {
             assertThat(validatorFactory.getValidator().validate(properties)).isEmpty();
             assertThat(validatorFactory.getValidator().validate(advisor)).isEmpty();
         }
+
+        environment.setProperty("OLLAMA_ROUTING_MODEL", "qwen3:4b");
+        var advisorWithRoutingOverride = Binder.get(environment)
+                .bind("eduhub.ai.advisor", AiAdvisorProperties.class)
+                .orElseThrow(() -> new IllegalStateException("Không bind được model phân loại từ biến môi trường"));
+        assertThat(advisorWithRoutingOverride.getRoutingModel()).isEqualTo("qwen3:4b");
+        assertThat(advisorWithRoutingOverride.getDefaultChatModel()).isEqualTo("qwen3:8b");
     }
 }

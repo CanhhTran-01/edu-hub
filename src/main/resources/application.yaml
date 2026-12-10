@@ -159,7 +159,8 @@ academic:
 eduhub:
   ai:
     advisor:
-      default-chat-model: ${OLLAMA_DEFAULT_MODEL:qwen3:8b}
+      default-chat-model: ${OLLAMA_DEFAULT_MODEL:qwen3.5:4b}
+      routing-model: ${OLLAMA_ROUTING_MODEL:lfm3:1.7b}
       think-default: ${OLLAMA_THINK_DEFAULT:false}
       maximum-model-calls: 6
       maximum-tool-calls: 8
