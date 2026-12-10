@@ -483,63 +483,9 @@ public final class AdvisorChatExecution {
         finishedInstant = clock.instant();
         stopReason = "COMPLETED";
         cancelScheduledTasks();
-        writeCompletedComponents();
-        writeAnswerText();
+        ChatCompletionEvents.emitAnswerEvents(response, academicProfile, this::writeEvent);
         writeEvent("agent.completed", response);
         closeOutput();
-    }
-
-    private void writeCompletedComponents() {
-        if (academicProfile != null) {
-            writeEvent(
-                    "ui.component", Map.of("type", "academic_profile", "schemaVersion", 1, "payload", academicProfile));
-            writeEvent("context.updated", Map.of("academicProfile", academicProfile));
-        }
-        // Phát đúng payload đã commit, cùng cấu trúc với lịch sử và response trong GET status.
-        if (response.getPayload() != null && response.getPayload().gpaGoal() != null) {
-            var savedGoal = response.getPayload().gpaGoal();
-            writeEvent("ui.component", Map.of("type", "gpa_goal", "schemaVersion", 1, "payload", savedGoal));
-            writeEvent("context.updated", Map.of("gpaGoal", savedGoal));
-        }
-        if (response.getPayload() != null && response.getPayload().prerequisiteImpact() != null) {
-            var savedPrerequisites = response.getPayload().prerequisiteImpact();
-            writeEvent(
-                    "ui.component",
-                    Map.of("type", "prerequisite_impact", "schemaVersion", 1, "payload", savedPrerequisites));
-            writeEvent("context.updated", Map.of("prerequisiteImpact", savedPrerequisites));
-        }
-        if (response.getPayload() != null && response.getPayload().examScore() != null) {
-            var savedExamScore = response.getPayload().examScore();
-            writeEvent("ui.component", Map.of("type", "exam_score", "schemaVersion", 1, "payload", savedExamScore));
-            writeEvent("context.updated", Map.of("examScore", savedExamScore));
-        }
-        if (response.getPayload() != null && response.getPayload().academicProgress() != null) {
-            var savedProgress = response.getPayload().academicProgress();
-            writeEvent(
-                    "ui.component", Map.of("type", "academic_progress", "schemaVersion", 1, "payload", savedProgress));
-            writeEvent("context.updated", Map.of("academicProgress", savedProgress));
-        }
-        if (response.getPayload() != null && response.getPayload().graduationGoal() != null) {
-            var savedGraduation = response.getPayload().graduationGoal();
-            writeEvent(
-                    "ui.component", Map.of("type", "graduation_goal", "schemaVersion", 1, "payload", savedGraduation));
-            writeEvent("context.updated", Map.of("graduationGoal", savedGraduation));
-        }
-        if (!response.getCitations().isEmpty())
-            writeEvent(
-                    "ui.component",
-                    Map.of("type", "knowledge_sources", "schemaVersion", 1, "payload", response.getCitations()));
-    }
-
-    private void writeAnswerText() {
-        // Buffer câu trả lời để hậu kiểm và kiểm tra lại nguồn trước khi phát, không giả lập tốc độ gõ.
-        String content = response.getContent();
-        for (int offset = 0; offset < content.length(); ) {
-            int end =
-                    content.offsetByCodePoints(offset, Math.min(256, content.codePointCount(offset, content.length())));
-            writeEvent("text.delta", Map.of("delta", content.substring(offset, end)));
-            offset = end;
-        }
     }
 
     public synchronized void cancel(String reason) {
