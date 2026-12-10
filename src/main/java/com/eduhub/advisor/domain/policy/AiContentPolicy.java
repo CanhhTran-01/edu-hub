@@ -15,12 +15,11 @@ public final class AiContentPolicy {
             Pattern.compile("(?iu)(mật\\s*khẩu|password|api[-_ ]?key|access[-_ ]?token|secret)\\s*[:=]\\s*\\S+");
     private static final Pattern CITATION = Pattern.compile("\\[K([^]\\r\\n]*)(])?");
     private static final Pattern NUMERIC_LITERAL = Pattern.compile("\\p{Nd}+(?:[.,]\\p{Nd}+)?");
-    private static final String GRADE_LETTER =
-            "(?<![\\p{L}\\p{N}_+＋-])([ABCDF](?:\\h*[+＋])?+)(?![\\p{L}\\p{N}_+＋-])";
+    private static final String GRADE_LETTER = "(?<![\\p{L}\\p{N}_+＋-])([ABCDF](?:\\h*[+＋])?+)(?![\\p{L}\\p{N}_+＋-])";
     private static final Pattern GRADE_LETTER_MENTION = Pattern.compile("(?iu)" + GRADE_LETTER);
     // Dùng ranh giới từ Unicode để nhận được cụm bắt đầu bằng chữ đ, như “để đạt”.
-    private static final Pattern EXPLICIT_EXAM_GRADE_TARGET = Pattern.compile(
-            "(?iU)\\b(?:để đạt|(?<!không )(?:muốn|cần)(?: đạt)?|mục tiêu|^đạt)(?:\\s+là)?[\\s:=]+"
+    private static final Pattern EXPLICIT_EXAM_GRADE_TARGET =
+            Pattern.compile("(?iU)\\b(?:để đạt|(?<!không )(?:muốn|cần)(?: đạt)?|mục tiêu|^đạt)(?:\\s+là)?[\\s:=]+"
                     + "(?:(?:được|từ|ít nhất|mức|điểm(?: chữ)?)\\s+)*[\"'`“‘(]?"
                     + GRADE_LETTER);
 
@@ -64,7 +63,8 @@ public final class AiContentPolicy {
 
         String targetGradeLetter = normalizeGradeLetterMention(targetMention);
         // Câu so sánh nhiều mức cần để Agent xử lý theo ngữ cảnh, không ép tính một mức.
-        boolean mentionsDifferentGrade = GRADE_LETTER_MENTION.matcher(question)
+        boolean mentionsDifferentGrade = GRADE_LETTER_MENTION
+                .matcher(question)
                 .results()
                 .map(AiContentPolicy::normalizeGradeLetterMention)
                 .anyMatch(gradeLetter -> !gradeLetter.equals(targetGradeLetter));

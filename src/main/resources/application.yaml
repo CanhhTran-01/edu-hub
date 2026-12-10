@@ -196,6 +196,7 @@ eduhub:
       top-k: 3
       similarity-threshold: 0.70
       chunk-size: 800
+      chunk-overlap: 100
       max-file-size: 20MB
       embedding-model: ${AI_EMBEDDING_MODEL:bge-m3}
       embedding-dimensions: ${AI_EMBEDDING_DIMENSIONS:1024}

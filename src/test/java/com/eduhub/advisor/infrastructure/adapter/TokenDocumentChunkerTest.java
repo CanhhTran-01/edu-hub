@@ -2,6 +2,7 @@ package com.eduhub.advisor.infrastructure.adapter;
 
 import static org.assertj.core.api.Assertions.*;
 
+import com.eduhub.advisor.application.port.KnowledgeChunkPort.ChunkContent;
 import com.eduhub.advisor.infrastructure.config.AiRagProperties;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
@@ -27,6 +28,7 @@ class TokenDocumentChunkerTest {
         var counter = new AiTokenCounter();
         var properties = new AiRagProperties();
         properties.setChunkSize(400);
+        properties.setChunkOverlap(0);
         var chunker = new TokenDocumentChunker(properties, counter);
         String text = IntStream.rangeClosed(1, 80)
                 .mapToObj(paragraphNumber -> "Nội dung đăng ký học phần phải đáp ứng đầy đủ điều kiện tiên quyết số "
@@ -43,6 +45,45 @@ class TokenDocumentChunkerTest {
                     .isEqualTo(counter.countTokens(chunk.content()))
                     .isLessThanOrEqualTo(properties.getChunkSize());
         });
+    }
+
+    @Test
+    void defaultWindowsShareOneHundredTokensWithinTheEightHundredTokenBudget() {
+        var counter = new AiTokenCounter();
+        var chunker = new TokenDocumentChunker(new AiRagProperties(), counter);
+        String firstNewText = "alpha" + " alpha".repeat(699);
+        String sharedText = "boundary" + " beta".repeat(99);
+        String secondNewText = "gamma" + " gamma".repeat(699);
+        String text = String.join(" ", firstNewText, sharedText, secondNewText);
+
+        assertThat(counter.countTokens(sharedText)).isEqualTo(100);
+        assertThat(chunker.chunk(text, 5))
+                .containsExactly(
+                        new ChunkContent(firstNewText + " " + sharedText, 5, 800),
+                        new ChunkContent(sharedText + " " + secondNewText, 5, 800));
+    }
+
+    @Test
+    void keepsFullUnicodeCharactersWhenTokenOffsetsFallInsideThem() {
+        var counter = new AiTokenCounter();
+        var properties = new AiRagProperties();
+        properties.setChunkSize(100);
+        properties.setChunkOverlap(0);
+        var chunker = new TokenDocumentChunker(properties, counter);
+        String text = "alpha" + " alpha".repeat(98) + " 😊 tiếng Việt".repeat(30);
+
+        var chunks = chunker.chunk(text, null);
+
+        assertThat(chunks).hasSizeGreaterThan(1).allSatisfy(chunk -> {
+            assertThat(chunk.tokenCount())
+                    .isEqualTo(counter.countTokens(chunk.content()))
+                    .isLessThanOrEqualTo(100);
+        });
+        assertThat(chunks.stream()
+                        .map(ChunkContent::content)
+                        .collect(Collectors.joining())
+                        .replace(" ", ""))
+                .isEqualTo(text.replace(" ", ""));
     }
 
     @ParameterizedTest

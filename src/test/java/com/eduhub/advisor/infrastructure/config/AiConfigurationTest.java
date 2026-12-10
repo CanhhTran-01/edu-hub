@@ -97,6 +97,16 @@ class AiConfigurationTest {
     }
 
     @Test
+    void overlapMustLeaveRoomForNewTokens() {
+        var properties = new AiRagProperties();
+        properties.setChunkOverlap(0);
+        assertThat(properties.isChunkOverlapValid()).isTrue();
+
+        properties.setChunkOverlap(properties.getChunkSize());
+        assertThat(properties.isChunkOverlapValid()).isFalse();
+    }
+
+    @Test
     void applicationYamlBindsValidAiSettingsWithoutStartingApplicationContext() throws Exception {
         var environment = new MockEnvironment();
         for (var source :
@@ -111,6 +121,8 @@ class AiConfigurationTest {
                 .orElseThrow(
                         () -> new IllegalStateException("Không bind được cấu hình eduhub.ai.rag từ application.yaml"));
         assertThat(properties.getMemoryExchangeLimit()).isEqualTo(7);
+        assertThat(properties.getChunkSize()).isEqualTo(800);
+        assertThat(properties.getChunkOverlap()).isEqualTo(100);
         assertThat(properties.getFallbackMessage()).isNotBlank();
         assertThat(properties.getEmbeddingModel()).isEqualTo("bge-m3");
         assertThat(properties.getEmbeddingDimensions()).isEqualTo(1024);

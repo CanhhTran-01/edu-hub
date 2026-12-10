@@ -40,6 +40,9 @@ public class AiRagProperties {
     @Max(2000)
     private int chunkSize = 800;
 
+    @Min(0)
+    private int chunkOverlap = 100;
+
     private DataSize maxFileSize = DataSize.ofMegabytes(20);
 
     @NotBlank
@@ -83,6 +86,11 @@ public class AiRagProperties {
 
     @NotNull
     private Duration ingestionTimeout = Duration.ofMinutes(10);
+
+    @AssertTrue(message = "Số token lặp giữa các chunk phải nhỏ hơn kích thước chunk")
+    public boolean isChunkOverlapValid() {
+        return chunkOverlap < chunkSize;
+    }
 
     @AssertTrue(message = "Model embedding phải là bge-m3 với 1024 chiều hoặc embeddinggemma với 768 chiều")
     public boolean isEmbeddingConfigurationValid() {

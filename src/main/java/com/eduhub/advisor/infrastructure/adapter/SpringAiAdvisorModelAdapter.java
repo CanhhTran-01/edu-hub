@@ -271,8 +271,8 @@ public class SpringAiAdvisorModelAdapter implements AiAdvisorModelPort {
                     readTaskSummary(decision, originalQuestion, history),
                     readRoutingText(decision, "searchQuery", originalQuestion),
                     null);
-            case ASK_CLARIFICATION ->
-                new ChatRoutingDecision(action, null, null, readClarifyingQuestion(decision, originalQuestion));
+            case ASK_CLARIFICATION -> new ChatRoutingDecision(
+                    action, null, null, readClarifyingQuestion(decision, originalQuestion));
             case OUT_OF_SCOPE -> new ChatRoutingDecision(action, null, null, null);
         };
     }
@@ -323,8 +323,14 @@ public class SpringAiAdvisorModelAdapter implements AiAdvisorModelPort {
 
     private boolean repeatsOriginalQuestion(String clarifyingQuestion, String originalQuestion) {
         // Giữ ranh giới giữa các từ khi bỏ qua dấu câu và khoảng trắng để so sánh.
-        String clarifyingWords = QUESTION_COMPARISON_SEPARATORS.matcher(clarifyingQuestion).replaceAll(" ").strip();
-        String originalWords = QUESTION_COMPARISON_SEPARATORS.matcher(originalQuestion).replaceAll(" ").strip();
+        String clarifyingWords = QUESTION_COMPARISON_SEPARATORS
+                .matcher(clarifyingQuestion)
+                .replaceAll(" ")
+                .strip();
+        String originalWords = QUESTION_COMPARISON_SEPARATORS
+                .matcher(originalQuestion)
+                .replaceAll(" ")
+                .strip();
         return clarifyingWords.equalsIgnoreCase(originalWords);
     }
 

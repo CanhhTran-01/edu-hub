@@ -195,7 +195,8 @@ class AdvisorToolServiceTest {
     @ParameterizedTest
     @CsvSource({"A, A+", "A+, A", "B, B+", "B+, B", "C, C+", "C+, C", "D, D+", "D+, D", "F, D"})
     void explicitExamTargetTakesPriorityOverTheModelsToolArgument(String requestedGrade, String modelGrade) {
-        var execution = examExecution("TP1 là 8.00, TP2 là 8.00, cần thi bao nhiêu điểm để đạt " + requestedGrade + "?");
+        var execution =
+                examExecution("TP1 là 8.00, TP2 là 8.00, cần thi bao nhiêu điểm để đạt " + requestedGrade + "?");
         var componentScore = new BigDecimal("8.00");
         when(examScores.solveMinimumExamScore(any())).thenReturn(previousExam());
 
