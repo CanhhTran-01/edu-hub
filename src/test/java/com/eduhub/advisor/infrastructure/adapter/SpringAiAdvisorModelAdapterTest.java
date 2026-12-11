@@ -537,7 +537,8 @@ class SpringAiAdvisorModelAdapterTest {
         assertThat(options.getToolCallbacks()).isEmpty();
         assertThat(options.getFormat()).isNull();
         assertThat(prompt.getValue().getUserMessage().getText()).contains("K21", "Cách tính GPA tích lũy");
-        assertThat(previewFrames).isEmpty();
+        assertThat(previewFrames).isNotEmpty().allSatisfy(frame -> assertThat(frame.toString())
+                .doesNotContain("[K21]"));
         verifyNoInteractions(tools);
     }
 

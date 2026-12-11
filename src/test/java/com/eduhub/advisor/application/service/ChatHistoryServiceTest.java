@@ -438,6 +438,38 @@ class ChatHistoryServiceTest {
     }
 
     @Test
+    void savesStreamedContentAndPersistsWarningWhenTheSourceBecomesUnavailable() {
+        when(sessions.findOwnedForUpdate(3L, 7L)).thenReturn(Optional.of(session));
+        when(chunks.lockAvailableChunkIds(eq(List.of(21L)), any())).thenReturn(Set.of());
+        when(messages.save(any())).thenAnswer(invocation -> {
+            ChatMessage savedMessage = invocation.getArgument(0);
+            savedMessage.setId(99L);
+            return savedMessage;
+        });
+        var chunk = new RetrievedChunk(21L, 5L, "Quy chế", null, "Nội dung", 10, 0.9, LocalDate.of(2026, 1, 1));
+        String answer = "Đây là hướng dẫn chung.";
+        String warning = "Không tìm thấy tài liệu học vụ phù hợp để đối chiếu.";
+        var response = service.recordExchange(
+                principal,
+                new ChatHistoryService.ConversationContext(3L, null, List.of()),
+                "Học lại?",
+                answer,
+                List.of(chunk),
+                null,
+                warning);
+
+        assertThat(response.getContent()).isEqualTo(answer);
+        assertThat(response.getCitations()).isEmpty();
+        assertThat(response.getPayload().sourceWarning()).isEqualTo(warning);
+        var savedMessages = ArgumentCaptor.forClass(ChatMessage.class);
+        verify(messages, times(2)).save(savedMessages.capture());
+        var decoded = codec.decode(savedMessages.getAllValues().getLast().getContent());
+        assertThat(decoded.text()).isEqualTo(answer);
+        assertThat(decoded.payload().sourceWarning()).isEqualTo(warning);
+        verify(references, never()).saveAll(any());
+    }
+
+    @Test
     void pairsRecentExchangesAndDropsThePairWithUnavailableReferences() {
         when(sessions.findByIdAndUserIdAndDeletedFalse(3L, 7L)).thenReturn(Optional.of(session));
         var firstQuestion = question(10L, "Quy chế học lại?");

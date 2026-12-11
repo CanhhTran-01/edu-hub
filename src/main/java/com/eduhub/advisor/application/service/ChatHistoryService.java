@@ -291,9 +291,9 @@ public class ChatHistoryService {
             return null;
         // Không nạp lại phần RAG đã mất nguồn chỉ vì cùng message có kết quả học vụ hợp lệ.
         return hasAcademicContext
-                        && !messageReferences.isEmpty()
-                        && messageReferences.stream()
-                                .anyMatch(reference -> !Boolean.TRUE.equals(reference.getSourceAvailable()))
+                        && (decoded.payload().sourceWarning() != null
+                                || messageReferences.stream()
+                                        .anyMatch(reference -> !Boolean.TRUE.equals(reference.getSourceAvailable())))
                 ? "Kết quả học vụ lịch sử; chỉ dùng điều kiện từ payload, phải đọc lại dữ liệu khi tính tiếp."
                 : decoded.text();
     }
@@ -316,17 +316,40 @@ public class ChatHistoryService {
             String proposedContent,
             List<RetrievedChunk> citedChunks,
             AdvisorMessagePayloadResponse proposedPayload) {
+        return recordExchange(principal, context, question, proposedContent, citedChunks, proposedPayload, null);
+    }
+
+    @Transactional
+    public ChatResponse recordExchange(
+            Jwt principal,
+            ConversationContext context,
+            String question,
+            String proposedContent,
+            List<RetrievedChunk> sourceChunks,
+            AdvisorMessagePayloadResponse proposedPayload,
+            String sourceWarningWhenUnavailable) {
         Long userId = accessService.requireStudent(principal).getId();
         var now = LocalDateTime.now(clock);
         var session = lockOrCreateSession(userId, context, question, now);
 
-        var verifiedExchange = verifyExchangeSources(proposedContent, citedChunks, proposedPayload);
+        var verifiedExchange = verifyExchangeSources(
+                proposedContent, sourceChunks, proposedPayload, sourceWarningWhenUnavailable != null);
         String content = verifiedExchange.content();
         var referencesToSave = verifiedExchange.references();
+        String sourceWarning = referencesToSave.isEmpty() ? sourceWarningWhenUnavailable : null;
+        if (sourceWarning != null && proposedPayload == null) {
+            proposedPayload = new AdvisorMessagePayloadResponse(
+                    AdvisorMessagePayloadResponse.SCHEMA_VERSION,
+                    AdvisorMessagePayloadResponse.TYPE,
+                    content,
+                    false,
+                    null,
+                    null);
+        }
         // Chỉ service này ghi lịch sử. Cả cặp message và tham chiếu cùng commit; gọi AI đã hoàn tất bên ngoài
         // transaction.
         messageRepository.save(new ChatMessage(session, ChatMessageRole.USER, question, now));
-        var payload = proposedPayload == null ? null : proposedPayload.withText(content);
+        var payload = proposedPayload == null ? null : proposedPayload.withTextAndSourceWarning(content, sourceWarning);
         ChatMessage assistantMessage = messageRepository.save(new ChatMessage(
                 session, ChatMessageRole.ASSISTANT, payload == null ? content : contentCodec.encode(payload), now));
         if (!referencesToSave.isEmpty()) {
@@ -347,17 +370,26 @@ public class ChatHistoryService {
     }
 
     private VerifiedExchange verifyExchangeSources(
-            String proposedContent, List<RetrievedChunk> citedChunks, AdvisorMessagePayloadResponse proposedPayload) {
-        List<Long> citedChunkIds =
-                citedChunks.stream().map(RetrievedChunk::chunkId).toList();
+            String proposedContent,
+            List<RetrievedChunk> sourceChunks,
+            AdvisorMessagePayloadResponse proposedPayload,
+            boolean usesSeparateSourceList) {
+        List<Long> sourceChunkIds =
+                sourceChunks.stream().map(RetrievedChunk::chunkId).toList();
         // Nguồn có thể bị vô hiệu hóa trong lúc gọi AI; kiểm tra lại ngay trước khi ghi lịch sử.
-        if (!chunkPort
-                .lockAvailableChunkIds(citedChunkIds, LocalDate.now(clock))
-                .containsAll(citedChunkIds)) {
+        var availableChunkIds = chunkPort.lockAvailableChunkIds(sourceChunkIds, LocalDate.now(clock));
+        if (usesSeparateSourceList) {
+            // Danh sách tham khảo chỉ giữ nguồn còn hiệu lực; nội dung đã stream được lưu kèm cảnh báo nếu hết nguồn.
+            var availableSources = sourceChunks.stream()
+                    .filter(chunk -> availableChunkIds.contains(chunk.chunkId()))
+                    .toList();
+            return new VerifiedExchange(proposedContent, availableSources);
+        }
+        if (!availableChunkIds.containsAll(sourceChunkIds)) {
             String content = proposedPayload == null ? properties.getFallbackMessage() : proposedPayload.text();
             return new VerifiedExchange(content, List.of());
         }
-        return new VerifiedExchange(proposedContent, citedChunks);
+        return new VerifiedExchange(proposedContent, sourceChunks);
     }
 
     private Map<Long, List<ReferenceProjection>> loadReferences(Long userId, List<ChatMessage> messages) {

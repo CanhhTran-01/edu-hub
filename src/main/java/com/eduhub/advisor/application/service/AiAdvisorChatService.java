@@ -47,6 +47,12 @@ import org.springframework.stereotype.Service;
 @Service
 @Slf4j
 public class AiAdvisorChatService {
+    private static final String RAG_SOURCE_WARNING = "Không tìm thấy tài liệu học vụ phù hợp để đối chiếu. "
+            + "Câu trả lời của AI có thể chưa phản ánh quy định hiện hành. "
+            + "Bạn nên kiểm tra lại với nguồn chính thức.";
+    private static final String HYBRID_SOURCE_WARNING =
+            "Không tìm thấy tài liệu học vụ để đối chiếu phần giải thích quy chế. "
+                    + "Bạn nên kiểm tra phần này với nguồn chính thức.";
     private static final int MAXIMUM_ACADEMIC_TEXT_CHARACTERS = 18000;
     private static final int MAXIMUM_KNOWLEDGE_TEXT_CHARACTERS = 20000;
     private static final String CAPABILITIES_MESSAGE =
@@ -218,19 +224,14 @@ public class AiAdvisorChatService {
                 case RAG_ONLY -> {
                     var passages = toolService.searchAcademicKnowledge(execution, routing.searchQuery());
                     execution.checkCanContinue();
-                    if (passages.isEmpty()) {
-                        completeAnswer(
-                                execution, new AnswerContent(ragProperties.getFallbackMessage(), false), List.of());
-                        return;
-                    }
                     String modelAnswerText = modelPort.answerFromKnowledge(execution, routing.searchQuery(), passages);
                     processingStage = "VERIFY_AND_SAVE";
-                    completeVerifiedAnswer(execution, modelAnswerText, routing.action());
+                    completeAnswerWithSources(execution, modelAnswerText, routing.action());
                 }
                 case RUN_AGENT -> {
                     String modelAnswerText = modelPort.answer(execution, history, routing.taskSummary());
                     processingStage = "VERIFY_AND_SAVE";
-                    completeVerifiedAnswer(execution, modelAnswerText, routing.action());
+                    completeVerifiedAnswer(execution, modelAnswerText);
                 }
                 case HYBRID -> {
                     var passages = toolService.searchAcademicKnowledge(execution, routing.searchQuery());
@@ -239,7 +240,7 @@ public class AiAdvisorChatService {
                     String modelAnswerText =
                             modelPort.answerWithToolsAndKnowledge(execution, history, routing.taskSummary(), passages);
                     processingStage = "VERIFY_AND_SAVE";
-                    completeVerifiedAnswer(execution, modelAnswerText, routing.action());
+                    completeAnswerWithSources(execution, modelAnswerText, routing.action());
                 }
             }
 
@@ -270,23 +271,13 @@ public class AiAdvisorChatService {
         }
     }
 
-    private void completeVerifiedAnswer(
-            AdvisorChatExecution execution, String modelAnswerText, AdvisorChatAction action) {
+    private void completeVerifiedAnswer(AdvisorChatExecution execution, String modelAnswerText) {
         execution.publish("agent.verifying", Map.of("displayMessage", "Đang tổng hợp các nguồn thông tin…"));
         var citedChunks = selectVerifiedCitations(execution, modelAnswerText);
-        if (action == AdvisorChatAction.RAG_ONLY) {
-            String content = citedChunks.isEmpty()
-                    ? ragProperties.getFallbackMessage()
-                    : AiContentPolicy.redactPromptText(modelAnswerText);
-            completeAnswer(execution, new AnswerContent(content, false), citedChunks);
-            return;
-        }
         // 5. Xác định nội dung câu trả lời cuối cùng dựa trên dữ liệu đã xác minh.
         var answer = selectAnswerContent(execution, modelAnswerText, !citedChunks.isEmpty());
         answer = combineAcademicAnswers(execution, answer);
-        if (action == AdvisorChatAction.HYBRID && hasAcademicResult(execution)) {
-            answer = appendHybridExplanation(answer, modelAnswerText, citedChunks);
-        } else if ((execution.getAcademicProgress() != null || execution.getGraduationGoal() != null)
+        if ((execution.getAcademicProgress() != null || execution.getGraduationGoal() != null)
                 && !AiContentPolicy.hasCitationMarker(modelAnswerText)) {
             String comment = AiContentPolicy.normalizeAcademicComment(
                     modelAnswerText, properties.getMaximumSimulationCommentCharacters());
@@ -298,25 +289,50 @@ public class AiAdvisorChatService {
         completeAnswer(execution, answer, citedChunks);
     }
 
-    private boolean hasAcademicResult(AdvisorChatExecution execution) {
-        return execution.getAcademicProfile() != null
-                || execution.getGpaGoal() != null
-                || execution.getPrerequisiteImpact() != null
-                || execution.getExamScore() != null
-                || execution.getAcademicProgress() != null
-                || execution.getGraduationGoal() != null;
+    private void completeAnswerWithSources(
+            AdvisorChatExecution execution, String modelAnswerText, AdvisorChatAction action) {
+        execution.publish("agent.verifying", Map.of("displayMessage", "Đang tổng hợp các nguồn thông tin…"));
+        String explanation = AiContentPolicy.formatAnswerWithoutSourceMarkers(
+                        Objects.requireNonNullElse(modelAnswerText, ""))
+                .strip();
+        boolean isHybrid = action == AdvisorChatAction.HYBRID;
+        var answer = new AnswerContent(
+                explanation.isEmpty() ? "Mình chưa nhận được nội dung trả lời từ AI." : explanation,
+                isHybrid && isSafeClarification(explanation));
+        if (isHybrid && hasAcademicAnswer(execution)) {
+            // Chỉ dùng kết quả công cụ để dựng phần học vụ, rồi ghép lời giải thích đã stream cho lịch sử.
+            var academicAnswer = combineAcademicAnswers(execution, selectAnswerContent(execution, "", false));
+            answer = explanation.isEmpty()
+                    ? academicAnswer
+                    : new AnswerContent(
+                            academicAnswer.content() + "\n\n" + explanation, academicAnswer.clarification());
+        }
+        var payload = buildMessagePayload(execution, answer);
+        var sourceChunks = execution.getRetrievedChunks();
+        String content = answer.content();
+        String sourceWarning = isHybrid ? HYBRID_SOURCE_WARNING : RAG_SOURCE_WARNING;
+        execution.complete(() -> historyService.recordExchange(
+                execution.getPrincipal(),
+                execution.getConversation(),
+                execution.getQuestion(),
+                content,
+                sourceChunks,
+                payload,
+                sourceWarning));
     }
 
-    private AnswerContent appendHybridExplanation(
-            AnswerContent answer, String modelAnswerText, List<RetrievedChunk> citedChunks) {
-        // Số liệu cá nhân và kết quả tính toán đã nằm trong phần BE dựng từ tool.
-        String explanation = citedChunks.isEmpty()
-                ? "Chưa có nguồn tài liệu đã xác minh để giải thích quy chế cho yêu cầu này."
-                : AiContentPolicy.normalizeRegulatoryComment(
-                        modelAnswerText, properties.getMaximumSimulationCommentCharacters());
-        return explanation == null
-                ? answer
-                : new AnswerContent(limitAcademicText(answer.content() + "\n\n" + explanation), answer.clarification());
+    private boolean hasAcademicAnswer(AdvisorChatExecution execution) {
+        return execution.getAcademicProfile() != null
+                || execution.getGpaGoal() != null
+                || execution.hasAttemptedGpaGoalSearch()
+                || execution.getPrerequisiteImpact() != null
+                || execution.hasAttemptedPrerequisiteAnalysis()
+                || execution.getExamScore() != null
+                || execution.hasAttemptedExamScoreCalculation()
+                || execution.getAcademicProgress() != null
+                || execution.hasAttemptedAcademicProgressQuery()
+                || execution.getGraduationGoal() != null
+                || execution.hasAttemptedGraduationGoalAnalysis();
     }
 
     private void completeAnswer(

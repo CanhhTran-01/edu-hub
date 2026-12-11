@@ -121,6 +121,14 @@ class AiAdvisorChatServiceTest {
                         .payload(invocation.getArgument(5))
                         .citations(List.of())
                         .build());
+        when(history.recordExchange(any(), any(), anyString(), anyString(), anyList(), any(), anyString()))
+                .thenAnswer(invocation -> ChatResponse.builder()
+                        .sessionId("3")
+                        .messageId("11")
+                        .content(invocation.getArgument(3))
+                        .payload(invocation.getArgument(5))
+                        .citations(List.of())
+                        .build());
         when(scheduler.schedule(any(Runnable.class), any(Instant.class))).thenReturn(mock(ScheduledFuture.class));
         when(scheduler.scheduleWithFixedDelay(any(Runnable.class), any(Duration.class)))
                 .thenReturn(mock(ScheduledFuture.class));
@@ -217,8 +225,8 @@ class AiAdvisorChatServiceTest {
     }
 
     @ParameterizedTest
-    @CsvSource({"'Theo quy chế [K21].', true", "'Theo quy chế [K999].', false"})
-    void answersKnowledgeDirectlyAndSavesOnlyVerifiedReferences(String modelAnswer, boolean validCitation) {
+    @CsvSource({"'Theo quy chế.'", "'Theo quy chế [K999].'"})
+    void answersKnowledgeAndCollectsRetrievedSourcesWithoutUsingModelMarkers(String modelAnswer) {
         String query = "Cách tính GPA tích lũy";
         var chunk = new KnowledgeChunkPort.RetrievedChunk(
                 21L, 3L, "Quy chế", null, "Nội dung", 10, 0.9, LocalDate.of(2026, 1, 1));
@@ -248,8 +256,10 @@ class AiAdvisorChatServiceTest {
                         eq(principal),
                         any(),
                         anyString(),
-                        eq(validCitation ? modelAnswer : ragSettings.getFallbackMessage()),
-                        eq(validCitation ? List.of(chunk) : List.of()));
+                        eq("Theo quy chế."),
+                        eq(List.of(chunk)),
+                        isNull(),
+                        startsWith("Không tìm thấy tài liệu học vụ phù hợp"));
         assertThat(execution.getStatus().toolCalls()).isZero();
         assertThat(events)
                 .containsExactly(
@@ -257,24 +267,37 @@ class AiAdvisorChatServiceTest {
     }
 
     @Test
-    void returnsKnowledgeFallbackWithoutAnotherModelCallWhenRetrievalIsEmpty() {
+    void answersKnowledgeWithWarningRequestedWhenRetrievalIsEmpty() {
         String query = "Quy chế học lại";
         when(model.classify(any(), anyList()))
                 .thenReturn(new ChatRoutingDecision(AdvisorChatAction.RAG_ONLY, null, query, null));
         when(toolService.searchAcademicKnowledge(any(), eq(query))).thenReturn(List.of());
+        when(model.answerFromKnowledge(any(), eq(query), eq(List.of()))).thenReturn("Đây là hướng dẫn chung.");
         var execution = start(request());
         workers.removeFirst().run();
 
-        assertThat(execution.getStatus().response().getContent()).isEqualTo(ragSettings.getFallbackMessage());
+        assertThat(execution.getStatus().response().getContent()).isEqualTo("Đây là hướng dẫn chung.");
         verify(model).classify(execution, List.of());
+        verify(model).answerFromKnowledge(execution, query, List.of());
         verifyNoMoreInteractions(model);
-        assertThat(events).containsExactly("agent.started", "agent.intent_classified", "text.delta", "agent.completed");
+        verify(history)
+                .recordExchange(
+                        eq(principal),
+                        any(),
+                        anyString(),
+                        eq("Đây là hướng dẫn chung."),
+                        eq(List.of()),
+                        isNull(),
+                        startsWith("Không tìm thấy tài liệu học vụ phù hợp"));
+        assertThat(events)
+                .containsExactly(
+                        "agent.started", "agent.intent_classified", "agent.verifying", "text.delta", "agent.completed");
     }
 
     @ParameterizedTest
-    @CsvSource({"true,K21,true", "true,K99,false", "false,K21,false"})
-    void hybridKeepsTheAcademicResultAndOnlyIncludesVerifiedKnowledge(
-            boolean hasPassages, String citedReference, boolean hasVerifiedCitation) {
+    @CsvSource({"true,K21", "true,K99", "false,K21"})
+    void hybridKeepsTheAcademicResultAndModelExplanationWithoutCitationMarkers(
+            boolean hasPassages, String citedReference) {
         String query = "Quy chế làm tròn điểm tổng kết";
         var chunk = new KnowledgeChunkPort.RetrievedChunk(
                 21L, 3L, "Quy chế", null, "Làm tròn điểm tổng kết.", 10, 0.9, LocalDate.of(2026, 1, 1));
@@ -319,18 +342,17 @@ class AiAdvisorChatServiceTest {
         assertThat(response.getPayload().examScore()).isSameAs(examScore);
         assertThat(response.getContent())
                 .contains("8,943")
-                .contains(
-                        hasVerifiedCitation
-                                ? "Điểm tổng kết được làm tròn theo quy chế."
-                                : "Chưa có nguồn tài liệu đã xác minh");
+                .contains("Điểm tổng kết được làm tròn theo quy chế.")
+                .doesNotContain("[K");
         verify(history)
                 .recordExchange(
                         eq(principal),
                         any(),
                         anyString(),
                         eq(response.getContent()),
-                        eq(hasVerifiedCitation ? List.of(chunk) : List.of()),
-                        any(AdvisorMessagePayloadResponse.class));
+                        eq(hasPassages ? List.of(chunk) : List.of()),
+                        any(AdvisorMessagePayloadResponse.class),
+                        startsWith("Không tìm thấy tài liệu học vụ để đối chiếu phần giải thích quy chế"));
     }
 
     @Test

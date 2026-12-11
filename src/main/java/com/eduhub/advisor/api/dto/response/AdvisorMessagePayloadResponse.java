@@ -18,10 +18,36 @@ public record AdvisorMessagePayloadResponse(
         PrerequisiteImpactResponse prerequisiteImpact,
         MinimumExamScoreResponse examScore,
         AcademicProgressResponse academicProgress,
-        GraduationGoalResponse graduationGoal) {
+        GraduationGoalResponse graduationGoal,
+        String sourceWarning) {
 
     public static final int SCHEMA_VERSION = 3;
     public static final String TYPE = "eduhub.advisor.message";
+
+    public AdvisorMessagePayloadResponse(
+            int schemaVersion,
+            String type,
+            String text,
+            boolean clarification,
+            AdvisorAcademicProfileResponse academicProfile,
+            GpaGoalResponse gpaGoal,
+            PrerequisiteImpactResponse prerequisiteImpact,
+            MinimumExamScoreResponse examScore,
+            AcademicProgressResponse academicProgress,
+            GraduationGoalResponse graduationGoal) {
+        this(
+                schemaVersion,
+                type,
+                text,
+                clarification,
+                academicProfile,
+                gpaGoal,
+                prerequisiteImpact,
+                examScore,
+                academicProgress,
+                graduationGoal,
+                null);
+    }
 
     public AdvisorMessagePayloadResponse(
             int schemaVersion,
@@ -56,6 +82,10 @@ public record AdvisorMessagePayloadResponse(
     }
 
     public AdvisorMessagePayloadResponse withText(String text) {
+        return withTextAndSourceWarning(text, sourceWarning);
+    }
+
+    public AdvisorMessagePayloadResponse withTextAndSourceWarning(String text, String sourceWarning) {
         return new AdvisorMessagePayloadResponse(
                 schemaVersion,
                 type,
@@ -66,6 +96,7 @@ public record AdvisorMessagePayloadResponse(
                 prerequisiteImpact,
                 examScore,
                 academicProgress,
-                graduationGoal);
+                graduationGoal,
+                sourceWarning);
     }
 }
