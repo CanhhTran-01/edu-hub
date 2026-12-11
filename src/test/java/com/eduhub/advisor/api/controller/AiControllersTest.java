@@ -32,8 +32,10 @@ import java.time.*;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.regex.Pattern;
 import org.junit.jupiter.api.*;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.springframework.http.ContentDisposition;
@@ -139,6 +141,25 @@ class AiControllersTest {
         assertThat(requests.getAllValues())
                 .extracting(UploadKnowledgeSourceRequest::isConfirmSimilar)
                 .containsExactly(false, true);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"99.10, 99.1", "99.15, 99.2", "99.14, 99.1", "100, 100.0"})
+    void uploadReturnsSimilarityPercentWithExactlyOneDecimal(double originalPercent, String expectedPercent)
+            throws Exception {
+        var candidate = new KnowledgeSourceUploadWarningResponse.SimilarSourceResponse(
+                8L, "Quy chế", "quy-che.txt", LocalDate.of(2026, 1, 1), originalPercent, true);
+        when(sources.upload(eq(principal), any()))
+                .thenReturn(new KnowledgeSourceUploadWarningResponse(
+                        KnowledgeSourceUploadWarningStatus.SIMILAR, null, List.of(candidate)));
+
+        var response = mvc.perform(knowledgeUploadRequest())
+                .andExpect(status().isOk())
+                .andReturn()
+                .getResponse();
+
+        assertThat(response.getContentAsString(StandardCharsets.UTF_8))
+                .containsPattern("\"similarityPercent\"\\s*:\\s*" + Pattern.quote(expectedPercent) + "\\s*[,}]");
     }
 
     private MockMultipartHttpServletRequestBuilder knowledgeUploadRequest() {
