@@ -10,6 +10,7 @@ import com.eduhub.advisor.api.dto.response.AdvisorEventResponse;
 import com.eduhub.advisor.api.dto.response.AdvisorRequestStatusResponse;
 import com.eduhub.advisor.api.dto.response.ChatResponse;
 import com.eduhub.advisor.application.port.KnowledgeChunkPort.RetrievedChunk;
+import com.eduhub.advisor.domain.enums.AdvisorChatAction;
 import com.eduhub.advisor.domain.enums.AdvisorRequestState;
 import com.eduhub.advisor.infrastructure.adapter.AiTokenCounter;
 import com.eduhub.advisor.infrastructure.config.AiAdvisorProperties;
@@ -91,6 +92,7 @@ public final class AdvisorChatExecution {
     private boolean chatModelTimedOut;
     private IntentClassificationCall intentClassificationCall;
     private IntentClassificationUsage intentClassificationUsage;
+    private boolean intentClassificationPublished;
 
     // Lưu hồ sơ học tập và phản hồi của AI
     private AdvisorAcademicProfileResponse academicProfile;
@@ -333,6 +335,21 @@ public final class AdvisorChatExecution {
             String model, String serializedContext, int maximumOutputTokens) {
         reserveModelCall(serializedContext, maximumOutputTokens);
         intentClassificationCall = new IntentClassificationCall(model);
+    }
+
+    public synchronized void publishIntentClassified(AdvisorChatAction action) {
+        if (intentClassificationPublished) return;
+        String displayMessage =
+                switch (action) {
+                    case RAG_ONLY -> "Đã xác định yêu cầu. Đang tra cứu tài liệu học vụ…";
+                    case RUN_AGENT -> "Đã xác định yêu cầu. Tiến hành xử lý tác vụ...";
+                    case HYBRID -> "Đã xác định yêu cầu. Đang tra cứu tài liệu và xử lý tác vụ học vụ…";
+                    case ASK_CLARIFICATION, OUT_OF_SCOPE -> null;
+                };
+        if (displayMessage == null) return;
+        // Adapter có thể đã phát bước này trước khi model sinh xong lời chuyển giao.
+        publish("agent.intent_classified", Map.of("displayMessage", displayMessage));
+        intentClassificationPublished = true;
     }
 
     private void reserveModelCall(String serializedContext, int maximumOutputTokens) {

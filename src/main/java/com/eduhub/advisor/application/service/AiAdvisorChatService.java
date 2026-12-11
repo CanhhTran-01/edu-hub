@@ -209,13 +209,13 @@ public class AiAdvisorChatService {
             var routing = modelPort.classify(execution, history);
             execution.checkCanContinue();
             processingStage = routing.action().name();
+            execution.publishIntentClassified(routing.action());
             switch (routing.action()) {
                 case ASK_CLARIFICATION -> completeAnswer(
                         execution, new AnswerContent(routing.clarifyingQuestion(), true), List.of());
                 case OUT_OF_SCOPE -> completeAnswer(
                         execution, new AnswerContent(OUT_OF_SCOPE_MESSAGE, false), List.of());
                 case RAG_ONLY -> {
-                    publishIntentClassified(execution, "Đã xác định yêu cầu. Đang tra cứu tài liệu học vụ…");
                     var passages = toolService.searchAcademicKnowledge(execution, routing.searchQuery());
                     execution.checkCanContinue();
                     if (passages.isEmpty()) {
@@ -228,14 +228,11 @@ public class AiAdvisorChatService {
                     completeVerifiedAnswer(execution, modelAnswerText, routing.action());
                 }
                 case RUN_AGENT -> {
-                    publishIntentClassified(execution, "Đã xác định yêu cầu. Tiến hành xử lý tác vụ...");
                     String modelAnswerText = modelPort.answer(execution, history, routing.taskSummary());
                     processingStage = "VERIFY_AND_SAVE";
                     completeVerifiedAnswer(execution, modelAnswerText, routing.action());
                 }
                 case HYBRID -> {
-                    publishIntentClassified(
-                            execution, "Đã xác định yêu cầu. Đang tra cứu tài liệu và xử lý tác vụ học vụ…");
                     var passages = toolService.searchAcademicKnowledge(execution, routing.searchQuery());
                     execution.checkCanContinue();
                     // Kết quả tra cứu rỗng vẫn được chuyển cho Agent để tiếp tục dùng các tool học vụ.
@@ -271,10 +268,6 @@ public class AiAdvisorChatService {
         } finally {
             finishWorkerExecution(execution);
         }
-    }
-
-    private void publishIntentClassified(AdvisorChatExecution execution, String displayMessage) {
-        execution.publish("agent.intent_classified", Map.of("displayMessage", displayMessage));
     }
 
     private void completeVerifiedAnswer(

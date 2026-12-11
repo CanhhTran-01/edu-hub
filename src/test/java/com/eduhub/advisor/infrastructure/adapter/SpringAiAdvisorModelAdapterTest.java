@@ -89,6 +89,7 @@ class SpringAiAdvisorModelAdapterTest {
     AiRagProperties ragProperties = new AiRagProperties();
     LinkedBlockingQueue<AdvisorEventResponse> previewFrames = new LinkedBlockingQueue<>();
     LinkedBlockingQueue<AdvisorEventResponse> intentPreviewFrames = new LinkedBlockingQueue<>();
+    LinkedBlockingQueue<AdvisorEventResponse> intentClassifiedFrames = new LinkedBlockingQueue<>();
     AiTokenCounter counter = mock(AiTokenCounter.class);
     Clock clock = Clock.fixed(Instant.parse("2026-11-25T17:00:00Z"), ZoneId.of("Asia/Ho_Chi_Minh"));
     AdvisorChatExecution execution;
@@ -142,6 +143,7 @@ class SpringAiAdvisorModelAdapterTest {
                         intentPreviewFrames.add(event);
                         return;
                     }
+                    if ("agent.intent_classified".equals(name)) intentClassifiedFrames.add(event);
                     eventNames.add(name);
                     events.add(event);
                 },
@@ -171,7 +173,7 @@ class SpringAiAdvisorModelAdapterTest {
                                 new Generation(
                                         new AssistantMessage(
                                                 """
-                {"action":"RUN_AGENT","taskSummary":"  Recalculate the minimum exam score for A+.  "}
+                {"openingMessage":"","routing":{"action":"RUN_AGENT","taskSummary":"  Recalculate the minimum exam score for A+.  "},"handoffMessage":""}
                 """)))));
         var history = List.of(new ConversationExchange("Cần bao nhiêu điểm để đạt A?", "Bạn đã nhập TP1 và TP2."));
 
@@ -194,42 +196,77 @@ class SpringAiAdvisorModelAdapterTest {
         assertThat(execution.getStatus().reservedTokens()).isEqualTo(512 + options.getMaxTokens());
         assertThat(previewFrames).isEmpty();
         assertThat(intentPreviewFrames).isEmpty();
+        assertThat(eventNames).containsExactly("agent.intent_classified");
         verifyNoInteractions(tools);
     }
 
     @Test
-    void publishesOnlyTheDecodedIntentPreviewBeforeRoutingIsComplete() throws Exception {
+    void streamsTheOpeningAndHandoffOnOppositeSidesOfClassification() throws Exception {
         String searchQuery = "Quy chế ".repeat(150);
         var modelChunks = Sinks.many().unicast().<ChatResponse>onBackpressureBuffer();
         when(model.stream(any(Prompt.class))).thenReturn(modelChunks.asFlux());
         var decision = CompletableFuture.supplyAsync(() -> adapter.classify(execution, List.of()));
         try {
             modelChunks.emitNext(
-                    textResponse("{\"action\":\"HYBRID\",\"searchQuery\":\"%s\",\"displayMessage\":\"Mình sẽ xem đi\\u1"
-                            .formatted(searchQuery)),
-                    Sinks.EmitFailureHandler.FAIL_FAST);
+                    textResponse("{\"openingMessage\":\"Mình sẽ xem đi\\u1"), Sinks.EmitFailureHandler.FAIL_FAST);
             var preview = intentPreviewFrames.poll(3, TimeUnit.SECONDS);
             assertThat(preview).isNotNull();
-            assertThat(preview.data()).isEqualTo(Map.of("displayMessage", "Mình sẽ xem"));
+            assertThat(preview.data())
+                    .isEqualTo(Map.of("displayMessage", "Mình sẽ xem", "text", "Mình sẽ xem", "replace", false));
             assertThat(decision).isNotDone();
 
             modelChunks.emitNext(textResponse("EC1u kiện cho sv@"), Sinks.EmitFailureHandler.FAIL_FAST);
             var nextPreview = intentPreviewFrames.poll(3, TimeUnit.SECONDS);
             assertThat(nextPreview).isNotNull();
-            assertThat(nextPreview.data()).isEqualTo(Map.of("displayMessage", "Mình sẽ xem điều kiện cho"));
+            assertThat(nextPreview.data())
+                    .isEqualTo(Map.of(
+                            "displayMessage", "Mình sẽ xem điều kiện cho", "text", " điều kiện cho", "replace", false));
 
             modelChunks.emitNext(textResponse("example.edu.vn.\""), Sinks.EmitFailureHandler.FAIL_FAST);
             var finalPreview = intentPreviewFrames.poll(3, TimeUnit.SECONDS);
             assertThat(finalPreview).isNotNull();
             assertThat(finalPreview.data())
-                    .isEqualTo(Map.of("displayMessage", "Mình sẽ xem điều kiện cho [đã ẩn email]."));
+                    .isEqualTo(Map.of(
+                            "displayMessage",
+                            "Mình sẽ xem điều kiện cho [đã ẩn email].",
+                            "text",
+                            " [đã ẩn email].",
+                            "replace",
+                            false));
             assertThat(decision).isNotDone();
             modelChunks.emitNext(
-                    textResponse(",\"taskSummary\":\"Check prerequisites.\"}"), Sinks.EmitFailureHandler.FAIL_FAST);
+                    textResponse((",\"routing\":{\"action\":\"HYBRID\",\"searchQuery\":\"%s\","
+                                    + "\"taskSummary\":\"Check prerequisites.\"")
+                            .formatted(searchQuery)),
+                    Sinks.EmitFailureHandler.FAIL_FAST);
+            assertThat(intentClassifiedFrames.poll(100, TimeUnit.MILLISECONDS)).isNull();
+
+            modelChunks.emitNext(
+                    textResponse("},\"handoffMessage\":\"Mình sẽ xem dữ"), Sinks.EmitFailureHandler.FAIL_FAST);
+            var classified = intentClassifiedFrames.poll(3, TimeUnit.SECONDS);
+            var handoff = intentPreviewFrames.poll(3, TimeUnit.SECONDS);
+            assertThat(classified).isNotNull();
+            assertThat(handoff).isNotNull();
+            assertThat(classified.sequence())
+                    .isGreaterThan(finalPreview.sequence())
+                    .isLessThan(handoff.sequence());
+            assertThat(handoff.data())
+                    .isEqualTo(Map.of("displayMessage", "Mình sẽ xem", "text", "Mình sẽ xem", "replace", false));
+            assertThat(decision).isNotDone();
+
+            modelChunks.emitNext(textResponse(" liệu.\"}"), Sinks.EmitFailureHandler.FAIL_FAST);
+            var lastHandoff = intentPreviewFrames.poll(3, TimeUnit.SECONDS);
+            assertThat(lastHandoff).isNotNull();
+            assertThat(lastHandoff.data())
+                    .isEqualTo(Map.of("displayMessage", "Mình sẽ xem dữ liệu.", "text", " dữ liệu.", "replace", false));
         } finally {
             modelChunks.tryEmitComplete();
         }
-        assertThat(decision.get(3, TimeUnit.SECONDS).taskSummary()).isEqualTo("Check prerequisites.");
+        var routing = decision.get(3, TimeUnit.SECONDS);
+        assertThat(routing.taskSummary()).isEqualTo("Check prerequisites.");
+        assertThat(routing.searchQuery()).isEqualTo(searchQuery.trim());
+        execution.publishIntentClassified(routing.action());
+        assertThat(eventNames).containsExactly("agent.intent_classified");
         assertThat(intentPreviewFrames).isEmpty();
         assertThat(previewFrames).isEmpty();
         verify(model).stream(any(Prompt.class));
@@ -249,7 +286,11 @@ class SpringAiAdvisorModelAdapterTest {
             modelChunks.emitNext(textResponse("ONLY\""), Sinks.EmitFailureHandler.FAIL_FAST);
             var preview = intentPreviewFrames.poll(3, TimeUnit.SECONDS);
             assertThat(preview).isNotNull();
-            assertThat(preview.data()).isEqualTo(Map.of("displayMessage", "Mình sẽ tìm quy chế học vụ."));
+            assertThat(preview.data())
+                    .isEqualTo(Map.of(
+                            "displayMessage", "Mình sẽ tìm quy chế học vụ.",
+                            "text", "Mình sẽ tìm quy chế học vụ.",
+                            "replace", false));
             assertThat(decision).isNotDone();
             modelChunks.emitNext(
                     textResponse(",\"searchQuery\":\"Quy chế học vụ\"}"), Sinks.EmitFailureHandler.FAIL_FAST);
@@ -267,7 +308,9 @@ class SpringAiAdvisorModelAdapterTest {
                 "{\"extra\":{\"action\":\"RUN_AGENT\",\"displayMessage\":\"Nội dung nội bộ.\"},\"action\":\"OUT_OF_SCOPE\"}",
                 "{\"displayMessage\":\"Nội dung nội bộ.\",\"action\":\"OUT_OF_SCOPE\"}",
                 "{\"action\":\"OUT_OF_SCOPE\",\"displayMessage\":\"Nội dung nội bộ.\"}",
-                "{\"action\":\"ASK_CLARIFICATION\",\"displayMessage\":\"Nội dung nội bộ.\"}"
+                "{\"action\":\"ASK_CLARIFICATION\",\"displayMessage\":\"Nội dung nội bộ.\"}",
+                "{\"routing\":{\"action\":\"RUN_AGENT\",\"openingMessage\":\"Nội dung nội bộ.\"}}",
+                "{\"openingMessage\":\"\",\"routing\":{\"action\":\"OUT_OF_SCOPE\"},\"handoffMessage\":\"Nội dung nội bộ.\"}"
             })
     void doesNotPublishTextOutsideTheSupportedIntentPreviewField(String routingJson) {
         streamResponses(textResponse(routingJson));
@@ -611,8 +654,9 @@ class SpringAiAdvisorModelAdapterTest {
         String displayMessage = "Mình sẽ xem kết quả học tập của bạn.";
         var requestBodies = new ArrayList<JsonNode>();
         var mapper = JsonMapper.builder().findAndAddModules().build();
-        String routerReply = mapper.writeValueAsString(
-                Map.of("action", "RUN_AGENT", "displayMessage", displayMessage, "taskSummary", TASK_SUMMARY));
+        var routerReply = mapper.createObjectNode().put("openingMessage", displayMessage);
+        routerReply.putObject("routing").put("action", "RUN_AGENT").put("taskSummary", TASK_SUMMARY);
+        routerReply.put("handoffMessage", "");
         var modelReplies = new ArrayDeque<>(
                 List.of(
                         mapper.writeValueAsString(Map.of(
@@ -623,7 +667,7 @@ class SpringAiAdvisorModelAdapterTest {
                                         "done_reason",
                                         "stop",
                                         "message",
-                                        Map.of("role", "assistant", "content", routerReply)))
+                                        Map.of("role", "assistant", "content", routerReply.toString())))
                                 + "\n",
                         """
                 {"model":"qwen3:4b","done":false,"message":{"role":"assistant","content":"","thinking":"Phân tích "}}
@@ -662,7 +706,7 @@ class SpringAiAdvisorModelAdapterTest {
         var routing = ollamaAdapter.classify(execution, List.of());
         assertThat(routing.action()).isEqualTo(AdvisorChatAction.RUN_AGENT);
         assertThat(intentPreviewFrames).singleElement().satisfies(preview -> assertThat(preview.data())
-                .isEqualTo(Map.of("displayMessage", displayMessage)));
+                .isEqualTo(Map.of("displayMessage", displayMessage, "text", displayMessage, "replace", false)));
         assertThat(ollamaAdapter.answer(execution, List.of(), routing.taskSummary()))
                 .isEqualTo("Đã tra cứu.");
         verify(tools).getAcademicProfile(execution);
@@ -674,15 +718,30 @@ class SpringAiAdvisorModelAdapterTest {
         assertThat(routerRequest.path("model").asString()).isEqualTo(properties.getRoutingModel());
         assertThat(routerRequest.path("think").asBoolean()).isFalse();
         assertThat(routerRequest.path("tools").size()).isZero();
-        var routingBranches = routerRequest.path("format").path("oneOf");
+        var routingFormat = routerRequest.path("format");
+        var outerFields = new ArrayList<String>();
+        routingFormat.path("required").forEach(field -> outerFields.add(field.asString()));
+        assertThat(outerFields).containsExactly("openingMessage", "routing", "handoffMessage");
+        assertThat(routingFormat
+                        .path("properties")
+                        .path("openingMessage")
+                        .path("maxLength")
+                        .asInt())
+                .isEqualTo(160);
+        assertThat(routingFormat
+                        .path("properties")
+                        .path("handoffMessage")
+                        .path("maxLength")
+                        .asInt())
+                .isEqualTo(160);
+        var routingBranches = routingFormat.path("properties").path("routing").path("oneOf");
         var requiredFieldsByAction = Map.of(
-                "RUN_AGENT", Set.of("action", "displayMessage", "taskSummary"),
-                "HYBRID", Set.of("action", "displayMessage", "taskSummary", "searchQuery"),
-                "RAG_ONLY", Set.of("action", "displayMessage", "searchQuery"),
+                "RUN_AGENT", Set.of("action", "taskSummary"),
+                "HYBRID", Set.of("action", "taskSummary", "searchQuery"),
+                "RAG_ONLY", Set.of("action", "searchQuery"),
                 "ASK_CLARIFICATION", Set.of("action", "clarifyingQuestion"),
                 "OUT_OF_SCOPE", Set.of("action"));
-        var maximumCharactersByField =
-                Map.of("displayMessage", 160, "taskSummary", 800, "searchQuery", 2000, "clarifyingQuestion", 500);
+        var maximumCharactersByField = Map.of("taskSummary", 800, "searchQuery", 2000, "clarifyingQuestion", 500);
         assertThat(routingBranches.isArray()).isTrue();
         assertThat(routingBranches.size()).isEqualTo(requiredFieldsByAction.size());
         var actions = new HashSet<String>();

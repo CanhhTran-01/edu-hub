@@ -83,10 +83,10 @@ public class SpringAiAdvisorModelAdapter implements AiAdvisorModelPort {
     private static final int MAXIMUM_TASK_SUMMARY_CHARACTERS = 800;
     private static final int MAXIMUM_SEARCH_QUERY_CHARACTERS = 2000;
     private static final int MAXIMUM_CLARIFICATION_CHARACTERS = 500;
-    // Tính cả các trường đứng trước displayMessage và tối đa hai escape Unicode cho một ký tự.
+    // Tính cả hai đoạn hiển thị, các trường định tuyến và tối đa hai escape Unicode cho một ký tự.
     private static final int MAXIMUM_ROUTING_PREVIEW_PREFIX_CHARACTERS = 128
             + 12
-                    * (MAXIMUM_ROUTING_PREVIEW_CHARACTERS
+                    * (2 * MAXIMUM_ROUTING_PREVIEW_CHARACTERS
                             + MAXIMUM_TASK_SUMMARY_CHARACTERS
                             + MAXIMUM_SEARCH_QUERY_CHARACTERS);
     private static final String DEFAULT_CLARIFYING_QUESTION =
@@ -100,56 +100,62 @@ public class SpringAiAdvisorModelAdapter implements AiAdvisorModelPort {
     private static final String ROUTING_JSON_SCHEMA =
             """
             {
-              "oneOf": [
-                {
-                  "type": "object",
-                  "properties": {
-                    "action": {"type": "string", "enum": ["RUN_AGENT"]},
-                    "displayMessage": {"type": "string", "minLength": 1, "maxLength": %1$d},
-                    "taskSummary": {"type": "string", "minLength": 1, "maxLength": %2$d}
-                  },
-                  "required": ["action", "displayMessage", "taskSummary"],
-                  "additionalProperties": false
+              "type": "object",
+              "properties": {
+                "openingMessage": {"type": "string", "maxLength": %1$d},
+                "routing": {
+                  "oneOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "action": {"type": "string", "enum": ["RUN_AGENT"]},
+                        "taskSummary": {"type": "string", "minLength": 1, "maxLength": %2$d}
+                      },
+                      "required": ["action", "taskSummary"],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "action": {"type": "string", "enum": ["HYBRID"]},
+                        "taskSummary": {"type": "string", "minLength": 1, "maxLength": %2$d},
+                        "searchQuery": {"type": "string", "minLength": 1, "maxLength": %3$d}
+                      },
+                      "required": ["action", "taskSummary", "searchQuery"],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "action": {"type": "string", "enum": ["RAG_ONLY"]},
+                        "searchQuery": {"type": "string", "minLength": 1, "maxLength": %3$d}
+                      },
+                      "required": ["action", "searchQuery"],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "action": {"type": "string", "enum": ["ASK_CLARIFICATION"]},
+                        "clarifyingQuestion": {"type": "string", "minLength": 1, "maxLength": %4$d}
+                      },
+                      "required": ["action", "clarifyingQuestion"],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "action": {"type": "string", "enum": ["OUT_OF_SCOPE"]}
+                      },
+                      "required": ["action"],
+                      "additionalProperties": false
+                    }
+                  ]
                 },
-                {
-                  "type": "object",
-                  "properties": {
-                    "action": {"type": "string", "enum": ["HYBRID"]},
-                    "displayMessage": {"type": "string", "minLength": 1, "maxLength": %1$d},
-                    "taskSummary": {"type": "string", "minLength": 1, "maxLength": %2$d},
-                    "searchQuery": {"type": "string", "minLength": 1, "maxLength": %3$d}
-                  },
-                  "required": ["action", "displayMessage", "taskSummary", "searchQuery"],
-                  "additionalProperties": false
-                },
-                {
-                  "type": "object",
-                  "properties": {
-                    "action": {"type": "string", "enum": ["RAG_ONLY"]},
-                    "displayMessage": {"type": "string", "minLength": 1, "maxLength": %1$d},
-                    "searchQuery": {"type": "string", "minLength": 1, "maxLength": %3$d}
-                  },
-                  "required": ["action", "displayMessage", "searchQuery"],
-                  "additionalProperties": false
-                },
-                {
-                  "type": "object",
-                  "properties": {
-                    "action": {"type": "string", "enum": ["ASK_CLARIFICATION"]},
-                    "clarifyingQuestion": {"type": "string", "minLength": 1, "maxLength": %4$d}
-                  },
-                  "required": ["action", "clarifyingQuestion"],
-                  "additionalProperties": false
-                },
-                {
-                  "type": "object",
-                  "properties": {
-                    "action": {"type": "string", "enum": ["OUT_OF_SCOPE"]}
-                  },
-                  "required": ["action"],
-                  "additionalProperties": false
-                }
-              ]
+                "handoffMessage": {"type": "string", "maxLength": %1$d}
+              },
+              "required": ["openingMessage", "routing", "handoffMessage"],
+              "additionalProperties": false
             }
             """
                     .formatted(
@@ -164,22 +170,23 @@ public class SpringAiAdvisorModelAdapter implements AiAdvisorModelPort {
             - RUN_AGENT: exam calculation, semester GPA plan, prerequisites, graduation goal, personal grades/GPA or progress, greetings or capabilities. "Của tôi" and "kỳ này" identify the student and term. Saved GPA targets and current-semester registrations are backend data. Route identifiable tasks here even with missing inputs. Give taskSummary.
             - RAG_ONLY: general rule, procedure, or formula. Give searchQuery.
             - ASK_CLARIFICATION: use only when the current question or relevant history establishes an academic topic, but the request is unclear. Ask one new Vietnamese question with diacritics that identifies the missing detail and ends in '?'.
-            - OUT_OF_SCOPE: use for topics unrelated to academic advising, even if the question is short or vague. Return action only.
-            For RUN_AGENT, RAG_ONLY and HYBRID, prefer writing action first and displayMessage next so progress can appear early.
-            In displayMessage, write one short progress sentence in Vietnamese with diacritics about what the student wants you to check. State the topic or next step, never an answer, a result, a personal detail, a grade, a number, or internal reasoning. Use plain text.
+            - OUT_OF_SCOPE: use for topics unrelated to academic advising, even if the question is short or vague. Put only action in routing.
+            Write the outer fields in this exact order: openingMessage, routing, handoffMessage.
+            For RUN_AGENT, RAG_ONLY and HYBRID, openingMessage briefly reflects what the student asked for. After routing, handoffMessage says what you will check next. Use both when they convey distinct information and an empty string for either when there is nothing to add. Use empty strings for both in ASK_CLARIFICATION and OUT_OF_SCOPE.
+            Each message is one short plain-text sentence in Vietnamese with diacritics. State the topic or next step. Never include an answer, a result, a personal detail, a grade, a number, internal reasoning or a tool name.
             Follow the JSON schema. Write taskSummary in English, 20 words at most. Keep only facts and inputs from the current question or its relevant history. Never copy example values. Keep names and labels. Write searchQuery in the source language, using Vietnamese for EduHub regulations.
             Copy explicit grade letters from the current question exactly, including any plus sign. A and A+ are distinct, as are B and B+, C and C+, D and D+. Use the current question if history gives a different target.
             For prerequisite follow-ups, resolve the scope using the latest answer to the prior question. A request or confirmation for all courses this semester has a clear scope. Preserve it in taskSummary and proceed without asking for course codes or confirming it again.
 
-            "TP1 là 8, TP2 là 9, cần thi bao nhiêu để đạt A+ và quy chế làm tròn thế nào?" -> {"action":"HYBRID","displayMessage":"Mình sẽ xem mức điểm thi cần đạt và quy chế làm tròn.","taskSummary":"Find the exam score for A+ with TP1=8 and TP2=9.","searchQuery":"Quy chế làm tròn điểm tổng kết"}
-            "TP1 là 8, TP2 là 9, cần thi bao nhiêu để đạt A?" -> {"action":"RUN_AGENT","displayMessage":"Mình sẽ xem mức điểm thi cần đạt cho mục tiêu của bạn.","taskSummary":"Find the exam score for A with TP1=8 and TP2=9."}
-            "Phân tích tiên quyết các môn trong kỳ này và ảnh hưởng nếu trượt" -> {"action":"RUN_AGENT","displayMessage":"Mình sẽ xem điều kiện tiên quyết và ảnh hưởng nếu trượt môn kỳ này.","taskSummary":"Analyze prerequisites and failure impact for all courses registered this semester."}
-            History: user asked about prerequisites this semester; assistant asked "Cả kỳ hay vài môn?". Current question: "Toàn bộ học kì đi" -> {"action":"RUN_AGENT","displayMessage":"Mình sẽ xem điều kiện tiên quyết cho các môn trong cả kỳ.","taskSummary":"Analyze prerequisites for all courses registered this semester."}
-            "Đánh giá tình hình học tập của tôi" -> {"action":"RUN_AGENT","displayMessage":"Mình sẽ xem diễn biến kết quả học tập của bạn.","taskSummary":"Assess the student's progress."}
-            "Tìm phương án để tôi đạt GPA kỳ hiện tại" -> {"action":"RUN_AGENT","displayMessage":"Mình sẽ xem phương án đạt mục tiêu GPA kỳ này.","taskSummary":"Plan for the student's semester GPA goal."}
-            "Công thức tính điểm tổng kết là gì?" -> {"action":"RAG_ONLY","displayMessage":"Mình sẽ tìm quy chế về cách tính điểm tổng kết.","searchQuery":"Công thức tính điểm tổng kết"}
-            "bạn có biết messi không" -> {"action":"OUT_OF_SCOPE"}
-            "Em muốn hỏi về quy chế học vụ" -> {"action":"ASK_CLARIFICATION","clarifyingQuestion":"Bạn muốn hỏi quy chế về điểm, đăng ký học phần hay tốt nghiệp?"}
+            "TP1 là 8, TP2 là 9, cần thi bao nhiêu để đạt A+ và quy chế làm tròn thế nào?" -> {"openingMessage":"Bạn muốn biết mức điểm thi cần đạt và cách làm tròn.","routing":{"action":"HYBRID","taskSummary":"Find the exam score for A+ with TP1=8 and TP2=9.","searchQuery":"Quy chế làm tròn điểm tổng kết"},"handoffMessage":"Mình sẽ tra quy chế và tính theo điểm bạn cung cấp."}
+            "TP1 là 8, TP2 là 9, cần thi bao nhiêu để đạt A?" -> {"openingMessage":"","routing":{"action":"RUN_AGENT","taskSummary":"Find the exam score for A with TP1=8 and TP2=9."},"handoffMessage":"Mình sẽ tính mức điểm thi cần đạt cho mục tiêu của bạn."}
+            "Phân tích tiên quyết các môn trong kỳ này và ảnh hưởng nếu trượt" -> {"openingMessage":"Bạn muốn xem điều kiện tiên quyết cho các môn đang học kỳ này.","routing":{"action":"RUN_AGENT","taskSummary":"Analyze prerequisites and failure impact for all courses registered this semester."},"handoffMessage":"Mình sẽ đối chiếu từng môn và xem các học phần có thể bị ảnh hưởng nếu bạn chưa đạt."}
+            History: user asked about prerequisites this semester; assistant asked "Cả kỳ hay vài môn?". Current question: "Toàn bộ học kì đi" -> {"openingMessage":"Mình hiểu là bạn muốn xem tất cả các môn trong kỳ.","routing":{"action":"RUN_AGENT","taskSummary":"Analyze prerequisites for all courses registered this semester."},"handoffMessage":"Mình sẽ đối chiếu các môn đang đăng ký với chương trình đào tạo."}
+            "Đánh giá tình hình học tập của tôi" -> {"openingMessage":"","routing":{"action":"RUN_AGENT","taskSummary":"Assess the student's progress."},"handoffMessage":"Mình sẽ xem diễn biến kết quả học tập của bạn."}
+            "Tìm phương án để tôi đạt GPA kỳ hiện tại" -> {"openingMessage":"","routing":{"action":"RUN_AGENT","taskSummary":"Plan for the student's semester GPA goal."},"handoffMessage":"Mình sẽ đối chiếu các môn trong kỳ với mục tiêu học tập đã lưu."}
+            "Công thức tính điểm tổng kết là gì?" -> {"openingMessage":"","routing":{"action":"RAG_ONLY","searchQuery":"Công thức tính điểm tổng kết"},"handoffMessage":"Mình sẽ tìm công thức trong quy chế học vụ."}
+            "bạn có biết messi không" -> {"openingMessage":"","routing":{"action":"OUT_OF_SCOPE"},"handoffMessage":""}
+            "Em muốn hỏi về quy chế học vụ" -> {"openingMessage":"","routing":{"action":"ASK_CLARIFICATION","clarifyingQuestion":"Bạn muốn hỏi quy chế về điểm, đăng ký học phần hay tốt nghiệp?"},"handoffMessage":""}
             """;
     private static final String KNOWLEDGE_ANSWER_PROMPT =
             """
@@ -278,6 +285,11 @@ public class SpringAiAdvisorModelAdapter implements AiAdvisorModelPort {
         }
         if (decision == null || !decision.isObject())
             throw new RoutingResponseRejectedException("EXPECTED_JSON_OBJECT", null);
+        var routing = decision.path("routing");
+        if (!routing.isMissingNode()) {
+            if (!routing.isObject()) throw new RoutingResponseRejectedException("INVALID_FIELD_TYPE", "routing");
+            decision = routing;
+        }
         var action = readRoutingAction(decision);
         // Câu hỏi gốc đã qua bước chuẩn hóa và che mẫu nhạy cảm của lượt chat.
         return switch (action) {
@@ -606,84 +618,102 @@ public class SpringAiAdvisorModelAdapter implements AiAdvisorModelPort {
     private final class RoutingPreviewStream {
         private final AdvisorChatExecution execution;
         private final StringBuilder routingPrefix = new StringBuilder();
-        private String publishedText = "";
-        private boolean finished;
+        private String publishedOpening = "";
+        private String publishedHandoff = "";
+        private AdvisorChatAction routingAction;
 
         private RoutingPreviewStream(AdvisorChatExecution execution) {
             this.execution = execution;
         }
 
         private void append(String delta) {
-            if (finished || delta == null || delta.isEmpty()) return;
             int remainingCharacters = MAXIMUM_ROUTING_PREVIEW_PREFIX_CHARACTERS - routingPrefix.length();
+            if (delta == null || delta.isEmpty() || remainingCharacters == 0) return;
             routingPrefix.append(delta, 0, Math.min(delta.length(), remainingCharacters));
             try (var parser = objectMapper.createParser(routingPrefix.toString())) {
                 publishPreview(parser);
-            } catch (JacksonException incompletePrefix) {
-                // Chunk có thể kết thúc giữa một trường. Bước phân loại vẫn kiểm tra JSON hoàn chỉnh.
+            } catch (JacksonException | RoutingResponseRejectedException unreadablePrefix) {
+                // Chunk có thể kết thúc giữa một trường. Kết quả hoàn chỉnh vẫn được kiểm tra trước khi chạy nhánh.
             }
-            finished |= routingPrefix.length() == MAXIMUM_ROUTING_PREVIEW_PREFIX_CHARACTERS;
         }
 
         private void publishPreview(JsonParser parser) {
             if (parser.nextToken() != JsonToken.START_OBJECT) return;
-            boolean hasPreviewAction = false;
-            int displayMessageOffset = -1;
+            int handoffOffset = -1;
+            int legacyMessageOffset = -1;
+            boolean hasLegacyPreviewAction = false;
             while (parser.nextToken() == JsonToken.PROPERTY_NAME) {
                 String propertyName = parser.currentName();
                 var propertyToken = parser.nextToken();
+                int propertyOffset = (int) parser.currentTokenLocation().getCharOffset();
                 switch (propertyName) {
-                    case "action" -> {
-                        if (propertyToken != JsonToken.VALUE_STRING
-                                || !INTENT_PREVIEW_ACTION_NAMES.contains(parser.getString())) {
-                            finished = true;
-                            return;
+                    case "openingMessage" -> {
+                        if (propertyToken == JsonToken.VALUE_STRING && routingAction == null) {
+                            publishedOpening = publishMessage(propertyOffset, publishedOpening);
                         }
-                        hasPreviewAction = true;
                     }
+                    case "routing" -> readStreamedRouting(parser);
+                    case "handoffMessage" -> {
+                        if (propertyToken == JsonToken.VALUE_STRING) handoffOffset = propertyOffset;
+                    }
+                        // Phản hồi định tuyến phẳng vẫn dùng được với đoạn hiển thị cũ.
+                    case "action" -> hasLegacyPreviewAction = propertyToken == JsonToken.VALUE_STRING
+                            && INTENT_PREVIEW_ACTION_NAMES.contains(parser.getString());
                     case "displayMessage" -> {
-                        if (propertyToken != JsonToken.VALUE_STRING) {
-                            finished = true;
-                            return;
-                        }
-                        displayMessageOffset =
-                                (int) parser.currentTokenLocation().getCharOffset();
+                        if (propertyToken == JsonToken.VALUE_STRING) legacyMessageOffset = propertyOffset;
                     }
-                    default -> parser.skipChildren();
                 }
-                if (hasPreviewAction && displayMessageOffset >= 0) {
-                    // Jackson nhận diện trường cấp ngoài cùng. Chỉ đọc phần chuỗi đã đến, kể cả khi còn thiếu dấu đóng.
-                    var previewMatch = JSON_STRING_PREFIX
-                            .matcher(routingPrefix)
-                            .region(displayMessageOffset, routingPrefix.length());
-                    if (previewMatch.lookingAt()) {
-                        finished = previewMatch.group(2) != null;
-                        publishMessage(previewMatch.group(1), finished);
-                    }
+                parser.skipChildren();
+                if (routingAction != null && handoffOffset >= 0) {
+                    if (INTENT_PREVIEW_ACTION_NAMES.contains(routingAction.name()))
+                        publishedHandoff = publishMessage(handoffOffset, publishedHandoff);
+                    return;
+                }
+                if (routingAction == null && hasLegacyPreviewAction && legacyMessageOffset >= 0) {
+                    publishedOpening = publishMessage(legacyMessageOffset, publishedOpening);
                     return;
                 }
             }
         }
 
-        private void publishMessage(String encodedMessage, boolean isMessageComplete) {
-            // Giữ từ còn dở để che mẫu nhạy cảm qua các chunk.
+        private void readStreamedRouting(JsonParser parser) {
+            if (routingAction != null || parser.currentToken() != JsonToken.START_OBJECT) return;
+            // Xác nhận object định tuyến đã đủ trước lời chuyển giao. Chỉ chạy nhánh sau khi kiểm tra toàn bộ JSON.
+            var decision = objectMapper
+                    .reader()
+                    .with(DeserializationFeature.FAIL_ON_READING_DUP_TREE_KEY)
+                    .without(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
+                    .readTree(parser);
+            routingAction = readRoutingAction(decision);
+            execution.publishIntentClassified(routingAction);
+        }
+
+        private String publishMessage(int messageOffset, String publishedText) {
+            // Jackson tìm trường cấp ngoài cùng. Đọc phần chuỗi đã đến, kể cả khi còn thiếu dấu đóng.
+            var previewMatch = JSON_STRING_PREFIX.matcher(routingPrefix).region(messageOffset, routingPrefix.length());
+            if (!previewMatch.lookingAt()) return publishedText;
             String decodedMessage;
             try {
-                decodedMessage = objectMapper.readValue("\"" + encodedMessage + "\"", String.class);
+                decodedMessage = objectMapper.readValue("\"" + previewMatch.group(1) + "\"", String.class);
             } catch (JacksonException invalidPreview) {
-                return;
+                return publishedText;
             }
+            // Giữ từ còn dở để che mẫu nhạy cảm qua các chunk.
             int publishLength = decodedMessage.length();
-            if (!isMessageComplete) {
+            if (previewMatch.group(2) == null) {
                 while (publishLength > 0 && !Character.isWhitespace(decodedMessage.charAt(publishLength - 1))) {
                     publishLength--;
                 }
             }
             String nextText = AiContentPolicy.normalizeAcademicComment(
                     decodedMessage.substring(0, publishLength), MAXIMUM_ROUTING_PREVIEW_CHARACTERS);
-            if (nextText == null || nextText.equals(publishedText)) return;
-            execution.publish("agent.intent_preview", Map.of("displayMessage", nextText));
-            publishedText = nextText;
+            if (nextText == null || nextText.equals(publishedText)) return publishedText;
+            // Khi che mẫu nhạy cảm làm thay đổi phần đã gửi, FE cần cập nhật cả đoạn đang sinh.
+            boolean replace = !nextText.startsWith(publishedText);
+            String text = replace ? nextText : nextText.substring(publishedText.length());
+            execution.publish(
+                    "agent.intent_preview", Map.of("displayMessage", nextText, "text", text, "replace", replace));
+            return nextText;
         }
     }
 
