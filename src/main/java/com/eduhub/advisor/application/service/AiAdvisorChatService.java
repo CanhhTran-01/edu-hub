@@ -47,9 +47,7 @@ import org.springframework.stereotype.Service;
 @Service
 @Slf4j
 public class AiAdvisorChatService {
-    private static final String RAG_SOURCE_WARNING = "Không tìm thấy tài liệu học vụ phù hợp để đối chiếu. "
-            + "Câu trả lời của AI có thể chưa phản ánh quy định hiện hành. "
-            + "Bạn nên kiểm tra lại với nguồn chính thức.";
+    private static final String RAG_SOURCE_WARNING = "Không tìm thấy tài liệu học vụ phù hợp để đối chiếu.";
     private static final String HYBRID_SOURCE_WARNING =
             "Không tìm thấy tài liệu học vụ để đối chiếu phần giải thích quy chế. "
                     + "Bạn nên kiểm tra phần này với nguồn chính thức.";
@@ -224,7 +222,9 @@ public class AiAdvisorChatService {
                 case RAG_ONLY -> {
                     var passages = toolService.searchAcademicKnowledge(execution, routing.searchQuery());
                     execution.checkCanContinue();
-                    String modelAnswerText = modelPort.answerFromKnowledge(execution, routing.searchQuery(), passages);
+                    String modelAnswerText = passages.isEmpty()
+                            ? ""
+                            : modelPort.answerFromKnowledge(execution, routing.searchQuery(), passages);
                     processingStage = "VERIFY_AND_SAVE";
                     completeAnswerWithSources(execution, modelAnswerText, routing.action());
                 }
@@ -292,30 +292,36 @@ public class AiAdvisorChatService {
     private void completeAnswerWithSources(
             AdvisorChatExecution execution, String modelAnswerText, AdvisorChatAction action) {
         execution.publish("agent.verifying", Map.of("displayMessage", "Đang tổng hợp các nguồn thông tin…"));
-        String explanation = AiContentPolicy.formatAnswerWithoutSourceMarkers(
-                        Objects.requireNonNullElse(modelAnswerText, ""))
-                .strip();
+        var sourceChunks = execution.getRetrievedChunks();
+        String explanation = sourceChunks.isEmpty()
+                ? ""
+                : AiContentPolicy.formatAnswerWithoutSourceMarkers(Objects.requireNonNullElse(modelAnswerText, ""))
+                        .strip();
         boolean isHybrid = action == AdvisorChatAction.HYBRID;
-        var answer = new AnswerContent(
-                explanation.isEmpty() ? "Mình chưa nhận được nội dung trả lời từ AI." : explanation,
-                isHybrid && isSafeClarification(explanation));
+        var answerWithoutSources = new AnswerContent(ragProperties.getFallbackMessage(), false);
+        String content = explanation;
         if (isHybrid && hasAcademicAnswer(execution)) {
             // Chỉ dùng kết quả công cụ để dựng phần học vụ, rồi ghép lời giải thích đã stream cho lịch sử.
-            var academicAnswer = combineAcademicAnswers(execution, selectAnswerContent(execution, "", false));
-            answer = explanation.isEmpty()
-                    ? academicAnswer
-                    : new AnswerContent(
-                            academicAnswer.content() + "\n\n" + explanation, academicAnswer.clarification());
+            answerWithoutSources = combineAcademicAnswers(execution, selectAnswerContent(execution, "", false));
+            content = explanation.isEmpty()
+                    ? answerWithoutSources.content()
+                    : answerWithoutSources.content() + "\n\n" + explanation;
+        } else if (sourceChunks.isEmpty()) {
+            content = answerWithoutSources.content();
+        } else if (explanation.isEmpty()) {
+            content = "Mình chưa nhận được nội dung trả lời từ AI.";
+        } else if (isHybrid && isSafeClarification(explanation)) {
+            answerWithoutSources = new AnswerContent(explanation, true);
         }
-        var payload = buildMessagePayload(execution, answer);
-        var sourceChunks = execution.getRetrievedChunks();
-        String content = answer.content();
+        // Payload giữ phần có thể lưu độc lập để dùng nếu các nguồn mất hiệu lực trước commit.
+        var payload = buildMessagePayload(execution, answerWithoutSources);
+        String proposedContent = content;
         String sourceWarning = isHybrid ? HYBRID_SOURCE_WARNING : RAG_SOURCE_WARNING;
         execution.complete(() -> historyService.recordExchange(
                 execution.getPrincipal(),
                 execution.getConversation(),
                 execution.getQuestion(),
-                content,
+                proposedContent,
                 sourceChunks,
                 payload,
                 sourceWarning));

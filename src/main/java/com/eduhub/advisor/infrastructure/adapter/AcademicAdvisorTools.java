@@ -36,7 +36,7 @@ public final class AcademicAdvisorTools {
 
     @Tool(
             name = PROFILE_TOOL,
-            description = "Read the student's current GPA, credits, profile goals, and history completeness.")
+            description = "Read existing GPA, credits, saved goals, and history completeness when the student asks to see their figures.")
     public AdvisorAcademicProfileResponse getAcademicProfile() {
         return toolService.getAcademicProfile(execution);
     }
@@ -129,8 +129,10 @@ public final class AcademicAdvisorTools {
             name = GPA_GOAL_TOOL,
             description =
                     "Find a current-semester GPA plan for the saved Profile goal; backend loads semester/courses/scale. "
+                            + "Use for planning even if the existing profile figures were already read. "
                             + "Send all new conditions together; changes replace that course's prior conditions while other courses persist. "
-                            + "For clarification, resend all pendingConditions, changing only clarified parts. Never adopt solver-proposed grades as conditions.")
+                            + "For clarification, resend all pendingConditions, changing only clarified parts. Never adopt solver-proposed grades as conditions. "
+                            + "SOLVED with optimal=false is feasible, but optimality is unproven. SEARCH_LIMIT_REACHED is unresolved.")
     public GpaGoalResponse solveGpaGoal(
             @ToolParam(
                             description =
@@ -147,11 +149,11 @@ public final class AcademicAdvisorTools {
 
     @Tool(
             name = KNOWLEDGE_TOOL,
-            description = "Retrieve academic regulations/procedures with excerpts and citation references.")
+            description = "Retrieve academic regulations, procedures, or general formulas with citation references. Reuse current-turn passages when sufficient.")
     public List<KnowledgePassage> searchAcademicKnowledge(
             @ToolParam(
                             description =
-                                    "Complete contextual question, nonblank, at most 2000 characters; clarify missing subjects first.")
+                                    "Complete contextual question, nonblank, at most 2000 characters. Keep distinct academic terms and requested document references; clarify missing subjects first.")
                     String query) {
         return toolService.searchAcademicKnowledge(execution, query);
     }

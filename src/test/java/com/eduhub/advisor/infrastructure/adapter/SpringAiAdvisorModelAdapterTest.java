@@ -192,7 +192,12 @@ class SpringAiAdvisorModelAdapterTest {
         assertThat(options.getThinkOption()).isEqualTo(new ThinkBoolean(false));
         assertThat(options.getMaxTokens()).isLessThan(execution.getMaximumOutputTokens());
         assertThat(options.getToolCallbacks()).isEmpty();
-        assertThat(capturedPrompt.getUserMessage().getText()).contains("GPA?", "Cần bao nhiêu điểm để đạt A?");
+        assertThat(capturedPrompt.getUserMessage().getText())
+                .contains(
+                        "GPA?",
+                        "Cần bao nhiêu điểm để đạt A?",
+                        "\"currentDate\":\"2026-11-26\"",
+                        "\"timeZone\":\"Asia/Ho_Chi_Minh\"");
         assertThat(execution.getStatus().reservedTokens()).isEqualTo(512 + options.getMaxTokens());
         assertThat(previewFrames).isEmpty();
         assertThat(intentPreviewFrames).isEmpty();
@@ -536,7 +541,12 @@ class SpringAiAdvisorModelAdapterTest {
         assertThat(options.getModel()).isEqualTo(execution.getChatModel());
         assertThat(options.getToolCallbacks()).isEmpty();
         assertThat(options.getFormat()).isNull();
-        assertThat(prompt.getValue().getUserMessage().getText()).contains("K21", "Cách tính GPA tích lũy");
+        assertThat(prompt.getValue().getUserMessage().getText())
+                .contains(
+                        "K21",
+                        "Cách tính GPA tích lũy",
+                        "\"currentDate\":\"2026-11-26\"",
+                        "\"timeZone\":\"Asia/Ho_Chi_Minh\"");
         assertThat(previewFrames).isNotEmpty().allSatisfy(frame -> assertThat(frame.toString())
                 .doesNotContain("[K21]"));
         verifyNoInteractions(tools);
@@ -550,6 +560,8 @@ class SpringAiAdvisorModelAdapterTest {
 
         var prompts = ArgumentCaptor.forClass(Prompt.class);
         verify(model).stream(prompts.capture());
+        assertThat(prompts.getValue().getUserMessage().getText())
+                .contains("\"currentDate\":\"2026-11-26\"", "\"timeZone\":\"Asia/Ho_Chi_Minh\"");
         assertThat(prompts.getValue().getOptions())
                 .isInstanceOf(OllamaChatOptions.class)
                 .isNotSameAs(configuredModelOptions);
@@ -563,6 +575,22 @@ class SpringAiAdvisorModelAdapterTest {
         assertThat(configuredModelOptions.getTemperature()).isEqualTo(0.7);
         assertThat(configuredModelOptions.getMaxTokens()).isEqualTo(4096);
         assertThat(configuredModelOptions.getToolCallbacks()).containsExactly(configuredDefaultTool);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"Giải thích chưa có nguồn.", ""})
+    void hybridWithoutSourcesOffersAcademicToolsAndSuppressesTheExplanationPreview(String modelAnswer) {
+        streamResponses(textResponse(modelAnswer));
+
+        assertThat(adapter.answerWithToolsAndKnowledge(execution, List.of(), TASK_SUMMARY, List.of()))
+                .isEqualTo(modelAnswer);
+
+        var prompts = ArgumentCaptor.forClass(Prompt.class);
+        verify(model).stream(prompts.capture());
+        assertThat(((OllamaChatOptions) prompts.getValue().getOptions()).getToolCallbacks())
+                .extracting(callback -> callback.getToolDefinition().name())
+                .contains("getAcademicProfile");
+        assertThat(previewFrames).isEmpty();
     }
 
     @Test

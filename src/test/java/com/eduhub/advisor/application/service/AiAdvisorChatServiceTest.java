@@ -267,25 +267,23 @@ class AiAdvisorChatServiceTest {
     }
 
     @Test
-    void answersKnowledgeWithWarningRequestedWhenRetrievalIsEmpty() {
+    void answersWithBackendFallbackWithoutCallingTheAnswerModelWhenRetrievalIsEmpty() {
         String query = "Quy chế học lại";
         when(model.classify(any(), anyList()))
                 .thenReturn(new ChatRoutingDecision(AdvisorChatAction.RAG_ONLY, null, query, null));
         when(toolService.searchAcademicKnowledge(any(), eq(query))).thenReturn(List.of());
-        when(model.answerFromKnowledge(any(), eq(query), eq(List.of()))).thenReturn("Đây là hướng dẫn chung.");
         var execution = start(request());
         workers.removeFirst().run();
 
-        assertThat(execution.getStatus().response().getContent()).isEqualTo("Đây là hướng dẫn chung.");
+        assertThat(execution.getStatus().response().getContent()).isEqualTo(ragSettings.getFallbackMessage());
         verify(model).classify(execution, List.of());
-        verify(model).answerFromKnowledge(execution, query, List.of());
         verifyNoMoreInteractions(model);
         verify(history)
                 .recordExchange(
                         eq(principal),
                         any(),
                         anyString(),
-                        eq("Đây là hướng dẫn chung."),
+                        eq(ragSettings.getFallbackMessage()),
                         eq(List.of()),
                         isNull(),
                         startsWith("Không tìm thấy tài liệu học vụ phù hợp"));
@@ -296,7 +294,7 @@ class AiAdvisorChatServiceTest {
 
     @ParameterizedTest
     @CsvSource({"true,K21", "true,K99", "false,K21"})
-    void hybridKeepsTheAcademicResultAndModelExplanationWithoutCitationMarkers(
+    void hybridKeepsTheAcademicResultAndRequiresSourcesForTheModelExplanation(
             boolean hasPassages, String citedReference) {
         String query = "Quy chế làm tròn điểm tổng kết";
         var chunk = new KnowledgeChunkPort.RetrievedChunk(
@@ -340,10 +338,11 @@ class AiAdvisorChatServiceTest {
         processingOrder.verifyNoMoreInteractions();
         var response = execution.getStatus().response();
         assertThat(response.getPayload().examScore()).isSameAs(examScore);
-        assertThat(response.getContent())
-                .contains("8,943")
-                .contains("Điểm tổng kết được làm tròn theo quy chế.")
-                .doesNotContain("[K");
+        String modelExplanation = "Điểm tổng kết được làm tròn theo quy chế.";
+        assertThat(response.getPayload().text()).contains("8,943").doesNotContain(modelExplanation);
+        assertThat(response.getContent()).contains("8,943").doesNotContain("[K");
+        if (hasPassages) assertThat(response.getContent()).contains(modelExplanation);
+        else assertThat(response.getContent()).isEqualTo(response.getPayload().text());
         verify(history)
                 .recordExchange(
                         eq(principal),

@@ -437,8 +437,9 @@ class ChatHistoryServiceTest {
         verify(references, never()).saveAll(any());
     }
 
-    @Test
-    void savesStreamedContentAndPersistsWarningWhenTheSourceBecomesUnavailable() {
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void savesOnlySourceIndependentContentAndWarningWhenTheSourceBecomesUnavailable(boolean hasAcademicPayload) {
         when(sessions.findOwnedForUpdate(3L, 7L)).thenReturn(Optional.of(session));
         when(chunks.lockAvailableChunkIds(eq(List.of(21L)), any())).thenReturn(Set.of());
         when(messages.save(any())).thenAnswer(invocation -> {
@@ -447,24 +448,26 @@ class ChatHistoryServiceTest {
             return savedMessage;
         });
         var chunk = new RetrievedChunk(21L, 5L, "Quy chế", null, "Nội dung", 10, 0.9, LocalDate.of(2026, 1, 1));
-        String answer = "Đây là hướng dẫn chung.";
+        var academicPayload = hasAcademicPayload ? payload(false) : null;
+        String expectedContent = hasAcademicPayload ? academicPayload.text() : properties.getFallbackMessage();
         String warning = "Không tìm thấy tài liệu học vụ phù hợp để đối chiếu.";
         var response = service.recordExchange(
                 principal,
                 new ChatHistoryService.ConversationContext(3L, null, List.of()),
                 "Học lại?",
-                answer,
+                "Nội dung quy chế từ nguồn đã mất hiệu lực.",
                 List.of(chunk),
-                null,
+                academicPayload,
                 warning);
 
-        assertThat(response.getContent()).isEqualTo(answer);
+        assertThat(response.getContent()).isEqualTo(expectedContent);
         assertThat(response.getCitations()).isEmpty();
         assertThat(response.getPayload().sourceWarning()).isEqualTo(warning);
+        assertThat(response.getPayload().gpaGoal()).isEqualTo(hasAcademicPayload ? academicPayload.gpaGoal() : null);
         var savedMessages = ArgumentCaptor.forClass(ChatMessage.class);
         verify(messages, times(2)).save(savedMessages.capture());
         var decoded = codec.decode(savedMessages.getAllValues().getLast().getContent());
-        assertThat(decoded.text()).isEqualTo(answer);
+        assertThat(decoded.text()).isEqualTo(expectedContent);
         assertThat(decoded.payload().sourceWarning()).isEqualTo(warning);
         verify(references, never()).saveAll(any());
     }

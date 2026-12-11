@@ -379,17 +379,16 @@ public class ChatHistoryService {
         // Nguồn có thể bị vô hiệu hóa trong lúc gọi AI; kiểm tra lại ngay trước khi ghi lịch sử.
         var availableChunkIds = chunkPort.lockAvailableChunkIds(sourceChunkIds, LocalDate.now(clock));
         if (usesSeparateSourceList) {
-            // Danh sách tham khảo chỉ giữ nguồn còn hiệu lực; nội dung đã stream được lưu kèm cảnh báo nếu hết nguồn.
+            // Phần giải thích chỉ được lưu nếu danh sách tham khảo còn nguồn khả dụng.
             var availableSources = sourceChunks.stream()
                     .filter(chunk -> availableChunkIds.contains(chunk.chunkId()))
                     .toList();
-            return new VerifiedExchange(proposedContent, availableSources);
+            if (!availableSources.isEmpty()) return new VerifiedExchange(proposedContent, availableSources);
+        } else if (availableChunkIds.containsAll(sourceChunkIds)) {
+            return new VerifiedExchange(proposedContent, sourceChunks);
         }
-        if (!availableChunkIds.containsAll(sourceChunkIds)) {
-            String content = proposedPayload == null ? properties.getFallbackMessage() : proposedPayload.text();
-            return new VerifiedExchange(content, List.of());
-        }
-        return new VerifiedExchange(proposedContent, sourceChunks);
+        String content = proposedPayload == null ? properties.getFallbackMessage() : proposedPayload.text();
+        return new VerifiedExchange(content, List.of());
     }
 
     private Map<Long, List<ReferenceProjection>> loadReferences(Long userId, List<ChatMessage> messages) {

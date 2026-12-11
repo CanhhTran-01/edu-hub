@@ -2,6 +2,7 @@ HELP.md
 AGENTS.md
 /docs/
 /samples/
+/src/main/resources/rag-files/
 target/
 .mvn/wrapper/maven-wrapper.jar
 !**/src/main/**/target/

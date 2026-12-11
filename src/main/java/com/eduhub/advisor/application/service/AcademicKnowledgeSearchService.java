@@ -22,7 +22,7 @@ public class AcademicKnowledgeSearchService {
     private final Clock clock;
 
     public List<RetrievedChunk> findRelevantKnowledge(String question) {
-        String searchQuery = AiContentPolicy.redactPromptText(AiContentPolicy.normalizeQuestion(question));
+        String searchQuery = AiContentPolicy.normalizeKnowledgeSearchQuery(question);
         var selectedChunks = new ArrayList<RetrievedChunk>();
         int contextTokens = 0;
         for (var chunk : chunkPort.findRelevantChunks(searchQuery, LocalDate.now(clock))) {

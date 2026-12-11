@@ -23,6 +23,12 @@ public final class AiContentPolicy {
             Pattern.compile("(?iU)\\b(?:để đạt|(?<!không )(?:muốn|cần)(?: đạt)?|mục tiêu|^đạt)(?:\\s+là)?[\\s:=]+"
                     + "(?:(?:được|từ|ít nhất|mức|điểm(?: chữ)?)\\s+)*[\"'`“‘(]?"
                     + GRADE_LETTER);
+    private static final String SEMESTER_AVERAGE_TERM = "điểm trung bình học kỳ";
+    private static final String CUMULATIVE_AVERAGE_TERM = "điểm trung bình tích lũy";
+    private static final Pattern COMBINED_AVERAGE_TERMS =
+            Pattern.compile("(?iU)\\b(?:GPA|điểm trung bình) (?:học )?k[ỳì] (và|hay|hoặc) tích lũy\\b");
+    private static final Pattern SEMESTER_GPA_ALIAS = Pattern.compile("(?iU)\\bGPA (?:học )?k[ỳì]\\b");
+    private static final Pattern CUMULATIVE_GPA_ALIAS = Pattern.compile("(?iU)\\bGPA tích lũy\\b");
 
     private AiContentPolicy() {}
 
@@ -30,6 +36,16 @@ public final class AiContentPolicy {
         return Normalizer.normalize(question, Normalizer.Form.NFC)
                 .replaceAll("\\s+", " ")
                 .trim();
+    }
+
+    /** Giữ hai loại điểm trung bình thành hai cụm đầy đủ khi router rút gọn truy vấn. */
+    public static String normalizeKnowledgeSearchQuery(String query) {
+        String sanitizedQuery = redactPromptText(normalizeQuestion(query));
+        String queryWithSeparateTerms = COMBINED_AVERAGE_TERMS.matcher(sanitizedQuery)
+                .replaceAll(SEMESTER_AVERAGE_TERM + " $1 " + CUMULATIVE_AVERAGE_TERM);
+        String queryWithSemesterAverage = SEMESTER_GPA_ALIAS.matcher(queryWithSeparateTerms)
+                .replaceAll(SEMESTER_AVERAGE_TERM);
+        return CUMULATIVE_GPA_ALIAS.matcher(queryWithSemesterAverage).replaceAll(CUMULATIVE_AVERAGE_TERM);
     }
 
     public static String redactPromptText(String text) {

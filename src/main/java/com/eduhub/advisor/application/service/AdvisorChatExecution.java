@@ -116,6 +116,7 @@ public final class AdvisorChatExecution {
     private EventWriter eventWriter;
     private Runnable completeOutput;
     private boolean disconnected;
+    private boolean hasAnswerPreview;
 
     // Quản lý luồng thực thi và trạng thái lên lịch của worker
     private Thread workerThread;
@@ -144,6 +145,10 @@ public final class AdvisorChatExecution {
         this.clock = clock;
         this.startedInstant = clock.instant();
         this.deadline = startedInstant.plus(properties.getExecutionTimeout());
+    }
+
+    public ZonedDateTime getStartedAt() {
+        return startedInstant.atZone(clock.getZone());
     }
 
     public long getRemainingMillis() {
@@ -483,6 +488,7 @@ public final class AdvisorChatExecution {
 
     public synchronized void publish(String eventName, Object payload) {
         checkCanContinue();
+        if ("text.preview".equals(eventName)) hasAnswerPreview = true;
         writeEvent(eventName, payload);
         checkCanContinue();
     }
@@ -500,6 +506,10 @@ public final class AdvisorChatExecution {
         finishedInstant = clock.instant();
         stopReason = "COMPLETED";
         cancelScheduledTasks();
+        if (hasAnswerPreview && response.getPayload() != null && response.getPayload().sourceWarning() != null) {
+            // Nguồn có thể mất hiệu lực khi chốt lượt. Thay phần xem trước bằng nội dung đã lưu.
+            writeEvent("text.preview", Map.of("text", response.getContent(), "replace", true));
+        }
         ChatCompletionEvents.emitAnswerEvents(response, academicProfile, this::writeEvent);
         writeEvent("agent.completed", response);
         closeOutput();

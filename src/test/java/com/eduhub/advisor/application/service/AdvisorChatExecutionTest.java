@@ -236,6 +236,32 @@ class AdvisorChatExecutionTest {
     }
 
     @Test
+    void replacesTheAnswerPreviewWithCommittedTextWhenSourcesDisappear() {
+        var execution = execution();
+        execution.publish("text.preview", Map.of("text", "Theo quy chế cũ.", "replace", false));
+        String savedContent = "Chưa đủ căn cứ.";
+        var payload = new AdvisorMessagePayloadResponse(
+                        AdvisorMessagePayloadResponse.SCHEMA_VERSION,
+                        AdvisorMessagePayloadResponse.TYPE,
+                        savedContent,
+                        false,
+                        null,
+                        null)
+                .withTextAndSourceWarning(savedContent, "Không tìm thấy tài liệu học vụ phù hợp để đối chiếu.");
+
+        execution.complete(() -> ChatResponse.builder()
+                .sessionId("3")
+                .messageId("11")
+                .content(savedContent)
+                .payload(payload)
+                .citations(List.of())
+                .build());
+
+        assertThat(eventNames).containsExactly("text.preview", "text.preview", "text.delta", "agent.completed");
+        assertThat(events.get(1).data()).isEqualTo(Map.of("text", savedContent, "replace", true));
+    }
+
+    @Test
     void gpaComponentAndSidebarUseTheSamePayloadThatWasCommittedToHistory() {
         var execution = execution();
         var goal = GpaGoalResponse.builder()
