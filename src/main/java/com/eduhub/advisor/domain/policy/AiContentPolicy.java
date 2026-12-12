@@ -14,7 +14,9 @@ public final class AiContentPolicy {
     private static final Pattern SECRET =
             Pattern.compile("(?iu)(mật\\s*khẩu|password|api[-_ ]?key|access[-_ ]?token|secret)\\s*[:=]\\s*\\S+");
     private static final Pattern CITATION = Pattern.compile("\\[K([^]\\r\\n]*)(])?");
-    private static final Pattern INLINE_SOURCE_MARKER = Pattern.compile("\\h*\\[K[0-9]+\\]");
+    private static final Pattern INLINE_SOURCE_MARKER = Pattern.compile("\\h*\\[K(?:[0-9]+\\]|[0-9]*\\z)");
+    private static final Pattern LEGACY_SOURCE_LIST =
+            Pattern.compile("(?:\\A|\\R)Tài liệu liên quan: \\[K[0-9]+\\](?:, \\[K[0-9]+\\])*\\.\\z");
     private static final Pattern NUMERIC_LITERAL = Pattern.compile("\\p{Nd}+(?:[.,]\\p{Nd}+)?");
     private static final String GRADE_LETTER = "(?<![\\p{L}\\p{N}_+＋-])([ABCDF](?:\\h*[+＋])?+)(?![\\p{L}\\p{N}_+＋-])";
     private static final Pattern GRADE_LETTER_MENTION = Pattern.compile("(?iu)" + GRADE_LETTER);
@@ -105,9 +107,12 @@ public final class AiContentPolicy {
         return normalizeQuestion(redactPromptText(comment));
     }
 
-    /** Xử lý giống nhau khi stream và khi lưu lời giải thích có danh sách nguồn riêng. */
+    /** Gỡ mã nội bộ và dòng liệt kê mã cũ trước khi hiển thị lời đáp. */
     public static String formatAnswerWithoutSourceMarkers(String answer) {
-        return redactPromptText(INLINE_SOURCE_MARKER.matcher(answer).replaceAll(""));
+        String answerWithoutLegacySourceList =
+                LEGACY_SOURCE_LIST.matcher(answer).replaceFirst("");
+        return redactPromptText(
+                INLINE_SOURCE_MARKER.matcher(answerWithoutLegacySourceList).replaceAll(""));
     }
 
     public static boolean hasCitationMarker(String content) {

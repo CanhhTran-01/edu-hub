@@ -661,6 +661,28 @@ class SpringAiAdvisorModelAdapterTest {
     }
 
     @Test
+    void streamsAgentProseWithoutExposingCitationMarkersSplitAcrossModelChunks() {
+        when(model.stream(any(Prompt.class)))
+                .thenReturn(Flux.just(
+                        textResponse("Theo quy chế "),
+                        textResponse("["),
+                        textResponse("K21"),
+                        textResponse("], cần đăng ký "),
+                        textResponse("học lại.")));
+
+        assertThat(adapter.answer(execution, List.of(), TASK_SUMMARY))
+                .isEqualTo("Theo quy chế [K21], cần đăng ký học lại.");
+
+        assertThat(previewFrames)
+                .extracting(AdvisorEventResponse::data)
+                .containsExactly(
+                        Map.of("text", "Theo quy chế ", "replace", false),
+                        Map.of("text", "Theo quy chế, cần đăng ký ", "replace", true),
+                        Map.of("text", "học ", "replace", false),
+                        Map.of("text", "lại.", "replace", false));
+    }
+
+    @Test
     void nonOllamaOptionsAreRejectedBeforeCallingTheModel() {
         when(model.getOptions()).thenReturn(ChatOptions.builder().build());
 

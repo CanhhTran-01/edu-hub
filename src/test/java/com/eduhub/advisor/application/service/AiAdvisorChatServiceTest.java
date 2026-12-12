@@ -782,7 +782,7 @@ class AiAdvisorChatServiceTest {
     }
 
     @Test
-    void knowledgeAnswerCanOnlySaveCitationsFromToolsActuallyExecutedInThisTurn() {
+    void agentSavesVerifiedCitationsOutsideTheAnswerText() {
         var chunk = new KnowledgeChunkPort.RetrievedChunk(
                 21L, 3L, "Quy chế", null, "Nội dung", 10, 0.9, LocalDate.of(2026, 1, 1));
         when(model.answer(any(), anyList(), anyString())).thenAnswer(invocation -> {
@@ -792,8 +792,7 @@ class AiAdvisorChatServiceTest {
         });
         start(request());
         workers.removeFirst().run();
-        verify(history)
-                .recordExchange(eq(principal), any(), eq("Học vụ?"), eq("Theo quy chế [K21]."), eq(List.of(chunk)));
+        verify(history).recordExchange(eq(principal), any(), eq("Học vụ?"), eq("Theo quy chế."), eq(List.of(chunk)));
     }
 
     @Test

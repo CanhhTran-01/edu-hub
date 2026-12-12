@@ -378,10 +378,13 @@ class ChatHistoryServiceTest {
         verifyNoInteractions(messages, references, chunks);
     }
 
-    @Test
-    void historyKeepsStoredAnswerButHidesSnippetOfUnavailableSource() {
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void historyOmitsLegacySourceMarkersAndKeepsUnavailableSourceMetadata(boolean hasPayload) {
         when(sessions.findByIdAndUserIdAndDeletedFalse(3L, 7L)).thenReturn(Optional.of(session));
-        ChatMessage answer = message(11L, "Câu trả lời đã lưu [K21].");
+        String storedText = "Câu trả lời đã lưu [K21].\nTài liệu liên quan: [K21], [K22].";
+        var storedPayload = hasPayload ? payload(false).withText(storedText) : null;
+        ChatMessage answer = message(11L, hasPayload ? codec.encode(storedPayload) : storedText);
         when(messages.findBySessionIdAndSessionUserIdAndSessionDeletedFalseAndDeletedFalseOrderByIdAsc(3L, 7L))
                 .thenReturn(List.of(answer));
         var reference = mock(MessageChunkReferenceRepository.ReferenceProjection.class);
@@ -392,8 +395,13 @@ class ChatHistoryServiceTest {
         when(reference.getSourceAvailable()).thenReturn(false);
         when(references.findOwnedReferences(eq(7L), eq(List.of(11L)), any())).thenReturn(List.of(reference));
         var detail = service.getSessionById(principal, "3");
-        assertThat(detail.messages().getFirst().content()).isEqualTo(answer.getContent());
-        var citation = detail.messages().getFirst().citations().getFirst();
+        var displayedAnswer = detail.messages().getFirst();
+        assertThat(displayedAnswer.content()).isEqualTo("Câu trả lời đã lưu.");
+        assertThat(displayedAnswer.payload())
+                .isEqualTo(hasPayload ? storedPayload.withText(displayedAnswer.content()) : null);
+        assertThat(answer.getContent()).contains("[K21]");
+        var citation = displayedAnswer.citations().getFirst();
+        assertThat(citation.getReferenceCode()).isEqualTo("K21");
         assertThat(citation.isSourceAvailable()).isFalse();
         assertThat(citation.getSourceTitle()).isEqualTo("Quy chế cũ");
         assertThat(citation.getSnippet()).isNull();

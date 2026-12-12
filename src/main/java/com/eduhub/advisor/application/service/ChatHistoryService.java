@@ -417,13 +417,18 @@ public class ChatHistoryService {
     private ChatHistoryMessageResponse historyMessageResponse(
             ChatMessage message, List<ReferenceProjection> references) {
         var decoded = decodeAssistantContent(message);
+        // Lịch sử cũ có thể còn mã nguồn trong lời đáp đã lưu; chỉ lọc nội dung gửi cho giao diện.
+        String displayText = message.getRole() == ChatMessageRole.ASSISTANT
+                ? AiContentPolicy.formatAnswerWithoutSourceMarkers(decoded.text())
+                : decoded.text();
+        var payload = decoded.payload();
         return new ChatHistoryMessageResponse(
                 message.getId().toString(),
                 message.getRole(),
-                decoded.text(),
+                displayText,
                 message.getSentAt(),
                 references.stream().map(this::citationResponse).toList(),
-                decoded.payload());
+                payload == null ? null : payload.withText(displayText));
     }
 
     private AdvisorMessageContentCodec.DecodedMessage decodeAssistantContent(ChatMessage message) {

@@ -596,7 +596,7 @@ public class SpringAiAdvisorModelAdapter implements AiAdvisorModelPort {
         var thinking = new StringBuilder();
         var draft =
                 switch (preview) {
-                    case ANSWER, ANSWER_WITH_SOURCE_LIST -> new ModelDraftStream(execution, preview);
+                    case ANSWER, ANSWER_WITH_SOURCE_LIST -> new ModelDraftStream(execution);
                     case INTENT, NONE -> null;
                 };
         var intentPreview = preview == ModelPreview.INTENT ? new RoutingPreviewStream(execution) : null;
@@ -761,13 +761,11 @@ public class SpringAiAdvisorModelAdapter implements AiAdvisorModelPort {
 
     private static final class ModelDraftStream {
         private final AdvisorChatExecution execution;
-        private final ModelPreview preview;
         private final StringBuilder modelText = new StringBuilder();
         private String publishedText = "";
 
-        private ModelDraftStream(AdvisorChatExecution execution, ModelPreview preview) {
+        private ModelDraftStream(AdvisorChatExecution execution) {
             this.execution = execution;
-            this.preview = preview;
         }
 
         private void append(String delta) {
@@ -775,6 +773,7 @@ public class SpringAiAdvisorModelAdapter implements AiAdvisorModelPort {
             int previousLength = modelText.length();
             modelText.append(delta);
             // Giữ từ chưa hoàn chỉnh để có thể che email, định danh hoặc mật khẩu bị chia giữa các chunk.
+            // Mã trích dẫn bị chia giữa các chunk cũng được lọc trước khi phát SSE.
             for (int index = delta.length() - 1; index >= 0; index--) {
                 if (Character.isWhitespace(delta.charAt(index))) {
                     publish(modelText.substring(0, previousLength + index + 1));
@@ -792,9 +791,7 @@ public class SpringAiAdvisorModelAdapter implements AiAdvisorModelPort {
         }
 
         private void publish(String modelAnswer) {
-            String draftText = preview == ModelPreview.ANSWER_WITH_SOURCE_LIST
-                    ? AiContentPolicy.formatAnswerWithoutSourceMarkers(modelAnswer)
-                    : AiContentPolicy.redactPromptText(modelAnswer);
+            String draftText = AiContentPolicy.formatAnswerWithoutSourceMarkers(modelAnswer);
             if (draftText.equals(publishedText)) return;
             boolean replace = !draftText.startsWith(publishedText);
             String text = replace ? draftText : draftText.substring(publishedText.length());

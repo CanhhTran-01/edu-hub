@@ -344,27 +344,19 @@ public class AiAdvisorChatService {
     private void completeAnswer(
             AdvisorChatExecution execution, AnswerContent answer, List<RetrievedChunk> citedChunks) {
         var payload = buildMessagePayload(execution, answer);
-        String content = answer.content();
-        if (payload != null && !citedChunks.isEmpty())
-            content += "\nTài liệu liên quan: "
-                    + citedChunks.stream()
-                            .map(chunk -> "[K" + chunk.chunkId() + "]")
-                            .collect(Collectors.joining(", "))
-                    + ".";
-        String verifiedContent = content;
         // 6. Hoàn tất execution và lưu câu trả lời đã xác minh vào lịch sử hội thoại.
         execution.complete(() -> payload == null
                 ? historyService.recordExchange(
                         execution.getPrincipal(),
                         execution.getConversation(),
                         execution.getQuestion(),
-                        verifiedContent,
+                        answer.content(),
                         citedChunks)
                 : historyService.recordExchange(
                         execution.getPrincipal(),
                         execution.getConversation(),
                         execution.getQuestion(),
-                        verifiedContent,
+                        answer.content(),
                         citedChunks,
                         payload));
     }
@@ -401,7 +393,8 @@ public class AiAdvisorChatService {
             return new AnswerContent(renderAcademicProfile(execution.getAcademicProfile()), false);
         }
         // Sử dụng câu trả lời của AI nếu nội dung và trích dẫn hợp lệ.
-        if (hasValidKnowledgeAnswer) return new AnswerContent(AiContentPolicy.redactPromptText(modelAnswerText), false);
+        if (hasValidKnowledgeAnswer)
+            return new AnswerContent(AiContentPolicy.formatAnswerWithoutSourceMarkers(modelAnswerText), false);
         // Xử lý trường hợp AI chưa thực thi bất kỳ Tool nào.
         if (execution.getStatus().toolCalls() == 0) {
             // Chỉ nhận câu hỏi làm rõ không chứa số khi chưa có bằng chứng; còn lại giới thiệu capability thật.
