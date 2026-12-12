@@ -99,7 +99,11 @@ class SpringAiAdvisorModelAdapterTest {
 
     @BeforeEach
     void prepare() {
-        properties.setSystemPrompt("Chỉ dùng dữ liệu công cụ và trả văn bản có trích dẫn trong nội dung.");
+        properties.getPrompts().setIntentRouter("Chọn nhánh xử lý theo câu hỏi và lịch sử.");
+        properties
+                .getPrompts()
+                .setAcademicAgent("Chỉ dùng dữ liệu công cụ và trả văn bản có trích dẫn trong nội dung.");
+        properties.getPrompts().setKnowledgeAnswerer("Trả lời từ các đoạn quy chế đã cấp.");
         when(configuredDefaultTool.getToolDefinition())
                 .thenReturn(ToolDefinition.builder()
                         .name("configuredDefaultTool")
@@ -185,6 +189,7 @@ class SpringAiAdvisorModelAdapterTest {
         var prompt = ArgumentCaptor.forClass(Prompt.class);
         verify(model).stream(prompt.capture());
         var capturedPrompt = prompt.getValue();
+        assertThat(capturedPrompt.getSystemMessage().getText()).isEqualTo(properties.requireIntentRouterPrompt());
         var options = (OllamaChatOptions) capturedPrompt.getOptions();
         assertThat(options.getOutputSchema())
                 .contains("RAG_ONLY", "RUN_AGENT", "HYBRID", "ASK_CLARIFICATION", "OUT_OF_SCOPE");
@@ -439,6 +444,8 @@ class SpringAiAdvisorModelAdapterTest {
         var prompts = ArgumentCaptor.forClass(Prompt.class);
         verify(model, times(3)).stream(prompts.capture());
         var initialAgentPrompt = prompts.getAllValues().get(1);
+        assertThat(initialAgentPrompt.getSystemMessage().getText())
+                .startsWith(properties.requireAcademicAgentPrompt() + "\n");
         var context = JsonMapper.builder()
                 .build()
                 .readTree(initialAgentPrompt.getUserMessage().getText());
@@ -584,6 +591,8 @@ class SpringAiAdvisorModelAdapterTest {
 
         var prompt = ArgumentCaptor.forClass(Prompt.class);
         verify(model).stream(prompt.capture());
+        assertThat(prompt.getValue().getSystemMessage().getText())
+                .isEqualTo(properties.requireKnowledgeAnswererPrompt());
         var options = (OllamaChatOptions) prompt.getValue().getOptions();
         assertThat(options.getModel()).isEqualTo(execution.getChatModel());
         assertThat(options.getToolCallbacks()).isEmpty();
@@ -607,6 +616,8 @@ class SpringAiAdvisorModelAdapterTest {
 
         var prompts = ArgumentCaptor.forClass(Prompt.class);
         verify(model).stream(prompts.capture());
+        assertThat(prompts.getValue().getSystemMessage().getText())
+                .startsWith(properties.requireAcademicAgentPrompt() + "\n");
         assertThat(prompts.getValue().getUserMessage().getText())
                 .contains("\"currentDate\":\"2026-11-26\"", "\"timeZone\":\"Asia/Ho_Chi_Minh\"");
         assertThat(prompts.getValue().getOptions())
@@ -1273,7 +1284,7 @@ class SpringAiAdvisorModelAdapterTest {
 
     @Test
     void simulationCommentUsesItsOwnPromptWithoutToolsOrConversationHistory() {
-        properties.setSimulationCommentPrompt("Chỉ nhận xét định tính cho popup.");
+        properties.getPrompts().setWhatIfCommentator("Chỉ nhận xét định tính cho popup.");
         properties.setThinkDefault(true);
         when(model.call(any(Prompt.class)))
                 .thenReturn(new ChatResponse(List.of(new Generation(
@@ -1302,7 +1313,7 @@ class SpringAiAdvisorModelAdapterTest {
     @ParameterizedTest
     @ValueSource(strings = {"GPA sẽ là 9.99.", "<script>test</script>", "```json\n{}\n```", " "})
     void simulationCommentRejectsUnverifiedNumbersOrMarkup(String comment) {
-        properties.setSimulationCommentPrompt("Chỉ nhận xét định tính cho popup.");
+        properties.getPrompts().setWhatIfCommentator("Chỉ nhận xét định tính cho popup.");
         when(model.call(any(Prompt.class)))
                 .thenReturn(new ChatResponse(List.of(new Generation(new AssistantMessage(comment)))));
         assertThatThrownBy(() -> adapter.commentOnSimulation("{}")).isInstanceOf(AiAssistantException.class);
@@ -1310,7 +1321,7 @@ class SpringAiAdvisorModelAdapterTest {
 
     @Test
     void simulationStreamForwardsEachChunkBeforeTheModelFinishes() {
-        properties.setSimulationCommentPrompt("Chỉ nhận xét định tính cho popup.");
+        properties.getPrompts().setWhatIfCommentator("Chỉ nhận xét định tính cho popup.");
         properties.setThinkDefault(true);
         var upstream = Sinks.many().unicast().<ChatResponse>onBackpressureBuffer();
         when(model.stream(any(Prompt.class))).thenReturn(upstream.asFlux());
@@ -1338,7 +1349,7 @@ class SpringAiAdvisorModelAdapterTest {
 
     @Test
     void simulationStreamCapsTheOutputAndCancelsTheUpstreamWithoutSplittingACharacter() {
-        properties.setSimulationCommentPrompt("Chỉ nhận xét định tính cho popup.");
+        properties.getPrompts().setWhatIfCommentator("Chỉ nhận xét định tính cho popup.");
         properties.setMaximumSimulationCommentCharacters(100);
         String prefix = "a".repeat(99);
         var cancelled = new AtomicBoolean();
