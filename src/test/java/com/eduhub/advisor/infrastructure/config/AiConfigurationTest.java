@@ -134,7 +134,7 @@ class AiConfigurationTest {
         assertThat(advisor.requireIntentRouterPrompt()).startsWith("Route the current EduHub question.");
         assertThat(advisor.requireAcademicAgentPrompt()).startsWith("You are EduHub's academic advisor.");
         assertThat(advisor.requireWhatIfCommentatorPrompt()).contains("What-If Simulator");
-        assertThat(advisor.requireKnowledgeAnswererPrompt()).contains("Support regulatory claims only");
+        assertThat(advisor.requireKnowledgeAnswererPrompt()).contains("Use only the supplied passages");
         assertThat(advisor.getDefaultChatModel())
                 .isEqualTo("qwen3.5:4b")
                 .isEqualTo(new AiAdvisorProperties().getDefaultChatModel());
