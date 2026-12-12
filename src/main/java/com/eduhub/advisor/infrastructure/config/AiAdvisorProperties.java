@@ -23,7 +23,9 @@ public class AiAdvisorProperties {
     private String defaultChatModel = "qwen3.5:4b";
 
     @NotBlank
-    private String routingModel = "lfm3:1.7b";
+    private String routingModel = "deepseek/deepseek-flash";
+
+    private String routingApiKey;
 
     private boolean thinkDefault;
 

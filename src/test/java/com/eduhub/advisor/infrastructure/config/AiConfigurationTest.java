@@ -138,7 +138,7 @@ class AiConfigurationTest {
         assertThat(advisor.getDefaultChatModel())
                 .isEqualTo("qwen3.5:4b")
                 .isEqualTo(new AiAdvisorProperties().getDefaultChatModel());
-        assertThat(advisor.getRoutingModel()).isEqualTo("lfm3:1.7b");
+        assertThat(advisor.getRoutingModel()).isEqualTo("deepseek/deepseek-flash");
         assertThat(advisor.isThinkDefault()).isFalse();
         assertThat(advisor.getExecutionTimeout()).isEqualTo(Duration.ofSeconds(899));
         assertThat(environment.getProperty("spring.ai.ollama.chat.model")).isEqualTo(advisor.getDefaultChatModel());
@@ -147,11 +147,13 @@ class AiConfigurationTest {
             assertThat(validatorFactory.getValidator().validate(advisor)).isEmpty();
         }
 
-        environment.setProperty("OLLAMA_ROUTING_MODEL", "qwen3:4b");
+        environment.setProperty("AI_ROUTING_MODEL", "gemini/gemini-2.5-flash-lite");
+        environment.setProperty("AI_ROUTING_API_KEY", "gemini-test");
         var advisorWithRoutingOverride = Binder.get(environment)
                 .bind("eduhub.ai.advisor", AiAdvisorProperties.class)
                 .orElseThrow(() -> new IllegalStateException("Không bind được model phân loại từ biến môi trường"));
-        assertThat(advisorWithRoutingOverride.getRoutingModel()).isEqualTo("qwen3:4b");
+        assertThat(advisorWithRoutingOverride.getRoutingModel()).isEqualTo("gemini/gemini-2.5-flash-lite");
+        assertThat(advisorWithRoutingOverride.getRoutingApiKey()).isEqualTo("gemini-test");
         assertThat(advisorWithRoutingOverride.getDefaultChatModel()).isEqualTo(advisor.getDefaultChatModel());
     }
 }

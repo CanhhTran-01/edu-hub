@@ -64,6 +64,7 @@ import tools.jackson.core.JsonToken;
 import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 /**
  * Vòng do ứng dụng điều khiển để kiểm tra ngân sách trước từng model/tool call.
@@ -179,7 +180,8 @@ public class SpringAiAdvisorModelAdapter implements AiAdvisorModelPort {
     private final ObjectMapper objectMapper;
     private final AiAdvisorProperties properties;
     private final OllamaChatModelCatalog chatModelCatalog;
-    private final Duration ollamaRequestTimeout;
+    private final IntentRoutingApiClient intentRoutingApiClient;
+    private final Duration modelRequestTimeout;
     private final ToolCallingManager toolCallingManager =
             ToolCallingManager.builder().build();
 
@@ -189,56 +191,120 @@ public class SpringAiAdvisorModelAdapter implements AiAdvisorModelPort {
             ObjectMapper objectMapper,
             AiAdvisorProperties properties,
             OllamaChatModelCatalog chatModelCatalog,
+            IntentRoutingApiClient intentRoutingApiClient,
             AiRagProperties ragProperties) {
         this.chatModel = chatModel;
         this.toolService = toolService;
         this.objectMapper = objectMapper;
         this.properties = properties;
         this.chatModelCatalog = chatModelCatalog;
-        this.ollamaRequestTimeout = ragProperties.getRequestTimeout();
+        this.intentRoutingApiClient = intentRoutingApiClient;
+        this.modelRequestTimeout = ragProperties.getRequestTimeout();
     }
 
     @Override
     public ChatRoutingDecision classify(AdvisorChatExecution execution, List<ConversationExchange> history) {
-        String routingModel = chatModelCatalog
-                .findRoutingModel(properties.getRoutingModel())
-                .orElseThrow(() -> {
-                    log.warn(
-                            "Model phân loại Ollama chưa cài local hoặc thiếu khả năng trả lời: model={}",
-                            properties.getRoutingModel());
-                    return new AiAssistantException(ErrorCode.AI_SERVICE_UNAVAILABLE);
-                });
+        IntentRoutingApiClient.RoutingModel routingModel;
+        String systemPrompt;
+        try {
+            routingModel = intentRoutingApiClient.requireRoutingModel();
+            systemPrompt = properties.requireIntentRouterPrompt();
+        } catch (AiAssistantConfigurationException invalidConfiguration) {
+            throw rejectRoutingConfiguration(execution, invalidConfiguration);
+        }
         int outputTokens = Math.min(MAXIMUM_ROUTING_OUTPUT_TOKENS, execution.getMaximumOutputTokens());
-        var options = configureRequestOptions(routingModel, false, outputTokens, List.of())
-                .outputSchema(ROUTING_JSON_SCHEMA)
-                .build();
         var context = newQuestionContext(execution);
         context.put("history", history);
-        var messages = List.<Message>of(
-                new SystemMessage(properties.requireIntentRouterPrompt()),
-                new UserMessage(objectMapper.writeValueAsString(context)));
-        var prompt = new Prompt(messages, options);
+        String questionContext = objectMapper.writeValueAsString(context);
+        var messages = List.<Message>of(new SystemMessage(systemPrompt), new UserMessage(questionContext));
         execution.beforeIntentClassificationCall(
-                routingModel, serializeBudgetContext(prompt.getInstructions(), List.of()), outputTokens);
+                routingModel.modelId(), serializeBudgetContext(messages, List.of()), outputTokens);
         boolean hasValidDecision = false;
         try {
+            log.info(
+                    "Gọi model phân loại: requestId={}, provider={}, model={}",
+                    execution.getRequestId(),
+                    routingModel.provider(),
+                    routingModel.modelId());
             // Đọc quyết định từ JSON hoàn chỉnh. Tool call trong phản hồi không được thực thi tại đây.
-            var response = requestModelResponse(execution, prompt, List.of(), ModelPreview.INTENT);
-            var decision = parseRoutingDecision(extractVisibleContent(response), execution.getQuestion(), history);
+            String routingJson =
+                    readRoutingStream(execution, routingModel, systemPrompt, questionContext, outputTokens);
+            var decision = parseRoutingDecision(routingJson, execution.getQuestion(), history);
             hasValidDecision = true;
             return decision;
         } catch (RoutingResponseRejectedException rejection) {
             // Phản hồi của provider có thể chứa dữ liệu nhạy cảm, nên chỉ ghi mã lý do và tên trường đã biết.
             log.warn(
-                    "Phản hồi phân loại Ollama bị từ chối: requestId={}, model={}, reason={}, field={}",
+                    "Phản hồi phân loại bị từ chối: requestId={}, model={}, reason={}, field={}",
                     execution.getRequestId(),
-                    routingModel,
+                    routingModel.modelId(),
                     rejection.reason,
                     rejection.fieldName);
+            throw new AiAssistantException(ErrorCode.AI_SERVICE_UNAVAILABLE);
+        } catch (AiAssistantConfigurationException invalidConfiguration) {
+            throw rejectRoutingConfiguration(execution, invalidConfiguration);
+        } catch (AdvisorExecutionStoppedException stopped) {
+            throw stopped;
+        } catch (RuntimeException apiFailure) {
+            boolean modelTimedOut = isModelTimeout(apiFailure);
+            if (modelTimedOut) execution.recordModelTimeout();
+            execution.checkCanContinue();
+            log.warn(
+                    "Gọi model phân loại gặp lỗi: requestId={}, provider={}, model={}, modelTimedOut={}, exceptionType={}",
+                    execution.getRequestId(),
+                    routingModel.provider(),
+                    routingModel.modelId(),
+                    modelTimedOut,
+                    apiFailure.getClass().getName());
             throw new AiAssistantException(ErrorCode.AI_SERVICE_UNAVAILABLE);
         } finally {
             execution.finishIntentClassification(hasValidDecision);
         }
+    }
+
+    private AiAssistantException rejectRoutingConfiguration(
+            AdvisorChatExecution execution, AiAssistantConfigurationException failure) {
+        log.warn(
+                "Cấu hình phân loại không hợp lệ: requestId={}, reason={}",
+                execution.getRequestId(),
+                failure.getMessage());
+        return new AiAssistantException(ErrorCode.AI_SERVICE_UNAVAILABLE);
+    }
+
+    private String readRoutingStream(
+            AdvisorChatExecution execution,
+            IntentRoutingApiClient.RoutingModel routingModel,
+            String systemPrompt,
+            String questionContext,
+            int outputTokens) {
+        var preview = new RoutingPreviewStream(execution);
+        var routingJson = new StringBuilder();
+        boolean completed = false;
+        // Dùng cùng thời hạn gọi model và giữ đăng ký stream trong worker để hủy khi lượt dừng.
+        var routingChunks = intentRoutingApiClient.stream(
+                        routingModel,
+                        systemPrompt,
+                        questionContext,
+                        objectMapper.readValue(ROUTING_JSON_SCHEMA, ObjectNode.class),
+                        outputTokens)
+                .takeUntilOther(Mono.delay(modelRequestTimeout)
+                        .then(Mono.error(new TimeoutException("Quá hạn nhận phản hồi phân loại"))));
+        try (var stream = routingChunks.toStream(1)) {
+            var chunks = stream.iterator();
+            while (chunks.hasNext()) {
+                var chunk = chunks.next();
+                if (chunk.usage() != null) execution.recordModelUsage(chunk.usage());
+                execution.checkCanContinue();
+                if (chunk.text().length() > MAXIMUM_ROUTING_PREVIEW_PREFIX_CHARACTERS - routingJson.length())
+                    throw new RoutingResponseRejectedException("RESPONSE_TOO_LONG", null);
+                routingJson.append(chunk.text());
+                preview.append(chunk.text());
+                completed |= chunk.completed();
+            }
+        }
+        execution.checkCanContinue();
+        if (!completed) throw new RoutingResponseRejectedException("INCOMPLETE_RESPONSE", null);
+        return routingJson.toString();
     }
 
     private ChatRoutingDecision parseRoutingDecision(
@@ -563,13 +629,12 @@ public class SpringAiAdvisorModelAdapter implements AiAdvisorModelPort {
         var draft =
                 switch (preview) {
                     case ANSWER, ANSWER_WITH_SOURCE_LIST -> new ModelDraftStream(execution);
-                    case INTENT, NONE -> null;
+                    case NONE -> null;
                 };
-        var intentPreview = preview == ModelPreview.INTENT ? new RoutingPreviewStream(execution) : null;
         ChatResponseMetadata providerMetadata = null;
         boolean hasToolCalls = false;
         var responseChunks = chatModel.stream(prompt)
-                .takeUntilOther(Mono.delay(ollamaRequestTimeout)
+                .takeUntilOther(Mono.delay(modelRequestTimeout)
                         .then(Mono.error(new TimeoutException("Quá hạn nhận phản hồi Ollama"))));
         // Worker đọc từng chunk để ghi SSE theo thứ tự và hủy đăng ký ngay khi lượt dừng.
         try (var stream = new MessageAggregator()
@@ -590,7 +655,6 @@ public class SpringAiAdvisorModelAdapter implements AiAdvisorModelPort {
                     if (draft != null) draft.clear();
                 }
                 if (!hasToolCalls && draft != null) draft.append(output.getText());
-                if (!hasToolCalls && intentPreview != null) intentPreview.append(output.getText());
             }
         } finally {
             if (providerMetadata != null) recordModelUsage(execution, providerMetadata);
@@ -617,7 +681,6 @@ public class SpringAiAdvisorModelAdapter implements AiAdvisorModelPort {
     }
 
     private enum ModelPreview {
-        INTENT,
         ANSWER,
         ANSWER_WITH_SOURCE_LIST,
         NONE
@@ -879,7 +942,7 @@ public class SpringAiAdvisorModelAdapter implements AiAdvisorModelPort {
         Duration timeLeft = Duration.ofNanos(deadline - System.nanoTime());
         if (timeLeft.isNegative() || timeLeft.isZero())
             throw new AiAssistantException(ErrorCode.AI_SERVICE_UNAVAILABLE);
-        Duration timeout = timeLeft.compareTo(ollamaRequestTimeout) < 0 ? timeLeft : ollamaRequestTimeout;
+        Duration timeout = timeLeft.compareTo(modelRequestTimeout) < 0 ? timeLeft : modelRequestTimeout;
         var responseChunks = chatModel.stream(prompt)
                 .takeUntilOther(Mono.delay(timeout)
                         .then(Mono.error(new TimeoutException("Quá hạn nhận nhận xét What-If từ Ollama"))));
