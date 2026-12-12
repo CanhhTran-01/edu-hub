@@ -506,7 +506,9 @@ public final class AdvisorChatExecution {
         finishedInstant = clock.instant();
         stopReason = "COMPLETED";
         cancelScheduledTasks();
-        if (hasAnswerPreview && response.getPayload() != null && response.getPayload().sourceWarning() != null) {
+        if (hasAnswerPreview
+                && response.getPayload() != null
+                && response.getPayload().sourceWarning() != null) {
             // Nguồn có thể mất hiệu lực khi chốt lượt. Thay phần xem trước bằng nội dung đã lưu.
             writeEvent("text.preview", Map.of("text", response.getContent(), "replace", true));
         }

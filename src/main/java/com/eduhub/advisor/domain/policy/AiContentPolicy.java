@@ -41,10 +41,11 @@ public final class AiContentPolicy {
     /** Giữ hai loại điểm trung bình thành hai cụm đầy đủ khi router rút gọn truy vấn. */
     public static String normalizeKnowledgeSearchQuery(String query) {
         String sanitizedQuery = redactPromptText(normalizeQuestion(query));
-        String queryWithSeparateTerms = COMBINED_AVERAGE_TERMS.matcher(sanitizedQuery)
+        String queryWithSeparateTerms = COMBINED_AVERAGE_TERMS
+                .matcher(sanitizedQuery)
                 .replaceAll(SEMESTER_AVERAGE_TERM + " $1 " + CUMULATIVE_AVERAGE_TERM);
-        String queryWithSemesterAverage = SEMESTER_GPA_ALIAS.matcher(queryWithSeparateTerms)
-                .replaceAll(SEMESTER_AVERAGE_TERM);
+        String queryWithSemesterAverage =
+                SEMESTER_GPA_ALIAS.matcher(queryWithSeparateTerms).replaceAll(SEMESTER_AVERAGE_TERM);
         return CUMULATIVE_GPA_ALIAS.matcher(queryWithSemesterAverage).replaceAll(CUMULATIVE_AVERAGE_TERM);
     }
 

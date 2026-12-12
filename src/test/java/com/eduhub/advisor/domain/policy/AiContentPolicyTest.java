@@ -49,7 +49,8 @@ class AiContentPolicyTest {
     void expandsBothAverageTermsWithoutDroppingTheRequestedRegulation() {
         assertThat(AiContentPolicy.normalizeKnowledgeSearchQuery(
                         "Khoản 7 và 8 Điều 14 Quyết định 1194: điểm F trong điểm trung bình học kỳ và tích lũy"))
-                .isEqualTo("Khoản 7 và 8 Điều 14 Quyết định 1194: điểm F trong điểm trung bình học kỳ và điểm trung bình tích lũy");
+                .isEqualTo(
+                        "Khoản 7 và 8 Điều 14 Quyết định 1194: điểm F trong điểm trung bình học kỳ và điểm trung bình tích lũy");
         assertThat(AiContentPolicy.normalizeKnowledgeSearchQuery("GPA học kì hoặc GPA tích lũy?"))
                 .isEqualTo("điểm trung bình học kỳ hoặc điểm trung bình tích lũy?");
         assertThat(AiContentPolicy.normalizeKnowledgeSearchQuery("GPA kỳ và tích lũy của sv@example.edu.vn"))

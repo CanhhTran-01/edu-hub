@@ -514,6 +514,53 @@ class SpringAiAdvisorModelAdapterTest {
     }
 
     @Test
+    void passesTheLatestClarificationAndShortFollowUpToTheRouter() {
+        var followUpExecution = spy(execution);
+        doReturn("điểm trung bình học kỳ đi").when(followUpExecution).getQuestion();
+        var history = List.of(new ConversationExchange(
+                "Em muốn hỏi cách tính điểm.",
+                "Bạn muốn biết cách tính điểm trung bình học kỳ hay điểm trung bình tích lũy?",
+                true));
+        streamResponses(
+                textResponse(
+                        """
+                {"action":"RAG_ONLY","searchQuery":"Cách tính điểm trung bình học kỳ"}
+                """));
+
+        var decision = adapter.classify(followUpExecution, history);
+
+        var prompt = ArgumentCaptor.forClass(Prompt.class);
+        verify(model).stream(prompt.capture());
+        var context = JsonMapper.builder()
+                .build()
+                .readTree(prompt.getValue().getUserMessage().getText());
+        assertThat(context.path("question").asString()).isEqualTo("điểm trung bình học kỳ đi");
+        assertThat(context.at("/history/0/clarification").asBoolean()).isTrue();
+        assertThat(context.at("/history/0/assistantReply").asString())
+                .isEqualTo(history.getLast().assistantReply());
+        assertThat(decision)
+                .isEqualTo(new ChatRoutingDecision(
+                        AdvisorChatAction.RAG_ONLY, null, "Cách tính điểm trung bình học kỳ", null));
+    }
+
+    @Test
+    void replacesAClarificationRepeatedFromTheMostRecentExchange() {
+        var history = List.of(new ConversationExchange("Em muốn hỏi quy chế.", "Bạn muốn hỏi quy chế nào?", true));
+        streamResponses(
+                textResponse(
+                        """
+                {"action":"ASK_CLARIFICATION","clarifyingQuestion":"Bạn muốn hỏi… quy chế nào?"}
+                """));
+
+        var decision = adapter.classify(execution, history);
+
+        assertThat(decision.action()).isEqualTo(AdvisorChatAction.ASK_CLARIFICATION);
+        assertThat(decision.clarifyingQuestion())
+                .isEqualTo(
+                        "Bạn có thể nêu rõ nội dung muốn tra cứu hoặc việc muốn mình thực hiện trong một câu không?");
+    }
+
+    @Test
     void usesValidRoutingJsonWithoutExecutingToolCallsFromTheClassifier() {
         var classifierOutput = AssistantMessage.builder()
                 .content("{\"action\":\"OUT_OF_SCOPE\"}")

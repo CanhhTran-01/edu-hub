@@ -27,7 +27,11 @@ public interface AiAdvisorModelPort {
     /** Gửi văn bản theo từng đoạn model trả về, trong thời gian còn lại của lượt phân tích. */
     void streamSimulationComment(String verifiedSimulationJson, Duration remainingTime, Consumer<String> onText);
 
-    record ConversationExchange(String userQuestion, String assistantReply) {}
+    record ConversationExchange(String userQuestion, String assistantReply, boolean clarification) {
+        public ConversationExchange(String userQuestion, String assistantReply) {
+            this(userQuestion, assistantReply, false);
+        }
+    }
 
     record ChatRoutingDecision(
             AdvisorChatAction action, String taskSummary, String searchQuery, String clarifyingQuestion) {}

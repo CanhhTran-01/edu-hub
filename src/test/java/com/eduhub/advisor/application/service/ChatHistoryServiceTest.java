@@ -572,7 +572,7 @@ class ChatHistoryServiceTest {
 
         assertThat(context.lastMessageId()).isEqualTo(13L);
         assertThat(context.exchanges())
-                .containsExactly(new ConversationExchange("Tính học vụ giúp tôi", recent.text()));
+                .containsExactly(new ConversationExchange("Tính học vụ giúp tôi", recent.text(), true));
         assertThat(context.latestGpaGoal()).isNull();
     }
 
@@ -585,7 +585,7 @@ class ChatHistoryServiceTest {
                         eq(3L), eq(7L), any()))
                 .thenReturn(List.of(message(11L, codec.encode(clarification)), question(10L, "Tôi muốn điểm B")));
         assertThat(service.loadConversation(7L, "3").exchanges())
-                .containsExactly(new ConversationExchange("Tôi muốn điểm B", clarification.text()));
+                .containsExactly(new ConversationExchange("Tôi muốn điểm B", clarification.text(), true));
     }
 
     @Test

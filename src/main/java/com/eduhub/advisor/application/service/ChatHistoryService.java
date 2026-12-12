@@ -249,10 +249,11 @@ public class ChatHistoryService {
                     + EXCHANGE_STRUCTURE_TOKENS;
             if (estimatedTokens + exchangeTokens > properties.getMemoryTokenLimit()) break;
             estimatedTokens += exchangeTokens;
-            newestExchanges.add(new ConversationExchange(promptQuestion, promptReply));
+            var payload = decoded.payload();
+            boolean isClarification = payload != null && payload.clarification() && replyText.equals(decoded.text());
+            newestExchanges.add(new ConversationExchange(promptQuestion, promptReply, isClarification));
 
             // Chỉ kế thừa dữ liệu học vụ từ những lượt đã chọn cho prompt.
-            var payload = decoded.payload();
             if (payload == null) continue;
             if (latestGpaGoal == null) latestGpaGoal = payload.gpaGoal();
             if (latestPrerequisiteImpact == null) latestPrerequisiteImpact = payload.prerequisiteImpact();

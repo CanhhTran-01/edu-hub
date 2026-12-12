@@ -36,7 +36,8 @@ public final class AcademicAdvisorTools {
 
     @Tool(
             name = PROFILE_TOOL,
-            description = "Read existing GPA, credits, saved goals, and history completeness when the student asks to see their figures.")
+            description =
+                    "Read existing GPA, credits, saved goals, and history completeness when the student asks to see their figures.")
     public AdvisorAcademicProfileResponse getAcademicProfile() {
         return toolService.getAcademicProfile(execution);
     }
@@ -53,8 +54,10 @@ public final class AcademicAdvisorTools {
     @Tool(
             name = GRADUATION_TOOL,
             description =
-                    "Graduation-GPA bounds for the saved Profile goal. Backend loads history/curriculum/scale, builds remaining "
-                            + "required/current courses, replaces prior attempts on retakes, and returns required average/upper bound. "
+                    "Analyze the student's saved graduation GPA goal and whether the remaining plan can reach it. "
+                            + "This tool reads the saved goal and academic record itself. With no new elective input, call with "
+                            + "electiveCourseReferences=[], electiveSelectionConfirmed=false and resetPlan=false. "
+                            + "Returns the required average and GPA upper bound, replacing old attempts on retakes. "
                             + "Never auto-select electives. Plan-specific GPA only: no guarantee of elective groups, certificates, "
                             + "equivalencies, course offerings, or graduation eligibility. Missing credits are not the GPA denominator.")
     public GraduationGoalResponse analyzeGraduationGoal(
@@ -149,7 +152,8 @@ public final class AcademicAdvisorTools {
 
     @Tool(
             name = KNOWLEDGE_TOOL,
-            description = "Retrieve academic regulations, procedures, or general formulas with citation references. Reuse current-turn passages when sufficient.")
+            description =
+                    "Retrieve academic regulations, procedures, or general formulas with citation references. Reuse current-turn passages when sufficient.")
     public List<KnowledgePassage> searchAcademicKnowledge(
             @ToolParam(
                             description =
